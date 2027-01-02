@@ -221,30 +221,6 @@ describe("external service persistence", () => {
     expect((await putServiceConnection(row)).status).toBe("connected")
   })
 
-  it("reports the effective state when browser readiness completes after a manual pause", async () => {
-    const { validateBrowserSiteReadiness } =
-      await import("@/lib/external-services/providers/browser")
-    const row = connection({
-      providerRef: {
-        kind: "browser",
-        profileId: "profile",
-        workspaceId: "workspace",
-        allowedDomains: ["example.com"],
-        allowDownloads: false,
-        allowUploads: false,
-      },
-    })
-    await putServiceConnection(row)
-    await updateServiceConnectionStatus(row.id, "suspended")
-    const result = await validateBrowserSiteReadiness(row.id, "ready")
-    expect(result).toMatchObject({
-      status: "suspended",
-      suspendedFromStatus: "connected",
-      providerRef: { readinessFingerprint: "ready" },
-    })
-    expect(result).toEqual(await getServiceConnection(row.id))
-  })
-
   it("keeps a legacy MCP pause across startup without inferring permission to resume", async () => {
     const legacy = connection({ status: "suspended", suspendedFromStatus: "pending" })
     await getDb().serviceConnections.put(legacy)

@@ -27,11 +27,20 @@ jest.mock("@/lib/db/browser-profiles", () => ({
     .normalizeBrowserGrantDomain,
 }))
 
+const listSites = jest.fn(async (): Promise<unknown[]> => [])
+jest.mock("@/lib/db/browser-sites", () => ({
+  ...jest.requireActual("@/lib/db/browser-sites"),
+  listBrowserSites: () => listSites(),
+}))
+
+import type { BrowserSite } from "@/lib/db/browser-sites"
 import {
   __resetBrowserDomainGrantsForTests,
   isBrowserDomainAuthorized,
+  isRoutedToBrowserSite,
   primeBrowserDomainGrants,
   setBrowserDomainGrantSnapshot,
+  setBrowserSiteSnapshot,
   stopWatchingBrowserDomainGrants,
   watchBrowserDomainGrants,
 } from "./domain-authorization"
@@ -55,16 +64,63 @@ it("does not authorize a host that merely ends with the same text", () => {
   expect(isBrowserDomainAuthorized("https://notexample.com")).toBe(false)
 })
 
-// Grants reach Dexie by two routes with different workspace ids: the settings
-// card keys them by the active project, `connectBrowserSite` invents an
-// `external-service:*` id. Both are the user's decision.
-it("unions grants across both workspace-id shapes", () => {
+// A connected website's grants say what its own profile may open. Counting them
+// for every browser kept a paused site's domain open to everyone (W02).
+it("does not let a connected website's grant authorize another browser", () => {
   setBrowserDomainGrantSnapshot([
     { workspaceId: "project-1", domain: "one.dev" },
-    { workspaceId: "external-service:browser:acme:abc", domain: "two.dev" },
+    { workspaceId: "external-service:browser:abc", domain: "two.dev" },
   ])
   expect(isBrowserDomainAuthorized("https://one.dev")).toBe(true)
-  expect(isBrowserDomainAuthorized("https://two.dev")).toBe(true)
+  expect(isBrowserDomainAuthorized("https://two.dev")).toBe(false)
+})
+
+describe("routes to a connected website's own profile", () => {
+  const site = (over: Partial<BrowserSite> = {}, projectId: string | undefined = "project-1") =>
+    ({
+      status: "connected",
+      enabledSurfaces: ["chat", "workflow"],
+      providerRef: { allowedDomains: ["shop.test"], projectId },
+      ...over,
+    }) as unknown as BrowserSite
+
+  it("offers one while a project uses the site, signed in or not", () => {
+    setBrowserSiteSnapshot([site()])
+    expect(isRoutedToBrowserSite("https://www.shop.test/cart")).toBe(true)
+    expect(isRoutedToBrowserSite("https://notshop.test/")).toBe(false)
+    setBrowserSiteSnapshot([site({ status: "needs-auth" })])
+    expect(isRoutedToBrowserSite("https://shop.test/")).toBe(true)
+  })
+
+  it.each<[string, BrowserSite]>([
+    ["paused", site({ status: "suspended" })],
+    ["without a project", site({}, "")],
+    ["switched off for chat", site({ enabledSurfaces: ["workflow"] })],
+  ])("withdraws it for a site that is %s", (why, row) => {
+    if (why === "without a project") delete row.providerRef.projectId
+    setBrowserSiteSnapshot([row])
+    expect(isRoutedToBrowserSite("https://shop.test/")).toBe(false)
+  })
+
+  it("keeps a grant the project made by itself when the site is paused", () => {
+    watchBrowserDomainGrants()
+    const grants = [
+      { workspaceId: "project-1", domain: "shop.test" },
+      { workspaceId: "external-service:browser:abc", domain: "shop.test" },
+    ]
+    observers[0].next({ grants, sites: [site({ status: "suspended" })] })
+    expect(isRoutedToBrowserSite("https://shop.test/")).toBe(false)
+    expect(isBrowserDomainAuthorized("https://shop.test/", "project-1")).toBe(true)
+  })
+
+  it("is warmed with the grants, and dropped with them", async () => {
+    listAll.mockResolvedValue([])
+    listSites.mockResolvedValueOnce([site()])
+    await primeBrowserDomainGrants()
+    expect(isRoutedToBrowserSite("https://shop.test/")).toBe(true)
+    observers[0].error(new Error("closed"))
+    expect(isRoutedToBrowserSite("https://shop.test/")).toBe(false)
+  })
 })
 
 it("never authorizes a non-public host", () => {
@@ -99,9 +155,9 @@ describe("live grants (ADR-0201)", () => {
     await primeBrowserDomainGrants()
     expect(liveQuery).toHaveBeenCalledTimes(1)
     expect(isBrowserDomainAuthorized("https://example.com")).toBe(false)
-    observers[0].next([{ workspaceId: "w1", domain: "example.com" }])
+    observers[0].next({ grants: [{ workspaceId: "w1", domain: "example.com" }], sites: [] })
     expect(isBrowserDomainAuthorized("https://example.com")).toBe(true)
-    observers[0].next([])
+    observers[0].next({ grants: [], sites: [] })
     expect(isBrowserDomainAuthorized("https://example.com")).toBe(false)
   })
 
@@ -113,7 +169,7 @@ describe("live grants (ADR-0201)", () => {
 
   it("authorizes nothing and restarts cleanly after a live read error", () => {
     watchBrowserDomainGrants()
-    observers[0].next([{ workspaceId: "w1", domain: "example.com" }])
+    observers[0].next({ grants: [{ workspaceId: "w1", domain: "example.com" }], sites: [] })
     observers[0].error(new Error("closed"))
     expect(isBrowserDomainAuthorized("https://example.com")).toBe(false)
     expect(unsubscribe).toHaveBeenCalledTimes(1)

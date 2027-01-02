@@ -75,7 +75,7 @@
     "validate": "Validate"
   },
   "orphans": {
-    "description": "Websites you connected by hand, plus any rows left behind by a removed plugin.",
+    "description": "Rows left behind by a plugin that was removed.",
     "title": "Other connections"
   },
   "services": {
@@ -135,18 +135,135 @@
   "title": "External services",
   "website": {
     "connect": "Connect website",
-    "connected": "Website connection created",
-    "description": "Creates an isolated browser profile. Passwords, OTP, CAPTCHA, and payment confirmation stay in human takeover.",
+    "connected": "Website added. Sign in to it to finish.",
+    "connectedOpen": "Website added. Check it once to finish.",
+    "description": "Cognia opens the website in a browser profile of its own. You sign in there yourself, and Cognia never handles your password.",
     "domains": "Allowed domains",
-    "domainsHint": "Comma-separated public domains. Redirects outside this set are blocked.",
+    "domainsHint": "Comma-separated public domains. Add the one you sign in on as well, if it is another. Chats and workflows cannot leave these domains.",
     "domainsPlaceholder": "example.com, app.example.com",
-    "failed": "Could not create website connection: {reason}",
-    "loginUrl": "Login start URL",
+    "loginUrl": "Sign-in address",
+    "loginUrlHint": "Leave it empty for a website that needs no sign-in.",
     "loginUrlPlaceholder": "https://example.com/login",
-    "name": "Service name",
+    "name": "Name",
     "namePlaceholder": "Example Admin",
     "title": "Connect a website",
+    "editTitle": "Edit {name}",
     "uploads": "Allow uploads",
-    "uploadsHint": "Uploads remain limited to explicitly authorized paths."
+    "uploadsHint": "Chats and workflows may attach workspace files on this website. In Cognia’s own Chromium you always choose the files yourself.",
+    "uploadsOn": "Uploads are allowed.",
+    "uploadsOff": "Uploads are not allowed.",
+    "workspace": "Workspace",
+    "workspaceHint": "Chats and workflows of this workspace open these domains with your sign-in.",
+    "workspaceNone": "None",
+    "workspaceMissing": "Choose a workspace so that its chats and workflows can use this website.",
+    "workspaceGone": "A workspace that no longer exists",
+    "section": "Websites",
+    "sectionHint": "Each website opens in a browser profile of its own, with the sign-in you made there.",
+    "needsChromium": "Without Cognia’s own Chromium, websites open in the cloud browser, and chats on this computer do not use your sign-in.",
+    "more": "More actions for {name}",
+    "checkedAt": "Last confirmed {when} in {browser}.",
+    "independent": "These workspaces may still open the domain without this sign-in, because it was allowed for them separately: {workspaces}.",
+    "state": {
+      "ready": "Ready",
+      "unchecked": "Signed in earlier",
+      "needs-auth": "Sign-in needed",
+      "pending": "Not checked",
+      "degraded": "Page moved",
+      "suspended": "Paused"
+    },
+    "hint": {
+      "unchecked": "Not checked since Cognia started. It is checked again before it is used.",
+      "needs-auth": "Open it and sign in. Chats and workflows cannot use it until then.",
+      "pending": "Check it once before chats and workflows can use it.",
+      "degraded": "The page that confirmed your sign-in has moved. Open the website and confirm again.",
+      "suspended": "Chats and workflows do not use this website while it is paused."
+    },
+    "use": {
+      "person": "Its browser is open in a window.",
+      "check": "Checking the sign-in…",
+      "chat": "A chat is using it.",
+      "workflow": "A workflow is using it.",
+      "read": "A page is being read."
+    },
+    "action": {
+      "signIn": "Sign in",
+      "open": "Open",
+      "check": "Check",
+      "edit": "Edit",
+      "remove": "Remove",
+      "save": "Save"
+    },
+    "window": {
+      "signInHint": "Sign in here yourself. When you see your account, choose “I’m signed in”.",
+      "openHint": "See that the website opens, then confirm.",
+      "joinedHint": "Cognia is working in this browser. Once you click or type, it can do nothing here until you close this window.",
+      "confirm": "I’m signed in",
+      "confirmOpen": "It works",
+      "confirmed": "{name} is ready",
+      "opening": "Opening the browser…",
+      "checking": "Opening the website again to check the sign-in…",
+      "signedOut": "The website still asks to sign in. Finish signing in, then confirm again. Some websites have a “Stay signed in” option that is needed here.",
+      "moved": "The website opened another page than expected. Go to a page you can see only when signed in, then confirm again.",
+      "retry": "Try again",
+      "close": "Close",
+      "toolbar": "Website browser",
+      "pages": "Open pages",
+      "canvas": "Website page",
+      "closed": "The browser closed. Close this window and open the website again.",
+      "failed": "The browser could not do that: {reason}"
+    },
+    "remove": {
+      "title": "Remove {name}?",
+      "description": "Chats and workflows stop using it, and its domain permissions are removed. Other connections stay as they are.",
+      "choice": "Its browser data",
+      "erase": "Delete its browser data",
+      "eraseHint": "The cookies and site storage that hold your sign-in are deleted.",
+      "keep": "Keep its browser data",
+      "keepHint": "You can use it again for a website that you connect later, or delete it below.",
+      "confirm": "Remove",
+      "done": "{name} removed"
+    },
+    "kept": {
+      "title": "Kept browser data",
+      "hint": "Left by websites that were removed or never finished connecting.",
+      "delete": "Delete the browser data of {name}",
+      "deleted": "Browser data of {name} deleted",
+      "field": "Browser data",
+      "none": "Start fresh",
+      "option": "Continue with the data of {name}"
+    },
+    "error": {
+      "browser": {
+        "local-chromium": "Cognia’s own Chromium",
+        "remote-chromium": "the cloud browser"
+      },
+      "name-required": "Enter a name.",
+      "domain-required": "Enter at least one domain.",
+      "domain-invalid": "“{detail}” is not a public domain.",
+      "login-invalid": "“{detail}” is not a web address. Start it with https:// and leave out user names and passwords.",
+      "login-outside-domains": "The sign-in address is on {detail}. Add that domain to the allowed domains.",
+      "not-found": "This website is no longer connected.",
+      "project-conflict": "“{detail}” already covers this domain in the same workspace. Choose another workspace for one of them.",
+      "profile-taken": "This browser data is no longer available.",
+      "paused": "This website is paused.",
+      "sign-in-needed": "This website needs you to sign in.",
+      "check-needed": "This website has not been checked yet.",
+      "page-changed": "The page that confirmed your sign-in has moved. Open the website and confirm again.",
+      "signed-in-elsewhere": "You are signed in to this website in {detail}, not in the browser used here. Sign in here as well.",
+      "unreachable": "The website could not be opened: {detail}. What was known about the sign-in is unchanged.",
+      "busy": "The website’s browser is in use. Try again when it is free.",
+      "no-browser": "No browser here can open this website. Install Cognia’s Chromium in the desktop app, or connect a Host that has the cloud browser on ({detail}).",
+      "approval-needed": "This device must approve using the Host’s browser. Try again and approve it.",
+      "left-domains": "{detail} is not one of the allowed domains.",
+      "uploads-off": "Uploads are not allowed on this website.",
+      "data-in-use": "The browser data is still in use. Close every window of this website and try again.",
+      "data-unreachable": "{detail} holds this website’s data and cannot be reached from here. Nothing was removed. Connect to it and try again, or keep the data.",
+      "consent": "Approve this on the Host with the code {code}, then try again.",
+      "unknown": "That did not work: {detail}"
+    },
+    "readInstead": {
+      "question": "The {service} API cannot answer right now. Read {url} on one of your signed-in websites instead? Cognia only opens the page and reads it.",
+      "option": "{name} ({domains})"
+    }
   }
 }

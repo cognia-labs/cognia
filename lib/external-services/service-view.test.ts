@@ -359,7 +359,6 @@ describe("orphanServiceConnections", () => {
       workspaceId: "w",
       allowedDomains: ["acme.com"],
       allowUploads: false,
-      allowDownloads: false,
     },
     enabledSurfaces: ["chat"],
     createdAt: "2026-01-01T00:00:00.000Z",

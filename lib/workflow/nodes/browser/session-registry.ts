@@ -33,9 +33,23 @@ export interface RunBrowserSession {
   /** The commands this Host offers the caller. Absent when it did not say. */
   operations?: readonly string[]
   engine: BrowserEngine
+  /** The connected website whose own profile this is. Absent for the run's general browser. */
+  siteId?: string
+  /** False once a website's browser closed under the run, because it was paused or removed. */
+  isOpen?: () => boolean
+  /** Gives a website's browser back. */
+  release?: () => Promise<void>
 }
 
-const byRun = new Map<string, RunBrowserSession>()
+/** A run's general browser, and one per connected website it opened. */
+interface RunBrowsers {
+  sessions: Map<string, RunBrowserSession>
+  /** The one the run's steps act on: that of the last page opened. */
+  current: RunBrowserSession
+}
+
+const GENERAL = ""
+const byRun = new Map<string, RunBrowsers>()
 const closing = new Map<string, Promise<void>>()
 const detachOnSwitch = new Map<string, () => void>()
 const primedRuns = new Set<string>()
@@ -72,13 +86,32 @@ export function clearPrimedBrowserRuns(): void {
   primedRuns.clear()
 }
 
+/** The browser the run's steps act on. */
 export function getRunBrowserSession(runId: string): RunBrowserSession | undefined {
-  return byRun.get(runId)
+  return byRun.get(runId)?.current
+}
+
+/** Go on in the run's general browser, or in the one of website `siteId`, if it has that. */
+export function switchRunBrowserSession(
+  runId: string,
+  siteId?: string
+): RunBrowserSession | undefined {
+  const run = byRun.get(runId)
+  const session = run?.sessions.get(siteId ?? GENERAL)
+  if (run && session) run.current = session
+  return session
+}
+
+/** Forget a website's browser that closed under the run. */
+export function dropRunBrowserSession(runId: string, siteId: string): void {
+  byRun.get(runId)?.sessions.delete(siteId)
 }
 
 export function registerRunBrowserSession(runId: string, session: RunBrowserSession): void {
-  byRun.set(runId, session)
-  if (session.browserSessionId) {
+  const sessions = byRun.get(runId)?.sessions ?? new Map<string, RunBrowserSession>()
+  sessions.set(session.siteId ?? GENERAL, session)
+  byRun.set(runId, { sessions, current: session })
+  if ((session.browserSessionId || session.release) && !detachOnSwitch.has(runId)) {
     detachOnSwitch.set(
       runId,
       onBeforeRemoteTransportChange(() => {
@@ -104,16 +137,28 @@ async function releaseRunBrowser(runId: string): Promise<void> {
   detachOnSwitch.get(runId)?.()
   detachOnSwitch.delete(runId)
   primedRuns.delete(runId)
-  const session = byRun.get(runId)
+  const run = byRun.get(runId)
   const approval = approvals.get(runId)
   approvals.delete(runId)
-  if (!session) {
-    approval?.clear()
-    return
-  }
   byRun.delete(runId)
   try {
-    if (session.localOwner) {
+    await Promise.all(
+      [...(run?.sessions.values() ?? [])].map((session) => releaseSession(runId, session, approval))
+    )
+  } finally {
+    approval?.clear()
+  }
+}
+
+async function releaseSession(
+  runId: string,
+  session: RunBrowserSession,
+  approval: ReturnType<typeof createInteractiveApprovalScope> | undefined
+): Promise<void> {
+  try {
+    if (session.release) {
+      await session.release()
+    } else if (session.localOwner) {
       const { releaseOwner } = await import("@/lib/browser/shared-local-browser")
       await releaseOwner(session.localOwner)
     } else if (session.browserSessionId) {
@@ -134,8 +179,6 @@ async function releaseRunBrowser(runId: string): Promise<void> {
       runId,
       error: String(error),
     })
-  } finally {
-    approval?.clear()
   }
 }
 

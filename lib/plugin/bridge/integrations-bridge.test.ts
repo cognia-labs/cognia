@@ -18,6 +18,7 @@ import {
 import type { PluginManifest, PluginTool } from "@cognia/plugin-contract/types/plugin/index"
 import {
   approveIntegrationActionJob,
+  cancelIntegrationActionJob,
   executeIntegrationAction,
   finishedIntegrationActionJob,
 } from "@/lib/integrations/action-runner"
@@ -28,6 +29,7 @@ import {
 } from "@/lib/db/integrations"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import { authorizeExternalCapability } from "@/lib/external-services/grants"
+import { readOnWebsite } from "@/lib/external-services/website-read"
 
 jest.mock("@/lib/db/integrations", () => ({
   findIntegrationActionJobByIdempotencyKey: jest.fn(),
@@ -40,7 +42,12 @@ jest.mock("@/lib/plugin/auth/connection-manager", () => ({ getConnectionManager:
 jest.mock("@/lib/integrations/action-runner", () => ({
   executeIntegrationAction: jest.fn(),
   approveIntegrationActionJob: jest.fn(),
+  cancelIntegrationActionJob: jest.fn(),
   finishedIntegrationActionJob: jest.fn(),
+}))
+jest.mock("@/lib/external-services/website-read", () => ({
+  WEBSITE_READ_TOOL_TIMEOUT_MS: 420_000,
+  readOnWebsite: jest.fn(async () => ({ status: "not-read" })),
 }))
 jest.mock("@/lib/db/external-services", () => ({
   listServiceConnections: jest.fn(),
@@ -656,4 +663,79 @@ describe("Integration manifest bridge", () => {
       await unregisterIntegrationsForPlugin("example-delivery")
     }
   )
+
+  describe("when the API cannot answer", () => {
+    const read = { status: "read", result: { source: "website", text: "page" } } as never
+    const settles = (status: string) =>
+      jest.mocked(executeIntegrationAction).mockResolvedValue({ id: "job-1", status } as never)
+    const args = { accountId: "acct-1", issueNumber: 7 }
+    const turn = { sessionId: "s1", config: {} }
+
+    afterEach(() => unregisterIntegrationsForPlugin("example-delivery"))
+
+    it("answers a read from the website the person picked, and stops asking the API", async () => {
+      const tool = await chatAction("read", "supported")
+      settles("retry_wait")
+      jest.mocked(readOnWebsite).mockResolvedValueOnce(read)
+      const { signal } = new AbortController()
+
+      expect(await tool.execute(args, { ...turn, signal })).toEqual({
+        source: "website",
+        text: "page",
+      })
+      expect(readOnWebsite).toHaveBeenCalledWith({
+        pluginId: "example-delivery",
+        integrationId: "example",
+        actionId: "calendar.action",
+        accountId: "acct-1",
+        args: { issueNumber: 7 },
+        failure: { id: "job-1", status: "retry_wait" },
+        sessionId: "s1",
+        signal,
+      })
+      expect(cancelIntegrationActionJob).toHaveBeenCalledWith("job-1")
+      // The person has minutes to answer, which the ordinary tool budget is not.
+      expect(tool.definition.timeoutMs).toBe(420_000)
+    })
+
+    it("returns the job, with the reason, when the website was not read", async () => {
+      const tool = await chatAction("read", "supported")
+      settles("failed")
+      jest.mocked(readOnWebsite).mockResolvedValueOnce({ status: "not-read", reason: "Declined." })
+
+      expect(await tool.execute(args, turn)).toEqual({
+        id: "job-1",
+        status: "failed",
+        website: "Declined.",
+      })
+      expect(cancelIntegrationActionJob).not.toHaveBeenCalled()
+    })
+
+    it("offers the website when no connection is usable, and for no other refusal", async () => {
+      const tool = await chatAction("read", "supported")
+      const deny = (reason: "connection-unavailable" | "surface-disabled") =>
+        jest.mocked(authorizeExternalCapability).mockReturnValue({ decision: "deny", reason })
+
+      deny("connection-unavailable")
+      jest.mocked(readOnWebsite).mockResolvedValueOnce(read)
+      expect(await tool.execute(args, turn)).toMatchObject({ source: "website" })
+
+      deny("surface-disabled")
+      jest.mocked(readOnWebsite).mockClear()
+      await expect(tool.execute(args, turn)).rejects.toThrow(
+        "Integration action denied: surface-disabled"
+      )
+      expect(readOnWebsite).not.toHaveBeenCalled()
+      expect(executeIntegrationAction).not.toHaveBeenCalled()
+    })
+
+    it("never takes a change to a website", async () => {
+      const tool = await chatAction("write", "supported")
+      settles("failed")
+
+      expect(await tool.execute(args, turn)).toEqual({ id: "job-1", status: "failed" })
+      expect(readOnWebsite).not.toHaveBeenCalled()
+      expect(tool.definition.timeoutMs).toBeUndefined()
+    })
+  })
 })

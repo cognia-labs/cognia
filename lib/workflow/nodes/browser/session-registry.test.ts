@@ -14,12 +14,14 @@ jest.mock("@/lib/browser/shared-local-browser", () => ({
 import {
   __resetRunBrowserSessionsForTesting,
   closeRunBrowserSessions,
+  dropRunBrowserSession,
   getRunBrowserSession,
   isRunBrowserGrantsPrimed,
   markRunBrowserGrantsPrimed,
   registerRunBrowserSession,
   prepareRunBrowserApproval,
   getRunBrowserApproval,
+  switchRunBrowserSession,
 } from "./session-registry"
 import type { BrowserEngine } from "@/lib/browser/agent-engine"
 
@@ -147,5 +149,27 @@ describe("run browser session registry", () => {
     expect(call).not.toHaveBeenCalled()
     expect(isRunBrowserGrantsPrimed("run-local")).toBe(false)
     expect(getRunBrowserSession("run-local")).toBeUndefined()
+  })
+
+  it("keeps the general browser next to one per website, and closes them all", async () => {
+    const release = jest.fn(async () => undefined)
+    registerRunBrowserSession("run1", { browserSessionId: "bs1", engine })
+    registerRunBrowserSession("run1", { siteId: "shop", release, engine })
+    expect(getRunBrowserSession("run1")?.siteId).toBe("shop")
+    expect(switchRunBrowserSession("run1")?.browserSessionId).toBe("bs1")
+    expect(switchRunBrowserSession("run1", "wiki")).toBeUndefined()
+    expect(getRunBrowserSession("run1")?.browserSessionId).toBe("bs1")
+    await closeRunBrowserSessions("run1")
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(call).toHaveBeenCalledWith("browser_session_close", { browserSessionId: "bs1" })
+  })
+
+  it("forgets a website's browser that closed under the run", async () => {
+    const release = jest.fn(async () => undefined)
+    registerRunBrowserSession("run1", { siteId: "shop", release, engine })
+    dropRunBrowserSession("run1", "shop")
+    expect(switchRunBrowserSession("run1", "shop")).toBeUndefined()
+    await closeRunBrowserSessions("run1")
+    expect(release).not.toHaveBeenCalled()
   })
 })

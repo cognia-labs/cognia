@@ -1,5 +1,6 @@
 "use client"
 
+import { useLocalViewport } from "@/hooks/browser/use-local-viewport"
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useStore } from "zustand"
@@ -48,10 +49,6 @@ import { LARK_HOST_SUFFIXES } from "@cognia/feishu-protocol"
 import { isTauri } from "@/lib/tauri"
 import { openExternal } from "@/lib/tauri/opener"
 import { cn } from "@/lib/utils"
-import {
-  createLocalViewportScheduler,
-  type LocalViewportResult,
-} from "@/lib/browser/local-viewport-scheduler"
 
 export type DocumentLiveState =
   "idle" | "preparing" | "needs-login" | "loading" | "ready" | "error" | "blocked"
@@ -141,7 +138,7 @@ export function DocumentViewerBrowser({
   const [signOutOpen, setSignOutOpen] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const canvas = useFrameCanvas()
-  const { resetPage, requestViewport, applyViewport, drawFrame } = canvas
+  const { resetPage, drawFrame } = canvas
   const viewportRef = useRef<HTMLDivElement>(null)
   const fail = useCallback((error: unknown) => setFailure(documentViewerErrorReason(error)), [])
   const desktop = isTauri()
@@ -184,76 +181,15 @@ export function DocumentViewerBrowser({
     void activateDocumentViewerPage(pageId).catch(fail)
     return subscribeDocumentViewerFrames(pageId, drawFrame, fail)
   }, [pageId, runtimeSessionId, resetPage, drawFrame, fail])
-  useEffect(() => {
-    const element = viewportRef.current
-    if (
-      !desktop ||
-      !runtimeSessionId ||
-      !pageId ||
-      activePageId !== pageId ||
-      dialog ||
-      signingOut ||
-      !element
-    )
-      return
-    const scheduler = createLocalViewportScheduler({
-      sessionId: runtimeSessionId,
-      resize: (viewport, synchronizeFrame) =>
-        localBrowser.rpc<LocalViewportResult>("browser.emulate", {
-          sessionId: runtimeSessionId,
-          pageId,
-          viewport,
-          ...(synchronizeFrame ? { synchronizeFrame: true } : {}),
-        }),
-      onRequest: requestViewport,
-      onApplied: applyViewport,
-      onError: fail,
-    })
-    const measure = () => {
-      const { clientWidth: width, clientHeight: height } = element
-      scheduler.update(
-        width > 0 && height > 0
-          ? {
-              width: Math.max(1, Math.min(8192, Math.round(width))),
-              height: Math.max(1, Math.min(8192, Math.round(height))),
-              deviceScaleFactor: Math.max(0.5, Math.min(4, window.devicePixelRatio || 1)),
-              fitToWidth: false,
-            }
-          : null
-      )
-    }
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    let densityQuery: MediaQueryList
-    const watchDensity = () => {
-      densityQuery?.removeEventListener("change", densityChanged)
-      densityQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
-      densityQuery.addEventListener("change", densityChanged)
-    }
-    const densityChanged = () => {
-      measure()
-      watchDensity()
-    }
-    watchDensity()
-    window.addEventListener("resize", measure)
-    measure()
-    return () => {
-      scheduler.dispose()
-      observer.disconnect()
-      densityQuery.removeEventListener("change", densityChanged)
-      window.removeEventListener("resize", measure)
-    }
-  }, [
-    desktop,
-    runtimeSessionId,
+  useLocalViewport({
+    viewportRef,
+    canvas,
+    sessionId: runtimeSessionId,
     pageId,
-    activePageId,
-    dialog,
-    signingOut,
-    requestViewport,
-    applyViewport,
-    fail,
-  ])
+    enabled: desktop && activePageId === pageId && !dialog && !signingOut,
+    fitToWidth: false,
+    onError: fail,
+  })
   const run = (op: "browser.back" | "browser.forward" | "browser.reload") => {
     if (!runtimeSessionId || !pageId) return
     void localBrowser

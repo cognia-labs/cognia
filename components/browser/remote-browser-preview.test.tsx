@@ -66,7 +66,10 @@ jest.mock("@/lib/platform/web-companion", () => ({
   buildTimeServerUrl: () => null,
 }))
 jest.mock("@/lib/db/browser-profiles", () => ({
-  listBrowserDomainGrants: () => Promise.resolve(mockConfiguredGrants),
+  listBrowserDomainGrants: (workspaceId: string) =>
+    Promise.resolve(
+      workspaceId.startsWith("external-service:") ? [{ domain: "shop.test" }] : mockConfiguredGrants
+    ),
   listBrowserProfiles: () => Promise.resolve(mockProfiles),
   touchBrowserProfile: jest.fn().mockResolvedValue(undefined),
 }))
@@ -427,6 +430,29 @@ it("ensures a user-gated session and connects through a one-time ticket", async 
     channel: "browser",
     sessionId: "browser-1",
   })
+})
+
+it("opens a connected website with that website's own profile and domains", async () => {
+  render(
+    <RemoteBrowserPreview
+      chatSessionId="website:s1"
+      workspaceId="workspace-1"
+      grantWorkspaceId="external-service:s1"
+      profileId="site-profile"
+      createStream={createStream}
+    />
+  )
+  await waitFor(() =>
+    expect(transportCall).toHaveBeenCalledWith(
+      "browser_session_ensure",
+      expect.objectContaining({
+        chatSessionId: "website:s1",
+        workspaceId: "workspace-1",
+        profileId: "site-profile",
+        domainGrants: ["shop.test"],
+      })
+    )
+  )
 })
 
 it("shows failed navigation while connected and retries the same address", async () => {

@@ -246,6 +246,31 @@ it("detaches from an adopted agent session on unmount instead of closing it", as
   expect(unsubscribeFrames).toHaveBeenCalled()
 })
 
+it("shows a session someone else opened, without routing an agent to it or closing it", async () => {
+  const { result, unmount, onFrame } = renderSession({ attach: "website-1" })
+  await waitFor(() => expect(result.current.state).toBe("ready"))
+  expect(result.current.sessionId).toBe("website-1")
+  expect(client.createSession).not.toHaveBeenCalled()
+  expect(configure).not.toHaveBeenCalled()
+  expect(result.current.engine?.navigate).toHaveBeenCalledWith("https://example.com")
+  emitFrame(new Uint8Array([1]))
+  expect(onFrame).toHaveBeenCalledTimes(1)
+  // An agent's own browser elsewhere does not replace it.
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("cognia:browser:agent-local-session", {
+        detail: { sessionId: "agent-9", backend: "local-chromium" },
+      })
+    )
+  })
+  expect(result.current.sessionId).toBe("website-1")
+  unmount()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(client.closeSession).not.toHaveBeenCalled()
+  expect(configure).not.toHaveBeenCalled()
+  expect(unsubscribeFrames).toHaveBeenCalled()
+})
+
 it("refreshes pages on demand", async () => {
   const { result } = renderSession()
   await waitFor(() => expect(result.current.state).toBe("ready"))

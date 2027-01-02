@@ -7,18 +7,30 @@ import {
 } from "@/lib/browser/domain-authorization"
 import { resolveTrustTier, type TrustTier } from "@/lib/browser/protocol"
 import { RemoteChromiumEngine } from "@/lib/browser/remote-chromium-engine"
+import { siteRefusal, holdReadySite } from "@/lib/browser/site-session"
 import { gateBrowserEngine } from "@/lib/browser/submission-gate"
+import {
+  BrowserSiteError,
+  browserSiteName,
+  coveringDomain,
+  findProjectBrowserSite,
+  getBrowserSite,
+  listBrowserSites,
+  type BrowserSite,
+} from "@/lib/db/browser-sites"
 import { transport } from "@/lib/tauri"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { nonRetryable } from "../shared/executor-support"
 import {
   clearPrimedBrowserRuns,
+  dropRunBrowserSession,
   getRunBrowserSession,
   getRunBrowserApproval,
   requiresBrowserDeviceApproval,
   isRunBrowserGrantsPrimed,
   markRunBrowserGrantsPrimed,
   registerRunBrowserSession,
+  switchRunBrowserSession,
 } from "./session-registry"
 
 export interface ResolvedBrowserEngine {
@@ -28,12 +40,115 @@ export interface ResolvedBrowserEngine {
 }
 
 export interface BrowserStepNeeds {
+  /** The step opens the URL. Others act on the page that an earlier step opened. */
+  opens?: boolean
   /** The step finds elements by what a recording saved about them. */
   recordedTargets?: boolean
 }
 
 /** A shared Host leaves this out of what it offers its members. */
 const RECORDED_TARGET_OPERATION = "browser_recording_ref"
+
+function isPublicWeb(url: string): boolean {
+  return /^https?:\/\//i.test(url) && resolveTrustTier(url) !== "trusted"
+}
+
+/** Why no website serves `url` for this run, for an author who connected one. */
+async function missingSiteStep(url: string, projectId: string | undefined): Promise<string> {
+  const site = (await listBrowserSites()).find((row) => coveringDomain(row, url) !== null)
+  if (!site) return ""
+  const name = browserSiteName(site)
+  if (!projectId)
+    return ` The website "${name}" covers it, but this run has no workspace. Run it in the workspace that uses the website.`
+  if (site.providerRef.projectId !== projectId)
+    return ` The website "${name}" covers it, but this workspace does not use it. Choose this workspace for it under Settings, External services.`
+  return ` The website "${name}" covers it, but is paused. Resume it under Settings, External services.`
+}
+
+/**
+ * The website this run opens `url` with, or undefined when the run's general
+ * browser does. A paused website counts as absent, so a domain grant the project
+ * made by itself goes on working. One that is not ready stops the run: another
+ * browser would open the page as someone else.
+ */
+async function siteForRun(
+  ctx: StepExecutionContext,
+  url: string,
+  kind: string
+): Promise<BrowserSite | undefined> {
+  if (!isPublicWeb(url)) return undefined
+  const site = await findProjectBrowserSite(ctx.projectId, url)
+  if (!site || site.status === "suspended") return undefined
+  const refusal = siteRefusal(site)
+  if (refusal) throw nonRetryable(`${kind}: ${refusal.message}`)
+  return site
+}
+
+function assertOnSite(site: BrowserSite, url: string, kind: string): void {
+  if (url === "about:blank" || coveringDomain(site, url)) return
+  const host = URL.canParse(url) ? new URL(url).host : url
+  throw nonRetryable(`${kind}: ${host} is not one of the domains of "${browserSiteName(site)}".`)
+}
+
+/** {@link assertBrowserUrlAllowed}, with the step an author of a connected website is missing. */
+async function assertGeneralUrlAllowed(
+  ctx: StepExecutionContext,
+  url: string,
+  kind: string
+): Promise<TrustTier> {
+  try {
+    return assertBrowserUrlAllowed(url, kind, ctx.projectId)
+  } catch (error) {
+    const step = await missingSiteStep(url, ctx.projectId)
+    throw step && error instanceof Error ? nonRetryable(error.message + step) : error
+  }
+}
+
+/**
+ * The website whose browser the run is in. Reads the stored row, so pausing it
+ * or taking it out of the project stops a run at its next step.
+ */
+async function currentRunSite(
+  ctx: StepExecutionContext,
+  siteId: string,
+  kind: string
+): Promise<BrowserSite> {
+  const site = await getBrowserSite(siteId)
+  if (!site || site.providerRef.projectId !== ctx.projectId)
+    throw nonRetryable(`${kind}: this workspace no longer uses the website this page belongs to.`)
+  const refusal = siteRefusal(site)
+  if (refusal) throw nonRetryable(`${kind}: ${refusal.message}`)
+  return site
+}
+
+/**
+ * Refuse the page a run's browser is on when neither the project nor the website
+ * that browser belongs to may reach it.
+ */
+export async function assertRunPageAllowed(
+  ctx: StepExecutionContext,
+  url: string,
+  kind: string
+): Promise<void> {
+  const siteId = getRunBrowserSession(ctx.runId)?.siteId
+  if (siteId === undefined) await assertGeneralUrlAllowed(ctx, url, kind)
+  else assertOnSite(await currentRunSite(ctx, siteId, kind), url, kind)
+}
+
+/** Refuse a script that starts at `first` when any of its pages is out of reach. */
+export async function assertRunPagesReachable(
+  ctx: StepExecutionContext,
+  first: string,
+  rest: readonly string[],
+  kind: string
+): Promise<void> {
+  await primeGrantsOnce(ctx.runId)
+  const site = await siteForRun(ctx, first, kind)
+  for (const url of [first, ...rest]) {
+    if (site) assertOnSite(site, url, kind)
+    else await assertGeneralUrlAllowed(ctx, url, kind)
+  }
+}
 
 function noRecordedTargets(kind: string): Error {
   return nonRetryable(
@@ -123,9 +238,20 @@ async function resolveRunBrowserEngineUngated(
   needs: BrowserStepNeeds
 ): Promise<ResolvedBrowserEngine> {
   await primeGrantsOnce(ctx.runId)
-  const tier = assertBrowserUrlAllowed(url, kind, ctx.projectId)
+  const current = getRunBrowserSession(ctx.runId)
+  if (!needs.opens && current?.siteId) {
+    const { siteId } = current
+    const name = browserSiteName(await currentRunSite(ctx, siteId, kind))
+    if (!current.isOpen?.())
+      throw nonRetryable(`${kind}: the browser of "${name}" closed. Open the page again first.`)
+  }
+  const site = needs.opens || !current ? await siteForRun(ctx, url, kind) : undefined
+  if (site) return openRunSite(ctx, site, url, kind, needs)
 
-  const existing = getRunBrowserSession(ctx.runId)
+  const existing = needs.opens ? switchRunBrowserSession(ctx.runId) : current
+  // A step on an open page checks where that page is now (`assertRunPageAllowed`).
+  const tier =
+    needs.opens || !current ? await assertGeneralUrlAllowed(ctx, url, kind) : resolveTrustTier(url)
   if (existing) {
     if (needs.recordedTargets && lacksRecordedTargets(existing.operations)) {
       throw noRecordedTargets(kind)
@@ -169,6 +295,44 @@ async function resolveRunBrowserEngineUngated(
   // BrowserSession to one parent chat session, so a background run taking over
   // the user's page is the same defect as stealing their focus.
   return { ...(await ensureRunRemoteSession(ctx, kind, needs)), tier }
+}
+
+/** The run's browser on a connected website's own profile, kept until the run ends. */
+async function openRunSite(
+  ctx: StepExecutionContext,
+  site: BrowserSite,
+  url: string,
+  kind: string,
+  needs: BrowserStepNeeds
+): Promise<ResolvedBrowserEngine> {
+  const tier = resolveTrustTier(url)
+  const existing = switchRunBrowserSession(ctx.runId, site.id)
+  if (existing?.isOpen?.()) {
+    return { engine: existing.engine, backend: existing.backend ?? "remote-chromium", tier }
+  }
+  dropRunBrowserSession(ctx.runId, site.id)
+  const approval = getRunBrowserApproval(ctx.runId)
+  try {
+    const session = await holdReadySite(site.id, "workflow", {
+      caller: approval ?? transport,
+      workspaceId: ctx.projectId,
+    })
+    registerRunBrowserSession(ctx.runId, {
+      backend: session.backend,
+      engine: session.engine,
+      siteId: site.id,
+      isOpen: session.isOpen,
+      release: session.release,
+    })
+    if (needs.recordedTargets && !session.engine.resolveRecordedTarget)
+      throw noRecordedTargets(kind)
+    return { engine: session.engine, backend: session.backend, tier }
+  } catch (error) {
+    // A browser that is in use, or a site that did not answer, may be free or back later.
+    if (error instanceof BrowserSiteError && !["busy", "unreachable"].includes(error.code))
+      throw nonRetryable(`${kind}: ${error.message}`)
+    throw error
+  }
 }
 
 async function ensureRunRemoteSession(

@@ -163,6 +163,8 @@ export interface LocalBrowserSessionCreate {
    * fixed for the session's life — see `resolveLocalRenderScale`.
    */
   deviceScaleFactor?: number
+  /** Never read what the person types into a login form. Absent offers to save it. */
+  captureCredentials?: false
   grants?: string[]
 }
 

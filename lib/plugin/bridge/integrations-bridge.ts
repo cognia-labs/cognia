@@ -19,10 +19,17 @@ import {
 } from "@/lib/integrations/registry"
 import {
   approveIntegrationActionJob,
+  cancelIntegrationActionJob,
   executeIntegrationAction,
   finishedIntegrationActionJob,
 } from "@/lib/integrations/action-runner"
 import { getExternalCapability, listExternalServices } from "@/lib/external-services/catalog"
+import {
+  readOnWebsite,
+  WEBSITE_READ_TOOL_TIMEOUT_MS,
+  type WebsiteReadInput,
+  type WebsiteReadOutcome,
+} from "@/lib/external-services/website-read"
 import {
   authorizeExternalCapability,
   extractCapabilityResourceScopes,
@@ -355,6 +362,7 @@ export async function registerIntegrationsForPlugin(
               category: "integrations",
               requiresApproval: action.risk !== "read",
               retryable: action.idempotency !== "none",
+              ...(action.risk === "read" ? { timeoutMs: WEBSITE_READ_TOOL_TIMEOUT_MS } : {}),
               parametersSchema: actionParamsSchema(action, fields),
             },
             execute: async (args: Record<string, unknown>, context: PluginToolContext) => {
@@ -369,10 +377,29 @@ export async function registerIntegrationsForPlugin(
                 interactive: true,
                 sessionId: context.sessionId,
               })
-              if (authorization.decision === "deny") {
-                throw new Error(`Integration action denied: ${authorization.reason}`)
-              }
               const signal = context.signal ? { signal: context.signal } : {}
+              const onWebsite = (failure: WebsiteReadInput["failure"]) =>
+                readOnWebsite({
+                  pluginId,
+                  integrationId: definition.id,
+                  actionId: action.id,
+                  accountId: call.accountId,
+                  args: call.input,
+                  failure,
+                  sessionId: context.sessionId,
+                  ...signal,
+                })
+              if (authorization.decision === "deny") {
+                const website: WebsiteReadOutcome =
+                  authorization.reason === "connection-unavailable"
+                    ? await onWebsite(authorization.reason)
+                    : { status: "not-read" }
+                if (website.status === "read") return website.result
+                throw new Error(
+                  `Integration action denied: ${authorization.reason}` +
+                    (website.reason ? `. ${website.reason}` : "")
+                )
+              }
               const job = await executeIntegrationAction(
                 pluginId,
                 {
@@ -394,6 +421,15 @@ export async function registerIntegrationsForPlugin(
                   ...signal,
                 }
               )
+              if (action.risk === "read" && job.status !== "succeeded") {
+                const website = await onWebsite(job)
+                if (website.status === "read") {
+                  // The answer is here; the API is not asked for it again.
+                  await cancelIntegrationActionJob(job.id)
+                  return website.result
+                }
+                if (website.reason) return { ...job, website: website.reason }
+              }
               return authorization.decision === "allow" && job.status === "awaiting_approval"
                 ? approveIntegrationActionJob(job.id, signal)
                 : job

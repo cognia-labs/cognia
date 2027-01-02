@@ -65,6 +65,16 @@ function route(request: IncomingMessage, response: ServerResponse, persistentLog
     request.on("end", () => send(response, 200, "Saved", "text/plain"))
     return
   }
+  // A site that keeps people signed in also sends them to the right page.
+  const signedIn = request.headers.cookie?.includes("fixture_session=ok") ?? false
+  if (persistentLogin && ["/", "/dashboard"].includes(url.pathname)) {
+    const belongs = signedIn ? "/dashboard" : "/"
+    if (url.pathname !== belongs) {
+      response.writeHead(302, { location: belongs })
+      response.end()
+      return
+    }
+  }
   if (url.pathname === "/") return send(response, 200, LOGIN)
   if (url.pathname === "/dashboard") return send(response, 200, DASHBOARD)
   if (url.pathname === "/frame") return send(response, 200, FRAME)

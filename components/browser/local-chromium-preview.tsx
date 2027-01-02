@@ -88,16 +88,13 @@ import {
 } from "@/hooks/browser/use-local-browser-session"
 import { useSharedLocalBrowser } from "@/hooks/browser/use-shared-local-browser"
 import { useLocalFileChooser } from "@/hooks/browser/use-local-file-chooser"
+import { useLocalViewport } from "@/hooks/browser/use-local-viewport"
 import { useRecentPages } from "@/hooks/browser/use-recent-pages"
 import { useSelectionToChat } from "@/hooks/browser/use-selection-to-chat"
-import { localBrowser, type UserChromeBrowser } from "@/lib/browser/local-client"
+import type { UserChromeBrowser } from "@/lib/browser/local-client"
 import type { LocalChromiumEngine, LocalEngineBackend } from "@/lib/browser/local-chromium-engine"
 import type { BrowserPageSummary } from "@/lib/browser/session-types"
 import type { LocalBrowserDialog as LocalBrowserDialogState } from "@/lib/browser/shared-local-browser"
-import {
-  createLocalViewportScheduler,
-  type LocalViewportResult,
-} from "@/lib/browser/local-viewport-scheduler"
 import type { BrowserAdjustDriver } from "@/lib/browser/adjust"
 import { BROWSER_DETAIL_STORAGE_KEY } from "@/lib/browser/preview-data"
 import type { OutputDetailLevel } from "@/lib/browser/protocol"
@@ -243,7 +240,7 @@ function LocalPreviewBody({
   const screenshotT = useTranslations("browser.screenshot")
   const dialogT = useTranslations("browserLocal.dialog")
 
-  const { resetPage, requestViewport, applyViewport } = canvas
+  const { resetPage } = canvas
   const viewportRef = useRef<HTMLDivElement>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const urlInputRef = useRef<HTMLInputElement>(null)
@@ -372,70 +369,15 @@ function LocalPreviewBody({
 
   useIsomorphicLayoutEffect(resetPage, [sessionId, shownPageId, resetPage])
 
-  // Resize the page itself, rather than letterboxing a fixed desktop viewport.
-  // Measure the available box, independently of the frame's intrinsic size.
-  useEffect(() => {
-    const element = viewportRef.current
-    if (!ready || session.dialog || !sessionId || !shownPageId || !element) return
-    const scheduler = createLocalViewportScheduler({
-      sessionId,
-      resize: (viewport, synchronizeFrame) =>
-        localBrowser.rpc<LocalViewportResult>("browser.emulate", {
-          sessionId,
-          pageId: shownPageId,
-          viewport,
-          ...(synchronizeFrame ? { synchronizeFrame: true } : {}),
-        }),
-      onRequest: requestViewport,
-      onApplied: applyViewport,
-      onError: fail,
-    })
-    const measure = () => {
-      const { clientWidth: width, clientHeight: height } = element
-      if (width <= 0 || height <= 0) {
-        scheduler.update(null)
-        return
-      }
-      const next = {
-        width: Math.max(1, Math.min(8192, Math.round(width))),
-        height: Math.max(1, Math.min(8192, Math.round(height))),
-        deviceScaleFactor: Math.max(0.5, Math.min(4, window.devicePixelRatio || 1)),
-        fitToWidth,
-      }
-      scheduler.update(next)
-    }
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    // Moving the window to another display can change density without size.
-    let densityQuery: MediaQueryList
-    const watchDensity = () => {
-      densityQuery?.removeEventListener("change", densityChanged)
-      densityQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
-      densityQuery.addEventListener("change", densityChanged)
-    }
-    const densityChanged = () => {
-      measure()
-      watchDensity()
-    }
-    watchDensity()
-    window.addEventListener("resize", measure)
-    measure()
-    return () => {
-      scheduler.dispose()
-      observer.disconnect()
-      densityQuery.removeEventListener("change", densityChanged)
-      window.removeEventListener("resize", measure)
-    }
-  }, [
-    ready,
+  useLocalViewport({
+    viewportRef,
+    canvas,
     sessionId,
-    shownPageId,
-    session.dialog,
+    pageId: shownPageId,
+    enabled: ready && !session.dialog,
     fitToWidth,
-    fail,
-    requestViewport,
-    applyViewport,
-  ])
+    onError: fail,
+  })
 
   const [autofillNavKey, setAutofillNavKey] = useState(0)
   const go = useCallback(

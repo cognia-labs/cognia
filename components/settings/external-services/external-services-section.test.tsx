@@ -3,6 +3,7 @@
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: { count?: number }) =>
     key === "services.check.verified" ? `${key}:${values?.count}` : key,
+  useFormatter: () => ({ dateTime: String }),
 }))
 jest.mock("@/lib/plugin/api/use-plugin-translations", () => ({
   usePluginTranslations: () => (key: string) => key,
@@ -258,6 +259,29 @@ describe("ExternalServicesSection", () => {
     expect(screen.getByRole("button", { name: "services.action.test" })).toBeDisabled()
     view.unmount()
     expect(mockDiscover.mock.calls[0][1].aborted).toBe(true)
+  })
+
+  it("keeps websites out of the leftovers of removed plugins", async () => {
+    await getDb().serviceConnections.put({
+      ...connection,
+      id: "site-1",
+      pluginId: "user",
+      serviceId: "website:site-1",
+      providerId: "browser",
+      accountLabel: "Shop",
+      providerRef: {
+        kind: "browser",
+        profileId: "prof",
+        workspaceId: "external-service:site-1",
+        allowedDomains: ["shop.test"],
+        allowUploads: false,
+      },
+    })
+    render(<ExternalServicesSection />)
+    const websites = await screen.findByRole("region", { name: "section" })
+    expect(within(websites).getByText("Shop")).toBeInTheDocument()
+    const leftovers = await screen.findByRole("region", { name: "orphans.title" })
+    expect(within(leftovers).queryByText("Shop")).not.toBeInTheDocument()
   })
 
   it("renders provider, risk surfaces, and lifecycle flow", async () => {

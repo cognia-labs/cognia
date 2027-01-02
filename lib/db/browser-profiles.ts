@@ -1,5 +1,13 @@
 import { getDb } from "./schema"
 
+/** Where a profile's data lives: this computer, or one workspace's cloud browser. */
+export type BrowserProfileDataHome =
+  | { backend: "local-chromium"; workspaceId?: undefined }
+  | {
+      backend: "remote-chromium"
+      workspaceId: string
+    }
+
 export interface BrowserProfileRow {
   id: string
   workspaceId: string
@@ -8,6 +16,8 @@ export interface BrowserProfileRow {
   updatedAt: number
   lastUsedAt?: number
   selected?: boolean
+  /** A website's profile only: every place it was opened in, to erase on removal. */
+  dataHomes?: BrowserProfileDataHome[]
 }
 
 export interface BrowserDomainGrantRow {
@@ -58,6 +68,10 @@ export async function createBrowserProfile(
   return row
 }
 
+export function getBrowserProfile(profileId: string): Promise<BrowserProfileRow | undefined> {
+  return getDb().browserProfiles.get(profileId)
+}
+
 export function listBrowserProfiles(workspaceId: string): Promise<BrowserProfileRow[]> {
   return getDb().browserProfiles.where("workspaceId").equals(workspaceId).sortBy("updatedAt")
 }
@@ -96,32 +110,37 @@ export async function selectBrowserProfile(
   })
 }
 
+/** A new grant row. `domain` is already normalized. */
+export function browserDomainGrantRow(
+  workspaceId: string,
+  domain: string,
+  now: number
+): BrowserDomainGrantRow {
+  return {
+    id: `${workspaceId}\u0000${domain}`,
+    workspaceId,
+    domain,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
 export async function grantBrowserDomain(
   workspaceId: string,
   input: string,
   now = Date.now()
 ): Promise<BrowserDomainGrantRow> {
-  const domain = normalizeBrowserGrantDomain(input)
-  const id = `${workspaceId}\u0000${domain}`
-  const existing = await getDb().browserDomainGrants.get(id)
-  const row: BrowserDomainGrantRow = {
-    id,
-    workspaceId,
-    domain,
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  }
+  const grant = browserDomainGrantRow(workspaceId, normalizeBrowserGrantDomain(input), now)
+  const existing = await getDb().browserDomainGrants.get(grant.id)
+  const row = { ...grant, createdAt: existing?.createdAt ?? now }
   await getDb().browserDomainGrants.put(row)
   return row
 }
 
 /**
- * Every grant, across every workspace.
- *
- * The per-workspace read is what the settings card and session-ensure need,
- * but routing a URL has no workspace in hand: a grant made through the card
- * (keyed by the active project) and one made by `connectBrowserSite` (keyed by
- * a synthetic `external-service:*` id) are equally the user's decision.
+ * Every grant, across every workspace: routing a URL has no workspace in hand.
+ * Grants under a connected website's own workspace id are in here too, and mean
+ * something else (`lib/browser/domain-authorization.ts`).
  */
 export function listAllBrowserDomainGrants(): Promise<BrowserDomainGrantRow[]> {
   return getDb().browserDomainGrants.toArray()

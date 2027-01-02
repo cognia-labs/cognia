@@ -34,7 +34,32 @@ const listBrowserDomainGrants = jest.fn(async (_w: string): Promise<unknown[]> =
   { domain: "example.com" },
 ])
 jest.mock("@/lib/db/browser-profiles", () => ({
+  ...jest.requireActual("@/lib/db/browser-profiles"),
   listBrowserDomainGrants: (w: string) => listBrowserDomainGrants(w),
+}))
+
+const sites: BrowserSite[] = []
+jest.mock("@/lib/db/browser-sites", () => {
+  const actual = jest.requireActual("@/lib/db/browser-sites")
+  return {
+    ...actual,
+    listBrowserSites: async () => sites,
+    getBrowserSite: async (id: string) => sites.find((site) => site.id === id),
+    findProjectBrowserSite: async (projectId: string | undefined, url: string) =>
+      sites.find(
+        (site) =>
+          projectId !== undefined &&
+          site.providerRef.projectId === projectId &&
+          actual.coveringDomain(site, url) !== null
+      ),
+  }
+})
+
+const holdReadySite = jest.fn()
+jest.mock("@/lib/browser/site-session", () => ({
+  siteRefusal: (site: BrowserSite) =>
+    site.status === "connected" ? null : new Error(`"${site.accountLabel}" is ${site.status}.`),
+  holdReadySite: (...args: unknown[]) => holdReadySite(...args),
 }))
 
 const ownedPageEngineMock = jest.fn((owner: string) => ({
@@ -55,6 +80,8 @@ jest.mock("@/lib/browser/submission-gate", () => {
 import {
   __resetBrowserEnginePrimingForTesting,
   assertBrowserUrlAllowed,
+  assertRunPageAllowed,
+  assertRunPagesReachable,
   resolveRunBrowserEngine,
 } from "./engine"
 import {
@@ -63,6 +90,7 @@ import {
   getRunBrowserSession,
 } from "./session-registry"
 import { gateBrowserEngine } from "@/lib/browser/submission-gate"
+import { BrowserSiteError, type BrowserSite } from "@/lib/db/browser-sites"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 function ctx(runId = "run1"): StepExecutionContext {
@@ -71,6 +99,7 @@ function ctx(runId = "run1"): StepExecutionContext {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  sites.length = 0
   __resetBrowserEnginePrimingForTesting()
   __resetRunBrowserSessionsForTesting()
   hasEmbedOwner.mockReturnValue(false)
@@ -253,5 +282,137 @@ describe("resolveRunBrowserEngine", () => {
     expect(releaseOwnerMock).toHaveBeenCalledTimes(1)
     await resolveRunBrowserEngine(ctx("run-local"), "https://example.com/", "k")
     expect(primeBrowserDomainGrants).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("a website connected to the run's project", () => {
+  const SHOP = "https://shop.test/orders"
+  const opens = { opens: true }
+  const engineOf = new Map<string, object>()
+  const openNow = new Set<string>()
+
+  function connect(id: string, domain: string, status = "connected", projectId?: string) {
+    sites.push({
+      id,
+      accountLabel: id,
+      status,
+      providerRef: { kind: "browser", allowedDomains: [domain], ...(projectId && { projectId }) },
+    } as unknown as BrowserSite)
+  }
+
+  beforeEach(() => {
+    openNow.clear()
+    isBrowserDomainAuthorized.mockReturnValue(false)
+    holdReadySite.mockImplementation(async (id: string) => {
+      engineOf.set(id, { id, resolveRecordedTarget: async () => "e1" })
+      openNow.add(id)
+      return {
+        connectionId: id,
+        backend: "remote-chromium",
+        engine: engineOf.get(id),
+        isOpen: () => openNow.has(id),
+        release: async () => void openNow.delete(id),
+      }
+    })
+  })
+
+  const raw = () => getRunBrowserSession("run1")?.engine
+
+  it("opens the site on its own profile, once, and gives it back with the run", async () => {
+    connect("shop", "shop.test", "connected", "proj1")
+    const first = await resolveRunBrowserEngine(ctx(), SHOP, "k", opens)
+    expect(first.backend).toBe("remote-chromium")
+    expect(holdReadySite).toHaveBeenCalledWith("shop", "workflow", expect.anything())
+    await resolveRunBrowserEngine(ctx(), SHOP, "k", opens)
+    await resolveRunBrowserEngine(ctx(), "http://localhost", "k")
+    await expect(assertRunPageAllowed(ctx(), SHOP, "k")).resolves.toBeUndefined()
+    expect(raw()).toBe(engineOf.get("shop"))
+    expect(holdReadySite).toHaveBeenCalledTimes(1)
+    await closeRunBrowserSessions("run1")
+    expect(openNow.size).toBe(0)
+  })
+
+  it.each<[string, string, string | undefined, string | undefined, RegExp]>([
+    ["has no project", "connected", undefined, "proj1", /"shop" covers it.*Choose this workspace/],
+    ["is another project's", "connected", "proj2", "proj1", /Choose this workspace for it/],
+    ["is paused", "suspended", "proj1", "proj1", /"shop" covers it, but is paused. Resume it/],
+    ["the workflow has no project", "connected", "proj1", undefined, /Run it in the workspace/],
+  ])("says which step is missing when it %s", async (_w, status, siteProject, runProject, step) => {
+    connect("shop", "shop.test", status, siteProject)
+    const run = { ...ctx(), projectId: runProject }
+    await expect(resolveRunBrowserEngine(run, SHOP, "k", opens)).rejects.toMatchObject({
+      message: expect.stringMatching(step),
+      retryable: false,
+    })
+    expect(holdReadySite).not.toHaveBeenCalled()
+  })
+
+  it("never opens a site that needs signing in with another browser, granted or not", async () => {
+    connect("shop", "shop.test", "needs-auth", "proj1")
+    isBrowserDomainAuthorized.mockReturnValue(true)
+    await expect(resolveRunBrowserEngine(ctx(), SHOP, "k", opens)).rejects.toThrow(/needs-auth/)
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it("goes on with the project's own grant when the site is paused", async () => {
+    connect("shop", "shop.test", "suspended", "proj1")
+    isBrowserDomainAuthorized.mockReturnValue(true)
+    await resolveRunBrowserEngine(ctx(), SHOP, "k", opens)
+    expect(holdReadySite).not.toHaveBeenCalled()
+    expect(getRunBrowserSession("run1")?.siteId).toBeUndefined()
+  })
+
+  it("keeps a browser per site and one for the rest, and goes back to each", async () => {
+    connect("shop", "shop.test", "connected", "proj1")
+    connect("wiki", "wiki.test", "connected", "proj1")
+    await resolveRunBrowserEngine(ctx(), "http://localhost/", "k", opens)
+    const general = raw()
+    await resolveRunBrowserEngine(ctx(), SHOP, "k", opens)
+    await resolveRunBrowserEngine(ctx(), "https://wiki.test/", "k", opens)
+    expect(raw()).toBe(engineOf.get("wiki"))
+    await expect(assertRunPageAllowed(ctx(), SHOP, "k")).rejects.toThrow(/not one of the domains/)
+    await resolveRunBrowserEngine(ctx(), SHOP, "k", opens)
+    expect(raw()).toBe(engineOf.get("shop"))
+    await resolveRunBrowserEngine(ctx(), "http://localhost/", "k", opens)
+    expect(raw()).toBe(general)
+    expect(holdReadySite).toHaveBeenCalledTimes(2)
+  })
+
+  it("stops at the next step once the site is paused, reassigned or closed", async () => {
+    connect("shop", "shop.test", "connected", "proj1")
+    await resolveRunBrowserEngine(ctx(), SHOP, "k", opens)
+    const step = () => resolveRunBrowserEngine(ctx(), "http://localhost", "k")
+    await expect(step()).resolves.toBeDefined()
+    sites[0] = { ...sites[0], status: "suspended" }
+    await expect(step()).rejects.toMatchObject({ retryable: false })
+    sites[0] = { ...sites[0], status: "connected" }
+    openNow.clear()
+    await expect(step()).rejects.toThrow(/the browser of "shop" closed. Open the page again/)
+    await resolveRunBrowserEngine(ctx(), SHOP, "k", opens)
+    expect(holdReadySite).toHaveBeenCalledTimes(2)
+    sites[0] = { ...sites[0], providerRef: { ...sites[0].providerRef, projectId: "proj2" } }
+    await expect(step()).rejects.toThrow(/no longer uses the website/)
+  })
+
+  it("lets a step try again only when waiting can help", async () => {
+    connect("shop", "shop.test", "connected", "proj1")
+    const busy = new BrowserSiteError("busy", "in use")
+    holdReadySite.mockRejectedValueOnce(busy)
+    await expect(resolveRunBrowserEngine(ctx(), SHOP, "k", opens)).rejects.toBe(busy)
+    holdReadySite.mockRejectedValueOnce(new BrowserSiteError("no-browser", "no browser here"))
+    await expect(resolveRunBrowserEngine(ctx(), SHOP, "k", opens)).rejects.toMatchObject({
+      message: "k: no browser here",
+      retryable: false,
+    })
+  })
+
+  it("holds a recording to the site it starts on", async () => {
+    connect("shop", "shop.test", "connected", "proj1")
+    await expect(
+      assertRunPagesReachable(ctx(), SHOP, ["https://www.shop.test/a"], "k")
+    ).resolves.toBeUndefined()
+    await expect(
+      assertRunPagesReachable(ctx(), SHOP, ["https://elsewhere.test/"], "k")
+    ).rejects.toThrow(/elsewhere\.test is not one of the domains of "shop"/)
   })
 })

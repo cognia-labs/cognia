@@ -48,6 +48,12 @@ const getRecording = jest.fn(async (_id: string): Promise<unknown> => undefined)
 jest.mock("@/lib/db/browser-recordings", () => ({ getRecording: (id: string) => getRecording(id) }))
 
 jest.mock("@/lib/db/browser-profiles", () => ({ listBrowserDomainGrants: async () => [] }))
+jest.mock("@/lib/db/browser-sites", () => ({
+  listBrowserSites: async () => [],
+  getBrowserSite: async () => undefined,
+  findProjectBrowserSite: async () => undefined,
+}))
+jest.mock("@/lib/browser/site-session", () => ({}))
 jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
   readRunPersonalTaint: jest.fn(async () => ({ verified: true, marks: [] })),

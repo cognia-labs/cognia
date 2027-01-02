@@ -141,12 +141,14 @@
         "lib/browser/extension-engine.ts",
         "lib/browser/local-content-client.ts",
         "lib/browser/open-url-request.ts",
+        "lib/browser/page-text.ts",
         "lib/browser/passwords.ts",
         "lib/browser/protocol.ts",
         "lib/browser/recording/protocol.ts",
         "lib/browser/recording/replayer.ts",
         "lib/browser/remote-chromium-engine.ts",
         "lib/browser/shared-local-browser.ts",
+        "lib/browser/site-session.ts",
         "lib/browser/submission-gate.ts"
       ]
     },
@@ -438,7 +440,8 @@
       "api": ["lib/external-bridge/untrusted.ts"]
     },
     "external-services": {
-      "class": "module"
+      "class": "module",
+      "api": ["lib/external-services/website-read.ts"]
     },
     "feature-shell": {
       "class": "foundation"

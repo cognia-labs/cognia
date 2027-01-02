@@ -75,7 +75,7 @@
     "validate": "校验"
   },
   "orphans": {
-    "description": "你手动连接的网站，以及插件被移除后遗留的连接记录。",
+    "description": "已移除的插件留下的连接。",
     "title": "其他连接"
   },
   "services": {
@@ -135,18 +135,135 @@
   "title": "外部服务",
   "website": {
     "connect": "连接网站",
-    "connected": "已创建网站连接",
-    "description": "创建隔离的浏览器 profile。密码、OTP、验证码和支付确认始终由用户接管。",
+    "connected": "网站已添加，登录后即可使用。",
+    "connectedOpen": "网站已添加，检查一次后即可使用。",
+    "description": "Cognia 会用单独的浏览器配置打开该网站。由你本人登录，Cognia 不经手密码。",
     "domains": "允许的域名",
-    "domainsHint": "使用逗号分隔的公网域名；跳转到集合外的域名会被阻止。",
+    "domainsHint": "公网域名，用逗号分隔。如果登录页在另一个域名，也请一并填写。对话和工作流不能离开这些域名。",
     "domainsPlaceholder": "example.com, app.example.com",
-    "failed": "无法创建网站连接：{reason}",
-    "loginUrl": "登录起始 URL",
+    "loginUrl": "登录地址",
+    "loginUrlHint": "网站无需登录时请留空。",
     "loginUrlPlaceholder": "https://example.com/login",
-    "name": "服务名称",
+    "name": "名称",
     "namePlaceholder": "示例管理后台",
     "title": "连接网站",
+    "editTitle": "编辑 {name}",
     "uploads": "允许上传",
-    "uploadsHint": "上传仍仅限于明确授权的路径。"
+    "uploadsHint": "对话和工作流可以在该网站上传工作区文件。在 Cognia 自带的 Chromium 中，文件始终由你本人选择。",
+    "uploadsOn": "允许上传。",
+    "uploadsOff": "不允许上传。",
+    "workspace": "工作区",
+    "workspaceHint": "该工作区的对话和工作流会以你的登录身份打开这些域名。",
+    "workspaceNone": "无",
+    "workspaceMissing": "请选择一个工作区，它的对话和工作流才能使用该网站。",
+    "workspaceGone": "已不存在的工作区",
+    "section": "网站",
+    "sectionHint": "每个网站都在单独的浏览器配置中打开，使用你在其中的登录。",
+    "needsChromium": "未安装 Cognia 自带的 Chromium 时，网站会在云端浏览器中打开，本机的对话不会使用你的登录。",
+    "more": "{name} 的更多操作",
+    "checkedAt": "上次确认：{when}（{browser}）。",
+    "independent": "以下工作区另外获得过该域名的许可，仍可在没有此登录的情况下打开它：{workspaces}。",
+    "state": {
+      "ready": "可用",
+      "unchecked": "之前已登录",
+      "needs-auth": "需要登录",
+      "pending": "未检查",
+      "degraded": "页面已变动",
+      "suspended": "已暂停"
+    },
+    "hint": {
+      "unchecked": "Cognia 启动后尚未检查。使用前会重新检查。",
+      "needs-auth": "请打开网站并登录。在此之前，对话和工作流无法使用它。",
+      "pending": "请先检查一次，对话和工作流才能使用它。",
+      "degraded": "用于确认登录的页面已变动。请打开网站并重新确认。",
+      "suspended": "暂停期间，对话和工作流不会使用该网站。"
+    },
+    "use": {
+      "person": "它的浏览器正在窗口中打开。",
+      "check": "正在检查登录状态…",
+      "chat": "有对话正在使用它。",
+      "workflow": "有工作流正在使用它。",
+      "read": "正在读取页面。"
+    },
+    "action": {
+      "signIn": "登录",
+      "open": "打开",
+      "check": "检查",
+      "edit": "编辑",
+      "remove": "移除",
+      "save": "保存"
+    },
+    "window": {
+      "signInHint": "请在这里自行登录。看到你的账号后，选择“我已登录”。",
+      "openHint": "确认网站可以打开，然后点击确认。",
+      "joinedHint": "Cognia 正在使用这个浏览器。你一旦点击或输入，它就会停下，直到你关闭这个窗口。",
+      "confirm": "我已登录",
+      "confirmOpen": "可以打开",
+      "confirmed": "{name} 已可用",
+      "opening": "正在打开浏览器…",
+      "checking": "正在重新打开网站，检查登录状态…",
+      "signedOut": "网站仍要求登录。请完成登录后再次确认。有些网站需要勾选“保持登录”。",
+      "moved": "网站打开的页面与预期不同。请前往登录后才能看到的页面，再次确认。",
+      "retry": "重试",
+      "close": "关闭",
+      "toolbar": "网站浏览器",
+      "pages": "已打开的页面",
+      "canvas": "网站页面",
+      "closed": "浏览器已关闭。请关闭此窗口并重新打开网站。",
+      "failed": "浏览器无法完成操作：{reason}"
+    },
+    "remove": {
+      "title": "移除 {name}？",
+      "description": "对话和工作流将不再使用它，它的域名许可也会移除。其他连接保持不变。",
+      "choice": "它的浏览器数据",
+      "erase": "删除浏览器数据",
+      "eraseHint": "删除保存登录状态的 Cookie 和网站存储。",
+      "keep": "保留浏览器数据",
+      "keepHint": "以后连接网站时可以继续使用，也可以在下方删除。",
+      "confirm": "移除",
+      "done": "已移除 {name}"
+    },
+    "kept": {
+      "title": "保留的浏览器数据",
+      "hint": "来自已移除或未完成连接的网站。",
+      "delete": "删除 {name} 的浏览器数据",
+      "deleted": "已删除 {name} 的浏览器数据",
+      "field": "浏览器数据",
+      "none": "重新开始",
+      "option": "继续使用 {name} 的数据"
+    },
+    "error": {
+      "browser": {
+        "local-chromium": "Cognia 自带的 Chromium",
+        "remote-chromium": "云端浏览器"
+      },
+      "name-required": "请填写名称。",
+      "domain-required": "请至少填写一个域名。",
+      "domain-invalid": "“{detail}”不是公网域名。",
+      "login-invalid": "“{detail}”不是有效的网址。请以 https:// 开头，且不要包含用户名或密码。",
+      "login-outside-domains": "登录地址位于 {detail}。请将该域名加入允许的域名。",
+      "not-found": "该网站已不再连接。",
+      "project-conflict": "“{detail}”已在同一工作区中覆盖该域名。请为其中一个选择其他工作区。",
+      "profile-taken": "该浏览器数据已不可用。",
+      "paused": "该网站已暂停。",
+      "sign-in-needed": "该网站需要你登录。",
+      "check-needed": "该网站尚未检查。",
+      "page-changed": "用于确认登录的页面已变动。请打开网站并重新确认。",
+      "signed-in-elsewhere": "你在{detail}中登录了该网站，而不是这里使用的浏览器。请在这里也登录一次。",
+      "unreachable": "无法打开网站：{detail}。已知的登录状态保持不变。",
+      "busy": "网站的浏览器正在使用中，请在空闲后重试。",
+      "no-browser": "这里没有可以打开该网站的浏览器。请在桌面应用中安装 Cognia 自带的 Chromium，或连接已开启云端浏览器的 Host（{detail}）。",
+      "approval-needed": "此设备需要批准使用 Host 的浏览器。请重试并批准。",
+      "left-domains": "{detail} 不在允许的域名之内。",
+      "uploads-off": "该网站不允许上传。",
+      "data-in-use": "浏览器数据仍在使用中。请关闭该网站的所有窗口后重试。",
+      "data-unreachable": "{detail}保存着该网站的数据，但目前无法从这里访问。没有移除任何内容。请连接后重试，或选择保留数据。",
+      "consent": "请在 Host 上使用代码 {code} 批准，然后重试。",
+      "unknown": "操作未成功：{detail}"
+    },
+    "readInstead": {
+      "question": "{service} 的 API 暂时无法返回结果。是否改用你已登录的网站读取 {url}？Cognia 只会打开并读取这个页面。",
+      "option": "{name}（{domains}）"
+    }
   }
 }

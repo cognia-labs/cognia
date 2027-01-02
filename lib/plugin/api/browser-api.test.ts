@@ -12,7 +12,12 @@ jest.mock("@/lib/browser/agent-engine", () => ({
 }))
 jest.mock("@/lib/browser/domain-authorization", () => ({
   isBrowserDomainAuthorized: jest.fn(() => true),
+  isRoutedToBrowserSite: jest.fn(() => false),
   primeBrowserDomainGrants: jest.fn(async () => ["example.com"]),
+}))
+const mockSiteEngine = { backend: "remote-chromium", navigate: jest.fn(), act: jest.fn() }
+jest.mock("@/lib/browser/site-chat-engine", () => ({
+  siteChatEngine: jest.fn(() => mockSiteEngine),
 }))
 jest.mock("@/lib/db/browser-annotations", () => ({
   saveBrowserAnnotation: jest.fn(async () => undefined),
@@ -32,10 +37,12 @@ import {
 } from "@/lib/browser/agent-engine"
 import {
   isBrowserDomainAuthorized,
+  isRoutedToBrowserSite,
   primeBrowserDomainGrants,
 } from "@/lib/browser/domain-authorization"
 import { requestBrowserDownloadAttach } from "@/lib/browser/downloads-client"
 import { isBrowserSurfaceVisible, requestBrowserUrl } from "@/lib/browser/open-url-request"
+import { siteChatEngine } from "@/lib/browser/site-chat-engine"
 import { saveBrowserAnnotation } from "@/lib/db/browser-annotations"
 import { SUBMISSION_GUARD_METHODS, gateBrowserEngine } from "@/lib/browser/submission-gate"
 import {
@@ -250,6 +257,59 @@ describe("plugin engine facade (ADR-0201)", () => {
     expect(
       gateBrowserEngine(engine, { kind: "plugin", pluginId: "acme", botRunId: "run-2" })
     ).not.toBe(gateBrowserEngine(engine, { kind: "plugin", pluginId: "acme", botRunId: "run-1" }))
+  })
+})
+
+describe("a website connected to a chat's project", () => {
+  const first = () =>
+    createBrowserAPI({ firstParty: true, pluginId: FIRST_PARTY_BROWSER_PLUGIN_ID })
+  const engine = fakeEngine()
+
+  beforeEach(() => {
+    jest.mocked(siteChatEngine).mockClear()
+    jest.mocked(isRoutedToBrowserSite).mockReturnValue(true)
+    ;(routeEngine as jest.Mock).mockReturnValue({ engine, backend: "local-chromium" })
+  })
+  afterEach(() => jest.mocked(isRoutedToBrowserSite).mockReturnValue(false))
+
+  it("sends the chat's browser tools to the site, behind the same submission gate", () => {
+    const routed = first().routeEngine("https://shop.test/", { chatSessionId: "chat-1" }).engine
+    expect(siteChatEngine).toHaveBeenCalledWith("chat-1", "https://shop.test/", engine)
+    expect(routed).toBe(
+      gateBrowserEngine(mockSiteEngine as unknown as BrowserEngine, {
+        kind: "chat",
+        sessionId: "chat-1",
+      })
+    )
+  })
+
+  it.each<[string, () => unknown]>([
+    ["no chat asked", () => first().routeEngine("https://shop.test/")],
+    [
+      "the chat chose a browser itself",
+      () =>
+        first().routeEngine("https://shop.test/", {
+          chatSessionId: "chat-1",
+          backendPreference: "user-chrome",
+        }),
+    ],
+    [
+      "another plugin asked",
+      () =>
+        createBrowserAPI({ pluginId: "acme" }).routeEngine("https://shop.test/", {
+          chatSessionId: "chat-1",
+        }),
+    ],
+    [
+      "the page opens in the app's own webview",
+      () => {
+        ;(routeEngine as jest.Mock).mockReturnValue({ engine, backend: "embedded" })
+        return first().routeEngine("https://shop.test/", { chatSessionId: "chat-1" })
+      },
+    ],
+  ])("never hands the signed-in site over when %s", (_why, route) => {
+    route()
+    expect(siteChatEngine).not.toHaveBeenCalled()
   })
 })
 

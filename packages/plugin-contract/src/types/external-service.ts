@@ -26,6 +26,23 @@ export interface ExternalCapability {
 export type ServiceConnectionStatus =
   "pending" | "connected" | "needs-auth" | "degraded" | "suspended" | "blocked"
 
+/** The browsers that can open a site's own profile. */
+export type BrowserSiteBackend = "local-chromium" | "remote-chromium"
+
+/** How a site's sign-in was confirmed, so that it can be confirmed the same way again. */
+export interface BrowserSiteReadiness {
+  /** The browser that holds the sign-in. The two do not share profile data. */
+  backend: BrowserSiteBackend
+  /** The page that was reached: origin and path only. */
+  url: string
+  /**
+   * `login-redirect`: the login page sends a signed-in visitor away.
+   * `page`: `url` opens without asking for a sign-in.
+   */
+  proof: "login-redirect" | "page"
+  checkedAt: string
+}
+
 export type ServiceConnectionProviderRef =
   | { kind: "mcp"; serverId: string }
   | {
@@ -42,9 +59,10 @@ export type ServiceConnectionProviderRef =
       allowedDomains: string[]
       loginStartUrl?: string
       allowUploads: boolean
-      allowDownloads: boolean
-      skillIds?: string[]
-      readinessFingerprint?: string
+      /** The project whose chats and workflows use this site with the profile's sign-in. */
+      projectId?: string
+      /** Set once a check has seen the profile reach the site, never by the user's word alone. */
+      readiness?: BrowserSiteReadiness
     }
 
 export interface ServiceConnection {

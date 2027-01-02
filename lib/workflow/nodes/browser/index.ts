@@ -24,13 +24,14 @@
 
 import type { BrowserEngine, BrowserMutationResult } from "@/lib/browser/agent-engine"
 import { BrowserActionError, requireBrowserAction } from "@/lib/browser/action-outcome"
+import { readPageText } from "@/lib/browser/page-text"
 import { withRequestAbort } from "@/lib/network/request-abort"
 import { base64ToBytes } from "@/lib/utils/base64"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { requireStepKey } from "@/lib/workflow/credentials/step-key"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
-import { assertBrowserUrlAllowed, resolveRunBrowserEngine } from "./engine"
+import { assertRunPageAllowed, assertRunPagesReachable, resolveRunBrowserEngine } from "./engine"
 
 /** A page's accessibility tree is unbounded. A step output is not. */
 const SNAPSHOT_DEFAULT_MAX_NODES = 200
@@ -84,7 +85,7 @@ async function engineOnCurrentPage(
   const seed = str(params(ctx), "url")
   const resolved = await resolveRunBrowserEngine(ctx, seed ?? "http://localhost", kind)
   const page = await resolved.engine.getPage()
-  assertBrowserUrlAllowed(page.url, kind, ctx.projectId)
+  await assertRunPageAllowed(ctx, page.url, kind)
   return { engine: resolved.engine, url: page.url, title: page.title }
 }
 
@@ -111,7 +112,12 @@ registerNodeExecutor({
   execute: async (ctx: StepExecutionContext) => {
     const url = str(params(ctx), "url")
     if (!url) throw nonRetryable("action.browser.open requires 'url'")
-    const { engine, backend, tier } = await resolveRunBrowserEngine(ctx, url, "action.browser.open")
+    const { engine, backend, tier } = await resolveRunBrowserEngine(
+      ctx,
+      url,
+      "action.browser.open",
+      { opens: true }
+    )
 
     await send(ctx, "action.browser.open", () => engine.navigate(url))
     const timeoutMs = int(params(ctx), "timeoutMs")
@@ -125,7 +131,7 @@ registerNodeExecutor({
     // Re-checked on the LANDED url, not the requested one. A redirect off the
     // granted domain fails the step rather than licensing whatever it reached.
     const page = await engine.getPage()
-    assertBrowserUrlAllowed(page.url, "action.browser.open", ctx.projectId)
+    await assertRunPageAllowed(ctx, page.url, "action.browser.open")
 
     return {
       output: {
@@ -180,23 +186,18 @@ registerNodeExecutor({
       1,
       SNAPSHOT_CEILING_MAX_NODES
     )
-    const snapshot = await engine.snapshot({ includeText: true })
-    const nodes = snapshot.nodes.slice(0, maxNodes)
-    // A snapshot node has no `text` field. `includeText` surfaces salient
-    // non-interactive content as extra nodes, whose readable content is their
-    // accessible `name` plus a form control's `value`.
-    const text = nodes
-      .map((node) => [node.name, node.value].filter(Boolean).join(": "))
-      .filter((line) => line.trim().length > 0)
-      .join("\n")
+    const { text, nodeCount, truncated } = readPageText(
+      await engine.snapshot({ includeText: true }),
+      maxNodes
+    )
     return {
       output: {
         url,
         title,
         text,
         byteLength: new TextEncoder().encode(text).length,
-        nodeCount: nodes.length,
-        truncated: snapshot.truncated === true || snapshot.nodes.length > nodes.length,
+        nodeCount,
+        truncated,
       },
     }
   },
@@ -457,18 +458,21 @@ registerNodeExecutor({
 
     // The base origin AND every navigate step, not just the first. A recording
     // is a script someone saved earlier, and the grants may have narrowed since.
-    assertBrowserUrlAllowed(recording.baseUrl, "action.browser.replayFlow", ctx.projectId)
-    for (const step of recording.steps) {
-      if (step.act === "navigate") {
-        assertBrowserUrlAllowed(step.url, "action.browser.replayFlow", ctx.projectId)
-      }
-    }
+    await assertRunPagesReachable(
+      ctx,
+      recording.baseUrl,
+      recording.steps.flatMap((step) => (step.act === "navigate" ? [step.url] : [])),
+      "action.browser.replayFlow"
+    )
 
     const { engine } = await resolveRunBrowserEngine(
       ctx,
       recording.baseUrl,
       "action.browser.replayFlow",
-      { recordedTargets: recording.steps.some((step) => "target" in step && !!step.target) }
+      {
+        opens: true,
+        recordedTargets: recording.steps.some((step) => "target" in step && !!step.target),
+      }
     )
     const result = await replayFlow(recording, engine, {
       secretFor: (key, pageUrl) => requireStepKey(ctx, key, pageUrl),

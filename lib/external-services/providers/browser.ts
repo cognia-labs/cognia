@@ -1,166 +1,142 @@
 /**
- * Browser-backed external service provider management.
+ * Websites a person connects by hand, from the first form to removal.
  *
- * Provisions isolated browser profiles with domain grants, projects browser
- * site connections into the external service catalog, tracks readiness drift,
- * and flags sensitive fields requiring human takeover.
+ * Connecting writes a profile, domain grants and a connection
+ * (`lib/db/browser-sites.ts`). The person then signs in inside that profile's
+ * own browser. Cognia never handles the password. A check that reopens the
+ * profile decides whether the site is usable (`lib/browser/site-check.ts`).
  */
 
+import type { Transport } from "@/lib/tauri/transport-types"
+import { closeSiteSession, eraseSiteProfileData } from "@/lib/browser/site-session"
+import { normalizeBrowserGrantDomain } from "@/lib/db/browser-profiles"
 import {
-  createBrowserProfile,
-  grantBrowserDomain,
-  normalizeBrowserGrantDomain,
-} from "@/lib/db/browser-profiles"
-import {
-  getServiceConnection,
-  putServiceConnection,
-  updateServiceConnectionStatus,
-} from "@/lib/db/external-services"
-import { registerExternalCapabilities, registerExternalServices } from "../catalog"
-import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
+  BrowserSiteError,
+  createBrowserSite,
+  deleteKeptBrowserProfile,
+  domainCovers,
+  getBrowserSite,
+  removeBrowserSiteRows,
+  updateBrowserSite,
+  type BrowserSite,
+} from "@/lib/db/browser-sites"
+import { updateServiceConnectionStatus } from "@/lib/db/external-services"
 
-/** Configuration required to provision a browser-backed website service connection. */
-export interface ConnectBrowserSiteInput {
+/** What the person enters about a website. */
+export interface BrowserSiteDetails {
   name: string
   domains: string[]
-  runtimeTargetId: string
   loginStartUrl?: string
   allowUploads?: boolean
-  allowDownloads?: boolean
-  skillIds?: string[]
 }
 
-interface BrowserConnectionDeps {
-  createBrowserProfile: typeof createBrowserProfile
-  grantBrowserDomain: typeof grantBrowserDomain
-  putServiceConnection: typeof putServiceConnection
-}
-
-const defaultDeps: BrowserConnectionDeps = {
-  createBrowserProfile,
-  grantBrowserDomain,
-  putServiceConnection,
-}
-
-function slug(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64)
+export interface ConnectBrowserSiteInput extends BrowserSiteDetails {
+  runtimeTargetId: string
+  projectId?: string
+  /** Browser data kept from a website that was removed, to go on with its sign-in. */
+  keptProfileId?: string
 }
 
 function normalizeDomains(domains: string[]): string[] {
-  const normalized = [...new Set(domains.map(normalizeBrowserGrantDomain))]
-  if (normalized.length === 0) throw new Error("Browser site connection requires a domain")
-  return normalized
-}
-
-/** Create a dedicated browser profile, grant its domains, persist the connection, and register it. */
-export async function connectBrowserSite(
-  input: ConnectBrowserSiteInput,
-  deps: BrowserConnectionDeps = defaultDeps
-): Promise<ServiceConnection> {
-  const name = input.name.trim()
-  if (!name) throw new Error("Browser site connection requires a name")
-  const domains = normalizeDomains(input.domains)
-  if (input.loginStartUrl) {
-    const login = new URL(input.loginStartUrl)
-    if (!domains.includes(normalizeBrowserGrantDomain(login.hostname))) {
-      throw new Error("Browser login URL must use an approved domain")
+  const normalized = new Set<string>()
+  for (const entry of domains.map((domain) => domain.trim()).filter(Boolean)) {
+    try {
+      normalized.add(normalizeBrowserGrantDomain(entry))
+    } catch (cause) {
+      throw new BrowserSiteError(
+        "domain-invalid",
+        `"${entry}" is not a public domain name.`,
+        entry,
+        { cause }
+      )
     }
   }
-  const id = `browser:${slug(name)}:${crypto.randomUUID()}`
-  const workspaceId = `external-service:${id}`
-  const profile = await deps.createBrowserProfile(workspaceId, name)
-  await Promise.all(domains.map((domain) => deps.grantBrowserDomain(workspaceId, domain)))
-  const now = new Date().toISOString()
-  const connection: ServiceConnection = {
-    id,
-    pluginId: "user",
-    serviceId: `website:${slug(name)}`,
-    providerId: "browser",
+  if (normalized.size === 0)
+    throw new BrowserSiteError("domain-required", "A website needs at least one domain.")
+  return [...normalized]
+}
+
+function normalizeLoginUrl(input: string | undefined, domains: string[]): string | undefined {
+  const text = input?.trim()
+  if (!text) return undefined
+  const url = URL.canParse(text) ? new URL(text) : null
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
+    throw new BrowserSiteError("login-invalid", `"${text}" is not a web address.`, text)
+  const host = url.hostname.toLowerCase().replace(/\.$/, "")
+  if (!domains.some((domain) => domainCovers(domain, host)))
+    throw new BrowserSiteError(
+      "login-outside-domains",
+      `The sign-in address is on ${host}, which is not one of the allowed domains.`,
+      host
+    )
+  return url.href
+}
+
+function normalizeDetails(input: BrowserSiteDetails) {
+  const name = input.name.trim()
+  if (!name) throw new BrowserSiteError("name-required", "A website needs a name.")
+  const domains = normalizeDomains(input.domains)
+  return {
+    name,
+    domains,
+    loginStartUrl: normalizeLoginUrl(input.loginStartUrl, domains),
+    allowUploads: input.allowUploads ?? false,
+  }
+}
+
+/** Connect a website: its profile, grants and connection are all written, or none are. */
+export async function connectBrowserSite(input: ConnectBrowserSiteInput): Promise<BrowserSite> {
+  return createBrowserSite({
+    ...normalizeDetails(input),
     runtimeTargetId: input.runtimeTargetId,
-    accountLabel: name,
-    status: input.loginStartUrl ? "needs-auth" : "pending",
-    providerFingerprint: `browser:${domains.join(",")}`,
-    providerRef: {
-      kind: "browser",
-      profileId: profile.id,
-      workspaceId,
-      allowedDomains: domains,
-      loginStartUrl: input.loginStartUrl,
-      allowUploads: input.allowUploads ?? false,
-      allowDownloads: input.allowDownloads ?? true,
-      skillIds: input.skillIds,
-    },
-    enabledSurfaces: ["chat", "workflow"],
-    createdAt: now,
-    updatedAt: now,
-  }
-  await deps.putServiceConnection(connection)
-  projectBrowserSiteConnection(connection)
-  return connection
+    projectId: input.projectId,
+    keptProfileId: input.keptProfileId,
+  })
 }
 
-/** Register a persisted browser-backed service connection in the external service catalog. */
-export function projectBrowserSiteConnection(connection: ServiceConnection): void {
-  if (connection.providerRef.kind !== "browser") return
-  const pluginId = connection.pluginId ?? "user"
-  registerExternalServices(pluginId, [
-    {
-      id: connection.serviceId,
-      label: connection.accountLabel ?? connection.serviceId,
-      skillIds: connection.providerRef.skillIds,
-      fallbackPolicy: "confirm",
-      providers: [
-        {
-          id: connection.providerId,
-          kind: "browser",
-          contributionId: connection.id,
-          priority: 1,
-          surfaces: connection.enabledSurfaces,
-        },
-      ],
-    },
-  ])
-  registerExternalCapabilities(pluginId, connection.serviceId, connection.providerId, [])
-}
-
-/** Record or compare a browser site's readiness fingerprint, marking drift as degraded. */
-export async function validateBrowserSiteReadiness(
+/**
+ * Change a website's name, domains, sign-in address or upload switch. Its
+ * browser closes, because an open one keeps the domains it was opened with.
+ */
+export async function editBrowserSite(
   connectionId: string,
-  readinessFingerprint: string
-): Promise<ServiceConnection> {
-  const connection = await getServiceConnection(connectionId)
-  if (!connection || connection.providerRef.kind !== "browser") {
-    throw new Error(`Browser service connection "${connectionId}" was not found`)
-  }
-  const previous = connection.providerRef.readinessFingerprint
-  if (previous && previous !== readinessFingerprint) {
-    return updateServiceConnectionStatus(connectionId, "degraded")
-  }
-  const updated: ServiceConnection = {
-    ...connection,
-    status: "connected",
-    providerRef: { ...connection.providerRef, readinessFingerprint },
-    updatedAt: new Date().toISOString(),
-  }
-  return putServiceConnection(updated)
+  input: BrowserSiteDetails
+): Promise<BrowserSite> {
+  const site = await updateBrowserSite(connectionId, normalizeDetails(input))
+  await closeSiteSession(connectionId)
+  return site
 }
 
-const SENSITIVE_FIELD =
-  /password|passwd|passcode|otp|one.?time|verification|captcha|cvv|card|payment/i
+/**
+ * Pause or resume a website. Pausing withdraws its route from chats and
+ * workflows and closes its browser. Resuming asks for a check again before use.
+ */
+export async function setBrowserSitePaused(connectionId: string, paused: boolean): Promise<void> {
+  await updateServiceConnectionStatus(connectionId, paused ? "suspended" : "resume")
+  await closeSiteSession(connectionId)
+}
 
-/** Credentials, OTP/CAPTCHA and payment confirmation must stay in human takeover. */
-export function browserInteractionRequiresTakeover(input: {
-  fieldName?: string
-  inputType?: string
-  autocomplete?: string
-  purpose?: string
-}): boolean {
-  return [input.fieldName, input.inputType, input.autocomplete, input.purpose].some(
-    (value) => typeof value === "string" && SENSITIVE_FIELD.test(value)
-  )
+/**
+ * Remove a website with its grants and permissions. Its browser data is erased
+ * first, or kept as a profile that a later website can take over. When a copy of
+ * the data cannot be erased, nothing is removed and the error says why.
+ */
+export async function removeBrowserSite(
+  connectionId: string,
+  options: { keepData: boolean; caller?: Pick<Transport, "call"> }
+): Promise<void> {
+  const site = await getBrowserSite(connectionId)
+  if (!site) return
+  await closeSiteSession(connectionId)
+  if (!options.keepData) await eraseSiteProfileData(site.providerRef.profileId, options.caller)
+  await removeBrowserSiteRows(connectionId, options.keepData)
+}
+
+/** Erase browser data that was kept from a removed website. */
+export async function deleteKeptBrowserData(
+  profileId: string,
+  caller?: Pick<Transport, "call">
+): Promise<void> {
+  await eraseSiteProfileData(profileId, caller)
+  await deleteKeptBrowserProfile(profileId)
 }

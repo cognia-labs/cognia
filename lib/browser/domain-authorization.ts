@@ -15,19 +15,30 @@
  *    a Dexie `liveQuery` subscription (ADR-0201), so a grant made or revoked in
  *    Settings takes effect on the very next tool call instead of after a
  *    plugin reload.
- * 2. Grants are stored per workspace, and there are two kinds of workspace id
- *    in play: the active project (what the settings card and the preview use)
- *    and the synthetic `external-service:*` ids that `connectBrowserSite`
- *    invents. A grant made through either route is a grant the user made, so
- *    the snapshot is the union and the lookup ignores which one it came from.
+ * 2. Grants are stored per workspace. A project's grant says that the cloud
+ *    browser may open the domain, whichever project made it, so a lookup with
+ *    no workspace reads the union. A connected website keeps its grants under
+ *    a workspace id of its own, and those say something else: what that site's
+ *    own profile may open. They never authorize another browser, so they are
+ *    left out. What a site adds is a route to its profile, for the chats of its
+ *    project ({@link isRoutedToBrowserSite}), until it is paused.
  */
 
 import Dexie from "dexie"
 
 import { listAllBrowserDomainGrants, normalizeBrowserGrantDomain } from "@/lib/db/browser-profiles"
+import {
+  coveringDomain,
+  domainCovers,
+  isBrowserSiteWorkspace,
+  listBrowserSites,
+  type BrowserSite,
+} from "@/lib/db/browser-sites"
 
 /** domain -> the workspaces that granted it. */
 let snapshot = new Map<string, Set<string>>()
+/** Websites that a project uses in chat. */
+let chatSites: BrowserSite[] = []
 
 /** Replace the warmed snapshot. Returns the domains it now holds. */
 export function setBrowserDomainGrantSnapshot(
@@ -35,12 +46,32 @@ export function setBrowserDomainGrantSnapshot(
 ): string[] {
   const next = new Map<string, Set<string>>()
   for (const grant of grants) {
+    if (isBrowserSiteWorkspace(grant.workspaceId)) continue
     const existing = next.get(grant.domain)
     if (existing) existing.add(grant.workspaceId)
     else next.set(grant.domain, new Set([grant.workspaceId]))
   }
   snapshot = next
   return [...next.keys()]
+}
+
+/**
+ * A paused site offers no route. One that is not signed in still does, and
+ * using it says which step is missing. Opening the domain in the general browser
+ * instead would act as someone else without anyone choosing that.
+ */
+export function setBrowserSiteSnapshot(sites: readonly BrowserSite[]): void {
+  chatSites = sites.filter(
+    (site) =>
+      site.status !== "suspended" &&
+      site.providerRef.projectId !== undefined &&
+      site.enabledSurfaces.includes("chat")
+  )
+}
+
+async function readAuthorization() {
+  const [grants, sites] = await Promise.all([listAllBrowserDomainGrants(), listBrowserSites()])
+  return { grants, sites }
 }
 
 /** The live subscription, while one is running. */
@@ -57,12 +88,14 @@ export function watchBrowserDomainGrants(): () => void {
     try {
       // `Dexie.liveQuery`, not a named import: dexie's CJS build makes
       // `liveQuery` non-enumerable under SWC's interop (see lib/db/outbound-jobs.ts).
-      const subscription = Dexie.liveQuery(() => listAllBrowserDomainGrants()).subscribe({
-        next: (grants) => {
+      const subscription = Dexie.liveQuery(readAuthorization).subscribe({
+        next: ({ grants, sites }) => {
           setBrowserDomainGrantSnapshot(grants)
+          setBrowserSiteSnapshot(sites)
         },
         error: () => {
           setBrowserDomainGrantSnapshot([])
+          setBrowserSiteSnapshot([])
           stopWatchingBrowserDomainGrants()
         },
       })
@@ -88,11 +121,14 @@ export function stopWatchingBrowserDomainGrants(): void {
 export async function primeBrowserDomainGrants(): Promise<string[]> {
   let domains: string[]
   try {
-    domains = setBrowserDomainGrantSnapshot(await listAllBrowserDomainGrants())
+    const { grants, sites } = await readAuthorization()
+    domains = setBrowserDomainGrantSnapshot(grants)
+    setBrowserSiteSnapshot(sites)
   } catch {
     // No database (headless / first paint): nothing is authorized, which is
     // the safe direction — an un-authorized public site is never sent to a
     // shared cloud browser.
+    setBrowserSiteSnapshot([])
     return setBrowserDomainGrantSnapshot([])
   }
   watchBrowserDomainGrants()
@@ -117,13 +153,23 @@ export function isBrowserDomainAuthorized(url: string, workspaceId?: string): bo
   for (const [domain, workspaces] of snapshot) {
     if (!domain.includes(".") || (workspaceId !== undefined && !workspaces.has(workspaceId)))
       continue
-    if (host === domain || host.endsWith(`.${domain}`)) return true
+    if (domainCovers(domain, host)) return true
   }
   return false
+}
+
+/**
+ * Whether some project's chats open `url` on a connected website's own profile.
+ * Which project a chat belongs to is not known synchronously: a yes only means
+ * that the site engine has to look.
+ */
+export function isRoutedToBrowserSite(url: string): boolean {
+  return chatSites.some((site) => coveringDomain(site, url) !== null)
 }
 
 /** Test seam: drop the warmed snapshot. */
 export function __resetBrowserDomainGrantsForTests(): void {
   stopWatchingBrowserDomainGrants()
   snapshot = new Map()
+  chatSites = []
 }

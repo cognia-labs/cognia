@@ -173,6 +173,11 @@ export interface RemoteBrowserPreviewProps {
   chatSessionId: string
   parentChatSessionId?: string
   workspaceId: string
+  /**
+   * Whose domain grants the session gets, when not those of `workspaceId`: a
+   * connected website keeps its own.
+   */
+  grantWorkspaceId?: string
   profileId?: string
   initialUrl?: string
   /**
@@ -286,6 +291,7 @@ export function RemoteBrowserPreview({
   chatSessionId,
   parentChatSessionId,
   workspaceId,
+  grantWorkspaceId = workspaceId,
   profileId,
   initialUrl,
   requestedUrl,
@@ -338,7 +344,10 @@ export function RemoteBrowserPreview({
     id: string
     profileId: string | null
   } | null>(null)
-  const configuredGrants = useLiveQuery(() => listBrowserDomainGrants(workspaceId), [workspaceId])
+  const configuredGrants = useLiveQuery(
+    () => listBrowserDomainGrants(grantWorkspaceId),
+    [grantWorkspaceId]
+  )
   const [appliedGrants, setAppliedGrants] = useState<string[] | null>(null)
   const [confirmReconnect, setConfirmReconnect] = useState(false)
   const [blockedDomains, setBlockedDomains] = useState<string[]>([])
@@ -570,7 +579,7 @@ export function RemoteBrowserPreview({
           throw new Error("browser_remote_disabled")
         }
         const [grants, profiles] = await Promise.all([
-          listBrowserDomainGrants(workspaceId),
+          listBrowserDomainGrants(grantWorkspaceId),
           listBrowserProfiles(workspaceId),
         ])
         if (disposed) return
@@ -800,6 +809,7 @@ export function RemoteBrowserPreview({
     chatSessionId,
     parentChatSessionId,
     workspaceId,
+    grantWorkspaceId,
     profileId,
     createStream,
     pushHistory,
@@ -1418,9 +1428,12 @@ export function RemoteBrowserPreview({
               ? t("grants.changed")
               : t("grants.blocked", { domains: blockedDomains.join(", ") })}
           </p>
-          <Button asChild size="sm" variant="outline">
-            <Link href={REMOTE_BROWSER_SETTINGS_HREF}>{t("grants.manage")}</Link>
-          </Button>
+          {/* That page lists the grants of a workspace, not those of a website. */}
+          {grantWorkspaceId === workspaceId && (
+            <Button asChild size="sm" variant="outline">
+              <Link href={REMOTE_BROWSER_SETTINGS_HREF}>{t("grants.manage")}</Link>
+            </Button>
+          )}
           {grantsChanged && (
             <Button
               size="sm"

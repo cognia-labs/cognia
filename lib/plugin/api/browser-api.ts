@@ -3,13 +3,16 @@ import {
   primeLocalBrowserRouting,
   routeEngine,
   type BrowserEngine,
+  type EngineRoute,
 } from "@/lib/browser/agent-engine"
 import {
   isBrowserDomainAuthorized,
+  isRoutedToBrowserSite,
   primeBrowserDomainGrants,
 } from "@/lib/browser/domain-authorization"
 import { requestBrowserDownloadAttach } from "@/lib/browser/downloads-client"
 import { isBrowserSurfaceVisible, requestBrowserUrl } from "@/lib/browser/open-url-request"
+import { siteChatEngine } from "@/lib/browser/site-chat-engine"
 import { saveBrowserAnnotation } from "@/lib/db/browser-annotations"
 import { browserToolsAsker, gateBrowserEngine } from "@/lib/browser/submission-gate"
 import {
@@ -26,6 +29,7 @@ import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
 import type {
   PluginBrowserAPI,
   PluginBrowserEngine,
+  PluginBrowserRoutingContext,
   PrivilegedBrowserEngineMethod,
 } from "@cognia/plugin-contract/lib/plugin/api/browser-api"
 export { PRIVILEGED_BROWSER_ENGINE_METHODS } from "@cognia/plugin-contract/lib/plugin/api/browser-api"
@@ -134,6 +138,30 @@ export function createPluginBrowserEngineFacade(engine: BrowserEngine): PluginBr
   return frozen
 }
 
+/**
+ * The routed engine, or the one that looks for a connected website of the
+ * chat's project first. Only Browser Tools gets the latter: it acts for the chat
+ * that called it, while another plugin names any chat it likes, and a signed-in
+ * site is not the plugin's to open. A browser someone picked for the chat (an
+ * attached Chrome, a paired extension, an engine chosen in the pane) stays.
+ */
+function siteEngineFor(
+  url: string,
+  context: PluginBrowserRoutingContext | undefined,
+  route: EngineRoute,
+  firstParty: boolean
+): BrowserEngine {
+  const automatic = (context?.backendPreference ?? "auto") === "auto"
+  const ownBrowser = route.backend === "local-chromium" || route.backend === "remote-chromium"
+  return firstParty &&
+    automatic &&
+    ownBrowser &&
+    context?.chatSessionId &&
+    isRoutedToBrowserSite(url)
+    ? siteChatEngine(context.chatSessionId, url, route.engine)
+    : route.engine
+}
+
 export interface CreateBrowserAPIOptions {
   /**
    * The caller is the first-party Browser Tools plugin
@@ -190,7 +218,11 @@ export function createBrowserAPI(options: CreateBrowserAPIOptions = {}): PluginB
       const route = routeEngine(url, context)
       return {
         ...route,
-        engine: expose(route.engine, context?.chatSessionId, context?.botRunId),
+        engine: expose(
+          siteEngineFor(url, context, route, options.firstParty === true),
+          context?.chatSessionId,
+          context?.botRunId
+        ),
       }
     },
     isDomainAuthorized: isBrowserDomainAuthorized,

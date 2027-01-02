@@ -194,8 +194,14 @@ pub fn prepare_session_create(
             ))
         }
     };
+    // The one direction a renderer may take here: a connected website's sign-in
+    // belongs to the person, so its browser asks not to read the login form.
+    let no_capture = object.get("captureCredentials") == Some(&Value::Bool(false));
     for field in HOST_OWNED_SESSION_FIELDS {
         object.remove(*field);
+    }
+    if no_capture {
+        object.insert("captureCredentials".into(), Value::Bool(false));
     }
     // Validate the renderer's profile before the ordinary local default is applied.
     crate::document_viewer::prepare_fields(kind, purpose, &mut object)?;
@@ -319,7 +325,7 @@ mod document_viewer_tests {
     fn document_viewer_host_owned_fields_cannot_change_ordinary_sessions() {
         let prepared = prepare_session_create(
             json!({
-                "disableExtensions": true, "captureCredentials": false, "injectOverlay": false
+                "disableExtensions": true, "captureCredentials": true, "injectOverlay": false
             }),
             &context(),
         )
@@ -329,6 +335,25 @@ mod document_viewer_tests {
         }
         assert_eq!(prepared["profileId"], "default");
         assert_eq!(prepared["extensionPaths"], json!(["/extensions/enabled"]));
+    }
+
+    #[test]
+    fn a_renderer_may_only_switch_login_capture_off() {
+        for (asked, kept) in [
+            (json!(false), Some(false)),
+            (json!(true), None),
+            (json!("false"), None),
+        ] {
+            let prepared = prepare_session_create(
+                json!({"profileId": "site", "captureCredentials": asked}),
+                &context(),
+            )
+            .unwrap();
+            assert_eq!(
+                prepared.get("captureCredentials").and_then(Value::as_bool),
+                kept
+            );
+        }
     }
 }
 

@@ -21,6 +21,10 @@
  * session stays the agent's: the pane detaches from it on unmount and never
  * closes it, or an agent mid-task lost its browser when the pane went away.
  *
+ * A connected website's own browser (`lib/browser/site-session.ts`) is shown the
+ * same way through `attach`: whoever opened that session closes it, and no agent
+ * is routed to it from here.
+ *
  * The backend and attached browser are fixed for the hook's lifetime: the pane
  * remounts it (`key`) when either changes, so no state has to be reset here.
  */
@@ -54,6 +58,8 @@ export interface UseLocalBrowserSessionOptions {
   backend: LocalEngineBackend
   /** Which of the user's browsers to attach (`user-chrome` only). */
   userChromeBrowser?: UserChromeBrowser | null
+  /** Show this session, which someone else opened and closes, instead of making one. */
+  attach?: string
   /** Loaded once the session exists. */
   initialUrl?: string
   /** Receives every screencast frame (24-byte framed JPEG). */
@@ -102,6 +108,7 @@ export function useLocalBrowserSession({
   backend,
   chatSessionId,
   userChromeBrowser,
+  attach,
   initialUrl,
   onFrame,
   createSessionId = defaultSessionId,
@@ -139,8 +146,10 @@ export function useLocalBrowserSession({
     let createdId: string | null = null
     const candidate =
       adoptRef.current ?? (backend === "user-chrome" ? agentUserChromeSession(chatSessionId) : null)
-    const adopted = candidate && matchesSession(candidate) ? candidate.sessionId : undefined
+    const adopted =
+      attach ?? (candidate && matchesSession(candidate) ? candidate.sessionId : undefined)
     const detach = () => {
+      if (attach) return
       if (chatSessionId && createdId) configureLocalBrowserEngine(null, chatSessionId, createdId)
       else if (!chatSessionId) configureLocalBrowserEngine(null)
     }
@@ -200,12 +209,13 @@ export function useLocalBrowserSession({
         }
         sessionIdRef.current = createdId
         const nextEngine = new LocalChromiumEngine(createdId, backend)
-        configureLocalBrowserEngine({
-          sessionId: createdId,
-          backend,
-          ...(chatSessionId ? { chatSessionId } : {}),
-          ...(userChromeBrowser ? { browser: userChromeBrowser } : {}),
-        })
+        if (!attach)
+          configureLocalBrowserEngine({
+            sessionId: createdId,
+            backend,
+            ...(chatSessionId ? { chatSessionId } : {}),
+            ...(userChromeBrowser ? { browser: userChromeBrowser } : {}),
+          })
         setSessionId(createdId)
         setEngine(nextEngine)
         unsubscribeFrames = await localBrowser.subscribeFrames(createdId, (bytes) => {
@@ -216,7 +226,7 @@ export function useLocalBrowserSession({
           return
         }
         const firstUrl = initialUrlRef.current
-        if (firstUrl && !adopted) await nextEngine.navigate(firstUrl)
+        if (firstUrl && (attach || !adopted)) await nextEngine.navigate(firstUrl)
         const currentPages = await nextEngine.listPages()
         if (disposed) return
         setPages(currentPages)
@@ -249,7 +259,7 @@ export function useLocalBrowserSession({
           : Promise.resolve()
       void finalize.then(() => localBrowser.closeSession(closing)).catch(() => undefined)
     }
-  }, [backend, userChromeBrowser, generation, chatSessionId, matchesSession])
+  }, [backend, userChromeBrowser, generation, chatSessionId, matchesSession, attach])
 
   /** Start over: a fresh session (or the adopted one) replaces whatever ran. */
   const beginGeneration = useCallback(() => {
@@ -263,7 +273,7 @@ export function useLocalBrowserSession({
 
   // Adopt the agent's own session for this backend when it announces one.
   useEffect(() => {
-    if (typeof window === "undefined") return
+    if (typeof window === "undefined" || attach) return
     const onAgentSession = (event: Event) => {
       const detail = (event as CustomEvent<BrowserAgentLocalSession>).detail
       if (!matchesSession(detail)) return
@@ -273,7 +283,7 @@ export function useLocalBrowserSession({
     }
     window.addEventListener(BROWSER_AGENT_LOCAL_SESSION_EVENT, onAgentSession)
     return () => window.removeEventListener(BROWSER_AGENT_LOCAL_SESSION_EVENT, onAgentSession)
-  }, [beginGeneration, matchesSession])
+  }, [beginGeneration, matchesSession, attach])
 
   const refreshPages = useCallback(async () => {
     if (!engine) return
