@@ -50,7 +50,8 @@ import {
   mirrorOwnership,
   saveCursor,
 } from "./cursor-store"
-import { sleep, whenIdle, yieldToMain } from "./scheduling"
+import { yieldToMain } from "@/lib/utils/yield-to-main"
+import { sleep, whenIdle } from "./scheduling"
 import { syncAdapterInstances } from "./handlers/adapter-instances"
 import { syncAgentTeamBoard } from "./handlers/agent-team-board"
 import { syncAgentTaskAttempts, syncAgentTasks } from "./handlers/agent-tasks"

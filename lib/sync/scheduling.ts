@@ -11,20 +11,7 @@
  * hands the thread back often enough that input, animation and paint keep
  * running while the mirror fills behind them.
  *
- * Two yields, in the order the platform prefers them:
- *
- *   `scheduler.yield()`    continues at the *same* priority after the browser
- *                          has done its work, so a long drain can't be starved
- *                          by lower-priority tasks it yielded to. This is the
- *                          path the shells that matter actually take.
- *   `setTimeout(0)`        everywhere else. Nested timers are clamped to ~4 ms,
- *                          which is a real cost and an accepted one.
- *
- * `MessageChannel` is the usual way to dodge that clamp and is deliberately
- * NOT used: under jsdom its ports deliver, but at roughly 600 ms per message
- * after the first, so a drain that yields between pages takes minutes in the
- * test environment while looking correct in a browser. A yield primitive whose
- * cost depends on the host that badly is not one worth the 4 ms it saves.
+ * Between pages it yields with `yieldToMain` (`lib/utils/yield-to-main.ts`).
  *
  * `whenIdle` is the coarser one: it waits for a genuinely quiet moment (with a
  * deadline, so a permanently busy tab still makes progress) and is used between
@@ -32,35 +19,10 @@
  * not.
  */
 
-interface SchedulerWithYield {
-  yield?: () => Promise<void>
-}
+import { macrotask, yieldToMain } from "@/lib/utils/yield-to-main"
 
 interface IdleGlobal {
   requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
-}
-
-/**
- * Hand the main thread back once.
- *
- * Always resolves; a scheduler that rejects (an aborted task signal on some
- * builds) falls through to the macrotask path rather than failing the pull.
- */
-export async function yieldToMain(): Promise<void> {
-  const scheduler = (globalThis as { scheduler?: SchedulerWithYield }).scheduler
-  if (scheduler && typeof scheduler.yield === "function") {
-    try {
-      await scheduler.yield()
-      return
-    } catch {
-      // Fall through — the point is to yield, not to yield a particular way.
-    }
-  }
-  await macrotask()
-}
-
-function macrotask(): Promise<void> {
-  return new Promise<void>((resolve) => setTimeout(resolve, 0))
 }
 
 /**

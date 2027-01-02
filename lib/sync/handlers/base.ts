@@ -9,7 +9,8 @@
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { Table } from "dexie"
 
-import { applyInSlices, yieldToMain } from "../scheduling"
+import { yieldToMain } from "@/lib/utils/yield-to-main"
+import { applyInSlices } from "../scheduling"
 import type { SyncCursor, SyncDelta, SyncFailure, SyncOutcome, SyncableTable } from "../types"
 import { PAGED_SYNC_TABLES, SNAPSHOT_MIRROR_TABLES } from "../types"
 

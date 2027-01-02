@@ -1,4 +1,4 @@
-import { applyInSlices, chunk, whenIdle, yieldToMain } from "./scheduling"
+import { applyInSlices, chunk, whenIdle } from "./scheduling"
 
 /**
  * The DOM lib types `scheduler` and `requestIdleCallback` as non-optional
@@ -32,33 +32,6 @@ describe("chunk", () => {
   })
 })
 
-describe("yieldToMain", () => {
-  afterEach(() => {
-    delete g.scheduler
-  })
-
-  it("prefers scheduler.yield when the platform has it", async () => {
-    const yieldFn = jest.fn().mockResolvedValue(undefined)
-    g.scheduler = { yield: yieldFn }
-
-    await yieldToMain()
-
-    expect(yieldFn).toHaveBeenCalledTimes(1)
-  })
-
-  it("still yields when scheduler.yield rejects", async () => {
-    // An aborted task signal rejects the yield. The pull must continue: the
-    // point is to hand the thread back, not to hand it back a particular way.
-    g.scheduler = { yield: jest.fn().mockRejectedValue(new Error("aborted")) }
-
-    await expect(yieldToMain()).resolves.toBeUndefined()
-  })
-
-  it("resolves without a scheduler at all", async () => {
-    await expect(yieldToMain()).resolves.toBeUndefined()
-  })
-})
-
 describe("whenIdle", () => {
   afterEach(() => {
     delete g.requestIdleCallback
@@ -78,15 +51,6 @@ describe("whenIdle", () => {
 
   it("falls back to a macrotask where requestIdleCallback does not exist", async () => {
     await expect(whenIdle(10)).resolves.toBeUndefined()
-  })
-
-  it("resolves promptly under jsdom rather than waiting on a port message", async () => {
-    // Regression guard for the MessageChannel path this module deliberately
-    // does not take: jsdom delivers port messages at ~600 ms apiece after the
-    // first, which turned a 100-page drain into a test-suite timeout.
-    const started = Date.now()
-    for (let i = 0; i < 20; i++) await yieldToMain()
-    expect(Date.now() - started).toBeLessThan(2_000)
   })
 })
 

@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore, type ComponentType } from "react"
 
-import { yieldToMain } from "@/lib/sync/scheduling"
+import { yieldToMain } from "@/lib/utils/yield-to-main"
 
 interface LoadState<Props> {
   component?: ComponentType<Props>

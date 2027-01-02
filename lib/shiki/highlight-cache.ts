@@ -29,7 +29,7 @@ import {
 } from "shiki"
 import { LruCache } from "@cognia/primitives"
 import { CHAT_CODE_THEME, type ChatCodeThemePair } from "@/lib/chat/code-theme"
-import { yieldToMain } from "@/lib/sync/scheduling"
+import { yieldToMain } from "@/lib/utils/yield-to-main"
 import { chatCodeThemeInputs } from "./chat-code-themes"
 import { findGrammarsByLanguage } from "@/lib/plugin/bridge/grammars-bridge"
 
