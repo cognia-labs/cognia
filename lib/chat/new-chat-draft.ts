@@ -42,8 +42,11 @@ export type NewChatDraft = Partial<
   characterRuntimeRef?: AgentRuntimeRef
 }
 
-/** What a new conversation takes from the welcome: the draft plus its permission. */
-export type NewChatDraftSeed = NewChatDraft & Pick<ChatSession, "permissionMode">
+export type NewChatDraftSeed = NewChatDraft &
+  Pick<ChatSession, "permissionMode"> & {
+    /** Applied to the first send only. These ids never belong on the session row. */
+    ephemeralSkillIds?: string[]
+  }
 
 export const EMPTY_NEW_CHAT_DRAFT: NewChatDraft = Object.freeze({})
 
@@ -56,18 +59,23 @@ export function newChatDraftLane(draft: NewChatDraft): AgentRuntimeRef | undefin
 }
 
 /**
- * What the first send hands `startNewSession`: the draft, plus the permission
- * the welcome composer set while no session was active (the chat store's
- * no-session projection). A focused session's permission is that session's,
- * not a draft, so it never rides along.
+ * The welcome owns the chat store's permission and skill picks only until a
+ * conversation has focus. Capture them before activation replaces the draft.
  */
 export function newChatDraftSeedOf(
   draft: NewChatDraft,
-  chat: { activeSessionId: string | null; permissionMode: ChatSession["permissionMode"] | null }
+  chat: {
+    activeSessionId: string | null
+    permissionMode: ChatSession["permissionMode"] | null
+    ephemeralSkillIds?: readonly string[]
+  }
 ): NewChatDraftSeed {
-  return chat.activeSessionId == null && chat.permissionMode
-    ? { ...draft, permissionMode: chat.permissionMode }
-    : { ...draft }
+  if (chat.activeSessionId != null) return { ...draft }
+  return {
+    ...draft,
+    ...(chat.permissionMode && { permissionMode: chat.permissionMode }),
+    ...(chat.ephemeralSkillIds?.length && { ephemeralSkillIds: [...chat.ephemeralSkillIds] }),
+  }
 }
 
 /**

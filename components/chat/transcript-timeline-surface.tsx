@@ -34,7 +34,7 @@ import { useJumpFlash } from "@/hooks/chat/use-jump-flash"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { useSettingsStore } from "@/stores/settings"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
-import type { JumpAlign } from "@/lib/chat/message-anchor"
+import { findMessageAnchor, type JumpAlign } from "@/lib/chat/message-anchor"
 import { PerfBoundary } from "@/lib/perf"
 import type { TranscriptRenderStatus } from "./transcript-message-list"
 import { activeReplyIndex } from "./active-reply"
@@ -287,6 +287,25 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
   )
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  // The same scroll ownership as the local transcript (ADR-0138): open at the
+  // latest turn, follow a live turn while the reader stays at the foot, and
+  // let them read up without being dragged back down.
+  const autoScrollOnStream = useSettingsStore(
+    (state) => state.settings?.composerBehavior?.autoScrollOnStream
+  )
+  const live = props.liveStatus === "streaming" || props.liveStatus === "awaiting_approval"
+  const {
+    handleScroll: trackScrollPosition,
+    handleContentClick,
+    resetToBottom,
+    release,
+  } = useStickToBottom({
+    scrollRef,
+    contentRef,
+    enabled: autoScrollOnStream !== false,
+    active: live,
+    pinKey: props.liveMessages,
+  })
   const { flashId, flashNonce, holdMs: flashHoldMs, flash } = useJumpFlash()
   const flashState = useMemo<FlashState>(
     () => ({ flashId, flashNonce, flashHoldMs }),
@@ -298,6 +317,8 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
   const pendingJumpRef = useRef<{ messageId: string; itemKey?: string; align: JumpAlign } | null>(
     null
   )
+  const activeJump = useRef<symbol | null>(null)
+  const positioning = useRef(false)
   const latestPropsRef = useRef(props)
   useIsomorphicLayoutEffect(() => {
     latestPropsRef.current = props
@@ -331,18 +352,13 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
     (messageId: string, itemKey: string | undefined, align: JumpAlign): boolean => {
       const index = findRowIndex(messageId, itemKey)
       if (index < 0) return false
+      const owner = activeJump.current
+      release()
+      positioning.current = true
       virtualizerScrollRef.current?.(index, { align })
       const revealNode = () => {
-        const scroller = scrollRef.current
-        if (!scroller) return
-        const escaped =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape(messageId)
-            : messageId.replace(/"/g, '\\"')
-        const target = scroller.querySelector<HTMLElement>(`[data-msg-id="${escaped}"]`)
-        if (target && typeof target.scrollIntoView === "function") {
-          target.scrollIntoView({ block: align === "start" ? "start" : "center" })
-        }
+        if (owner !== activeJump.current) return
+        findMessageAnchor(scrollRef.current, messageId)?.scrollIntoView?.({ block: align })
       }
       revealNode()
       if (typeof requestAnimationFrame === "function") {
@@ -351,7 +367,7 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
       flash(messageId)
       return true
     },
-    [findRowIndex, flash]
+    [findRowIndex, flash, release]
   )
 
   // Flush a pending jump once `onLocateMessage` updates `items` or turn details.
@@ -369,34 +385,34 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
     scrollAndFlash,
   ])
 
-  const jumpAsync = useCallback(
-    async (messageId: string, opts?: { align?: JumpAlign }): Promise<boolean> => {
+  const jump = useCallback(
+    (messageId: string, opts?: { align?: JumpAlign }): boolean | Promise<boolean> => {
+      const owner = Symbol()
+      activeJump.current = owner
+      pendingJumpRef.current = null
       const align = opts?.align ?? "center"
       if (scrollAndFlash(messageId, undefined, align)) return true
       const locate = latestPropsRef.current.onLocateMessage
       if (!locate) return false
-      const located = await locate(messageId)
-      if (!located.found) return false
-      pendingJumpRef.current = { messageId, itemKey: located.itemKey, align }
-      if (scrollAndFlash(messageId, located.itemKey, align)) {
-        pendingJumpRef.current = null
-      }
-      return true
+      return locate(messageId).then((located) => {
+        if (owner !== activeJump.current || !located.found) return false
+        if (!scrollAndFlash(messageId, located.itemKey, align)) {
+          pendingJumpRef.current = { messageId, itemKey: located.itemKey, align }
+        }
+        return true
+      })
     },
     [scrollAndFlash]
   )
 
+  const jumpAsync = useCallback(
+    async (messageId: string, opts?: { align?: JumpAlign }) => jump(messageId, opts),
+    [jump]
+  )
   const jumpSync = useCallback(
-    (messageId: string, _index?: number, opts?: { align?: JumpAlign }): boolean => {
-      const align = opts?.align ?? "center"
-      if (scrollAndFlash(messageId, undefined, align)) return true
-      if (latestPropsRef.current.onLocateMessage) {
-        void jumpAsync(messageId, { align })
-        return true
-      }
-      return false
-    },
-    [scrollAndFlash, jumpAsync]
+    (messageId: string, _index?: number, opts?: { align?: JumpAlign }) =>
+      jump(messageId, opts) !== false,
+    [jump]
   )
 
   const registerJumpToMessage = useChatViewportStore((s) => s.registerJumpToMessage)
@@ -407,6 +423,9 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
     const unsubSession = registerSessionJump(props.sessionId, jumpSync)
     const unsubAsync = registerSessionAsyncJump(props.sessionId, jumpAsync)
     return () => {
+      activeJump.current = null
+      pendingJumpRef.current = null
+      positioning.current = false
       unsubAsync()
       unsubSession()
       if (useChatViewportStore.getState().jumpToMessage === jumpSync) {
@@ -451,24 +470,6 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
     }
   }, [props.sessionId])
 
-  // The same scroll ownership as the local transcript (ADR-0138): open at the
-  // latest turn, follow a live turn while the reader stays at the foot, and
-  // let them read up without being dragged back down.
-  const autoScrollOnStream = useSettingsStore(
-    (state) => state.settings?.composerBehavior?.autoScrollOnStream
-  )
-  const live = props.liveStatus === "streaming" || props.liveStatus === "awaiting_approval"
-  const {
-    handleScroll: trackScrollPosition,
-    handleContentClick,
-    resetToBottom,
-  } = useStickToBottom({
-    scrollRef,
-    contentRef,
-    enabled: autoScrollOnStream !== false,
-    active: live,
-    pinKey: props.liveMessages,
-  })
   // Rows exist to position. The rows component is keyed on this, so its
   // virtualizer is created when the first page lands and draws the newest
   // turns on its very first render (see `TimelineRows`).
@@ -489,8 +490,13 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
   const handleScroll = useCallback(() => {
     trackScrollPosition()
     const el = scrollRef.current
-    if (el && el.scrollTop < el.clientHeight) requestOlder()
+    if (!positioning.current && el && el.scrollTop < el.clientHeight) requestOlder()
   }, [requestOlder, trackScrollPosition])
+  const settleJump = useCallback(() => {
+    if (!positioning.current) return
+    positioning.current = false
+    handleScroll()
+  }, [handleScroll])
   useEffect(() => {
     const el = scrollRef.current
     if (el && el.scrollHeight <= el.clientHeight + 1) requestOlder()
@@ -556,6 +562,7 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
                     props={props}
                     scrollRef={scrollRef}
                     virtualizerScrollRef={virtualizerScrollRef}
+                    onScrollSettled={settleJump}
                     newestCompletedItemKey={newestCompletedItemKey}
                     onLongPress={render.actionSheet ? onLongPress : undefined}
                     flash={flashState}
@@ -661,6 +668,7 @@ function TimelineRows({
   props,
   scrollRef,
   virtualizerScrollRef,
+  onScrollSettled,
   newestCompletedItemKey,
   onLongPress,
   flash,
@@ -668,6 +676,7 @@ function TimelineRows({
   props: TranscriptTimelineSurfaceProps
   scrollRef: RefObject<HTMLDivElement | null>
   virtualizerScrollRef: RefObject<((index: number, opts?: { align?: JumpAlign }) => void) | null>
+  onScrollSettled: () => void
   newestCompletedItemKey: string | undefined
   onLongPress?: RowLongPress
   flash: FlashState
@@ -677,9 +686,15 @@ function TimelineRows({
     (index: number) => `${props.sessionId}:${props.items[index]?.itemKey ?? "active-live-turn"}`,
     [props.items, props.sessionId]
   )
+  const wasScrolling = useRef(false)
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual exposes imperative measurement methods
   const virtualizer = useVirtualizer({
     count: rowCount,
+    onChange: ({ isScrolling }) => {
+      const settled = wasScrolling.current && !isScrolling
+      wasScrolling.current = isScrolling
+      if (settled) onScrollSettled()
+    },
     getItemKey,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 280,
@@ -708,7 +723,7 @@ function TimelineRows({
   }, [messageDisplay, virtualizer])
 
   return (
-    <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+    <div className="relative transition-none" style={{ height: virtualizer.getTotalSize() }}>
       {virtualizer.getVirtualItems().map((virtualItem) => {
         const item = props.items[virtualItem.index]
         const isLive = virtualItem.index === props.items.length
@@ -717,7 +732,7 @@ function TimelineRows({
             key={virtualItem.key}
             ref={virtualizer.measureElement}
             data-index={virtualItem.index}
-            className="absolute left-0 top-0 w-full"
+            className="absolute left-0 top-0 w-full transition-none"
             style={{ transform: `translateY(${virtualItem.start}px)` }}
           >
             {isLive ? (

@@ -17,11 +17,13 @@
  *    member's monthly usage like their turns. The partition holds no provider
  *    key of its own.
  *
- * Everything else (the feature switch, the PII gate, smoothing, in-flight
- * dedup) is {@link runTitleTask}'s, unchanged.
+ * {@link runTitleTask} checks the source text and controls duplicate requests.
+ * The member client checks the resolved prompt and system text again before
+ * sending them to the Host.
  */
 
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type { UIMessage } from "ai"
 import { extractAssistantText, extractPlainText } from "@/lib/chat/message-text"
 import {
@@ -69,30 +71,25 @@ export function hostStateTitleSource(
   }
 }
 
-/**
- * A client on the org's model for one conversation, through a Host ticket.
- * Null when the conversation names no model; a refused mint (no org key, an
- * unserved model, a reached cap) throws, and the title pipeline reads that as
- * no title.
- */
+/** The isolated brain can reach the Host transport but cannot dial its gateway. */
 export async function personTitleClient(session: ChatSession): Promise<LlmClient | null> {
-  const provider = session.providerOverride
-  const model = session.model
-  if (!provider || !model) return null
-  const [{ mintPersonModelTicket }, { createLlmClient }] = await Promise.all([
-    import("@/lib/gateway/person-model-ticket"),
-    import("@/lib/twin/distill/llm"),
-  ])
-  const ticket = await mintPersonModelTicket(provider, model, session.id)
-  // The ticket gateway speaks OpenAI chat completions, as a member's turns use
-  // it (`resolveSendOptions`' `personChat` branch).
-  return createLlmClient({
-    provider: "openai",
+  const { id: sessionId, providerOverride: provider, model } = session
+  if (!sessionId || !provider || !model) return null
+  const { transport } = await import("@/lib/tauri")
+  return {
+    provider,
     model,
-    apiKey: ticket.secret,
-    baseURL: ticket.endpoint,
-    apiFlavor: "chat",
-  })
+    async complete(prompt, options) {
+      const { system, abortSignal } = options ?? {}
+      if (!prompt.trim() || !hasNoLeakingPiiDeep({ prompt, system })) return ""
+      const result = await transport.call<{ text: string }>(
+        "person_model_title_complete",
+        { sessionId, provider, model, prompt, ...(system === undefined ? {} : { system }) },
+        { signal: abortSignal }
+      )
+      return typeof result?.text === "string" ? result.text : ""
+    },
+  }
 }
 
 /** The Host's settings, as the brain reads them elsewhere (`desktop-write-source.ts`). */

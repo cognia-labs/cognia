@@ -29,7 +29,14 @@ import {
   type AgentChatSendCallOptions,
   type externalTurnPrompt,
 } from "./agent-chat-turn-helpers"
-import { applyInstantTitle, extractAssistantText, type SendFn } from "./agent-chat-turn-tasks"
+import {
+  applyInstantTitle,
+  extractAssistantText,
+  guardGoalTurn,
+  settleGoalTurn,
+  type SendFn,
+} from "./agent-chat-turn-tasks"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { driveInSessionPlanAfterTurn, haltInSessionPlanOnTurnFailure } from "./plan-turn-settle"
 import { holdPersonSpawn, holdSpawnRun } from "@/lib/sandbox/spawn-placement-registry"
 import { turnAgentStamp } from "@/lib/agent/composition/turn-agent-mode"
@@ -190,6 +197,11 @@ export interface ExternalAgentTurnContext {
   ) => void
   activeRef: React.RefObject<string | null>
   ownedContinuationRef: React.RefObject<SendFn | null>
+  goalTurn?: {
+    source: Pick<Goal, "id" | "generationId">
+    sendRef: React.RefObject<SendFn | null>
+    instruction?: Goal
+  }
   externalGatewayAbortRef: React.RefObject<Map<string, AbortController>>
   externalTurnSettlementsRef: React.RefObject<Map<string, Promise<void>>>
   externalToolHostsRef: React.RefObject<Map<string, ExternalToolHostEntry>>
@@ -630,6 +642,8 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       releaseArmedOwner()
       await ownedContinuationRef.current?.(displayContent, opts, {
         ...fallbackCallOptions,
+        sessionId,
+        ...(ctx.goalTurn ? { goalTurn: ctx.goalTurn.source } : {}),
         skipUserAppend: true,
         bypassDelegation: true,
       })
@@ -781,6 +795,13 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
   }
   let unregisterPairedStop: (() => void) | undefined
   let externalTurnCompleted = false
+  let goalInstruction = ctx.goalTurn?.instruction
+  const startGoalTurn = () => {
+    if (!goalInstruction) return
+    guardGoalTurn(goalInstruction)
+    goalInstruction = undefined
+  }
+  let finishGoal: (() => Promise<boolean>) | undefined
   /** Stop was pressed: the same end whether the agent answered it or threw. */
   const settleAborted = async (message: string, outcomeKnown: boolean) => {
     durableOutcome = { outcome: "cancelled" }
@@ -1126,7 +1147,10 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       event: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentEvent
     ) => {
       if (gatewayController?.signal.aborted || externalFence?.shouldPersist?.() === false) return
-      if (provesPromptAccepted(event)) promptAccepted = true
+      if (provesPromptAccepted(event)) {
+        promptAccepted = true
+        if (!hostSelection) startGoalTurn()
+      }
       streamedUsage.observe(event)
       if (event.type === "session_start") {
         if (!hostSelection) ctx.recordStartedMode?.()
@@ -2018,6 +2042,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
             },
             onStarted: () => {
               remoteRunAccepted = true
+              startGoalTurn()
               ctx.recordStartedMode?.()
               persistExternalSession(pendingRemoteSessionId)
               // The Host holds the conversation now: read it from there.
@@ -2114,6 +2139,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
 
     // Resumed local sessions may return their result without a session_start.
     if (!hostSelection && result?.success) ctx.recordStartedMode?.()
+    if (result?.success) startGoalTurn()
     sealCoalescer()
     persistExternalSession(result?.sessionId)
     await externalSessionWrite
@@ -2180,6 +2206,21 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     const settledAssistant = [...settledMessages]
       .reverse()
       .find((message) => message.role === "assistant")
+    const goalTurn = ctx.goalTurn
+    if (goalTurn && settledAssistant?.id === assistantId) {
+      const tokensDelta = spentOn(result)?.totalTokens ?? 0
+      finishGoal = () =>
+        settleGoalTurn({
+          sessionId,
+          source: goalTurn.source,
+          assistant: settledAssistant,
+          tokensDelta,
+          sendRef: goalTurn.sendRef,
+          isCurrent: () =>
+            !gatewayController.signal.aborted && externalFence?.shouldPersist?.() !== false,
+          writeOptions: externalFence,
+        })
+    }
     await settleAttachedSessionTurn(sessionId, {
       outcome: "completed",
       summary: extractAssistantText(settledAssistant).trim(),
@@ -2275,6 +2316,20 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
   // After the `finally`, so the next turn cannot race this one's
   // teardown of its decision surfaces.
   if (externalTurnCompleted) {
+    if (finishGoal) {
+      if (store.getState().sessions[sessionId]?.pendingApprovals.length) return true
+      if (drainSteerVia(sessionId, ownedContinuationRef)) return true
+      // A slow judge must not hold the external dispatch lease. Its next turn re-enters admission.
+      void finishGoal()
+        .then((continued) => {
+          if (!continued) {
+            maybeDrainBackgroundResults(sessionId, { turnSettled: true })
+            void drainSessionPeerMessages(sessionId).catch(() => undefined)
+          }
+        })
+        .catch((error) => chatLog.warn("goal turn-driver failed", { error }))
+      return true
+    }
     // Drive an in-session plan exactly as the sidecar's settle does
     // (`plan-turn-settle.ts`): mark the step done and send the next one.
     const lastAssistant = [...(store.getState().sessions[sessionId]?.messages ?? [])]

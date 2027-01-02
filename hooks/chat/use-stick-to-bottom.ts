@@ -20,7 +20,7 @@
  *     so the growth and its scroll correction land in the same frame;
  *   - `ResizeObserver` callbacks are already delivered after layout and before
  *     paint, so they pin synchronously from inside the observer;
- *   - every write goes through {@link pin}, which no-ops when the container is
+ *   - automatic bottom pins go through {@link pin}, which no-ops when the container is
  *     already at the foot for the current `scrollHeight`. That makes "one
  *     commit → at most one scroll write" an assertable fact, which is what the
  *     reading-area guardrail test pins (ADR-0138).
@@ -32,15 +32,15 @@
  * ({@link StickToBottom.resetToBottom}). The list's own growth never disarms
  * it, even when a pin's scroll event arrives after the content grew again.
  *
- * Deliberately NOT in scope: jumping to a message, the landing flash, the
- * return-here offer, and publishing to `chatViewportStore`. Those are a
- * different concern (navigation, not anchoring) and they are not broken; the
- * hook only has to be the single answer to "who moved the scroll position".
+ * MessageList owns jumps, the landing flash, the return offer and publication
+ * to `chatViewportStore`. During reflow this hook holds a document row in place
+ * until reader input or expiry. The virtualizer handles its own rows.
  */
 
 import { useCallback, useEffect, useRef, useState, type RefObject, type MouseEvent } from "react"
 
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
+import type { JumpAlign } from "@/lib/chat/message-anchor"
 
 /**
  * Distance from the foot, in px, still counted as "at the bottom".
@@ -50,10 +50,24 @@ import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
  * upward wheel or touch gesture disarms following on its own, threshold or not.
  */
 export const AT_BOTTOM_THRESHOLD_PX = 32
+const ANCHOR_SETTLE_MS = 5_000
+
+interface ReadingAnchor {
+  element: HTMLElement
+  align: JumpAlign
+}
+
+function anchorTop(viewport: HTMLElement, { element, align }: ReadingAnchor) {
+  const row = element.getBoundingClientRect()
+  const top = viewport.scrollTop + row.top - viewport.getBoundingClientRect().top
+  const target = align === "center" ? top + (row.height - viewport.clientHeight) / 2 : top
+  return Math.max(0, Math.min(target, viewport.scrollHeight - viewport.clientHeight))
+}
 
 export interface UseStickToBottomArgs {
   /** The scrolling viewport. */
   scrollRef: RefObject<HTMLElement | null>
+  controlsRef?: RefObject<HTMLElement | null>
   /**
    * The box whose height tracks the rendered transcript. Observed so growth
    * that lands one or more frames after the state change (deferred markdown,
@@ -89,8 +103,9 @@ export interface StickToBottom {
    * following while the reader is still physically at the bottom.
    */
   following: boolean
-  /** `onScroll` handler for the viewport. Stable identity. */
-  handleScroll: () => void
+  /** Stable handler. True within one pixel of the active document row's target. */
+  handleScroll: () => boolean
+  cancelLanding: () => void
   /** Read a disclosure in place; reaching the physical foot re-arms following. */
   handleContentClick: (event: Pick<MouseEvent<HTMLElement>, "target">) => void
   /**
@@ -116,9 +131,9 @@ export interface StickToBottom {
   /**
    * Stop following without scrolling. For programmatic navigation away from the
    * foot (jumping to a message), whose own scroll would otherwise race the next
-   * streamed pin.
+   * streamed pin. Only document-flow rows need an anchor during late layout.
    */
-  release: () => void
+  release: (anchor?: ReadingAnchor) => void
   /**
    * Remember where the reader is, right before a state change that inserts
    * rows ABOVE them (revealing earlier history). Pair with
@@ -168,6 +183,7 @@ function innerScrollerCanScrollUp(target: EventTarget | null, root: HTMLElement)
 
 export function useStickToBottom({
   scrollRef,
+  controlsRef = scrollRef,
   contentRef,
   enabled,
   active,
@@ -190,8 +206,13 @@ export function useStickToBottom({
   const [near, setNearState] = useState(true)
   const followingRef = useRef(true)
   const nearRef = useRef(true)
+  const landingRef = useRef<(ReadingAnchor & { top: number; until: number }) | null>(null)
+  const cancelLanding = useCallback(() => {
+    landingRef.current = null
+  }, [])
 
   const setFollowing = useCallback((next: boolean) => {
+    if (next) landingRef.current = null
     followingRef.current = next
     setFollowingState((prev) => (prev === next ? prev : next))
   }, [])
@@ -285,7 +306,28 @@ export function useStickToBottom({
     [scrollRef, setFollowing]
   )
 
-  const release = useCallback(() => setFollowing(false), [setFollowing])
+  const release = useCallback(
+    (anchor?: ReadingAnchor) => {
+      setFollowing(false)
+      const el = scrollRef.current
+      landingRef.current =
+        anchor && el
+          ? { ...anchor, top: anchorTop(el, anchor), until: performance.now() + ANCHOR_SETTLE_MS }
+          : null
+    },
+    [scrollRef, setFollowing]
+  )
+
+  const currentLanding = useCallback(() => {
+    const landing = landingRef.current
+    if (
+      landing &&
+      (performance.now() >= landing.until || !scrollRef.current?.contains(landing.element))
+    ) {
+      landingRef.current = null
+    }
+    return landingRef.current
+  }, [scrollRef])
 
   // Prepend anchoring. Rows inserted above the viewport grow `scrollHeight`
   // by exactly their own height, so restoring the reader's place is adding
@@ -328,8 +370,9 @@ export function useStickToBottom({
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
-    if (!el) return
+    if (!el) return false
     const top = el.scrollTop
+    const landing = currentLanding()
     const previous = lastTopRef.current
     lastTopRef.current = el.scrollHeight > el.clientHeight ? top : null
     const grown = el.scrollHeight - lastHeightRef.current
@@ -339,8 +382,8 @@ export function useStickToBottom({
     // move: the reader is wherever they chose to be.
     const movedUp = previous === null || top < previous - 1
     if (isNear) {
-      // Back at the foot re-arms — unless the reader is in the middle of
-      // moving up and simply has not left the threshold yet.
+      // A delayed scroll event from a prepend can report the same position
+      // after release(). Re-arming then lets a resize pin cancel a smooth jump.
       const movingUpByHand = movedUp && performance.now() < gestureUntilRef.current
       // Being near it is not arriving. A pin's own event comes a frame late and
       // reports no movement, a jump's first step is still within the threshold,
@@ -348,7 +391,7 @@ export function useStickToBottom({
       // them takes back a `release()`, and the next pin the jump with it.
       const arrived =
         previous === null || (movedUp ? grown < 0 : top - previous > Math.max(0, grown))
-      if (arrived && !movingUpByHand) setFollowing(true)
+      if (arrived && !movingUpByHand && !landing) setFollowing(true)
     } else if (movedUp) {
       // Up and away from the foot: the reader's choice (or a jump's). Growth
       // can only push the foot further down, never move `scrollTop` up, so it
@@ -359,7 +402,8 @@ export function useStickToBottom({
     // refs above are already updated for any observer that fires before React
     // commits.
     setNear(isNear)
-  }, [measureNear, scrollRef, setFollowing, setNear])
+    return !!landing && Math.abs(top - landing.top) <= 1
+  }, [currentLanding, measureNear, scrollRef, setFollowing, setNear])
 
   const handleContentClick = useCallback(
     (event: Pick<MouseEvent<HTMLElement>, "target">) => {
@@ -382,24 +426,31 @@ export function useStickToBottom({
     pin()
   }, [pinKey, active, enabled, pin])
 
-  // Content-box growth. Covers everything the commit above cannot see: markdown
-  // that renders across several frames, Shiki finishing a fence, an image
-  // decoding, a tool card or reasoning block expanding, the thinking indicator
-  // revealing its skeleton. Observer callbacks are delivered after layout and
-  // before paint, so this is already same-frame. When not following it only
-  // re-derives `near`, so the jump pill appears as the stream leaves the reader.
+  const handleResize = useCallback(() => {
+    if (gateRef.current.enabled && followingRef.current) return pin()
+    const el = scrollRef.current
+    const landing = currentLanding()
+    if (el && landing) {
+      const top = anchorTop(el, landing)
+      if (Math.abs(top - landing.top) > 1) {
+        landing.top = top
+        if (Math.abs(el.scrollTop - top) > 1) {
+          el.scrollTop = top
+          lastTopRef.current = el.scrollTop
+          lastHeightRef.current = el.scrollHeight
+        }
+      }
+    }
+    syncNear()
+  }, [currentLanding, pin, scrollRef, syncNear])
+
   useEffect(() => {
     const content = contentRef.current
     if (!content) return
-    const observer = new ResizeObserver(() => {
-      // Late image/diagram layout also lands after a turn has completed.
-      // Disclosures explicitly disarm following via handleContentClick.
-      if (gateRef.current.enabled && followingRef.current) pin()
-      else syncNear()
-    })
+    const observer = new ResizeObserver(handleResize)
     observer.observe(content)
     return () => observer.disconnect()
-  }, [contentRef, pin, syncNear])
+  }, [contentRef, handleResize])
 
   // Viewport resize — dragging the artifact dock divider, toggling it, resizing
   // the window, a phone keyboard closing after a send. Narrowing the viewport
@@ -409,13 +460,10 @@ export function useStickToBottom({
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    const observer = new ResizeObserver(() => {
-      if (gateRef.current.enabled && followingRef.current) pin()
-      else syncNear()
-    })
+    const observer = new ResizeObserver(handleResize)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [scrollRef, pin, syncNear])
+  }, [scrollRef, handleResize])
 
   // Upward intent, read from the gesture itself rather than from the scroll it
   // will cause. While a stream pins every frame, a wheel notch's smooth scroll
@@ -455,24 +503,30 @@ export function useStickToBottom({
     const onTouchEnd = () => {
       touch = null
     }
+    const controls = controlsRef.current ?? el
+    const intentEvents = ["pointerdown", "keydown", "wheel", "touchstart"]
+    for (const type of intentEvents)
+      controls.addEventListener(type, cancelLanding, { capture: true, passive: true })
     el.addEventListener("wheel", onWheel, { passive: true })
     el.addEventListener("touchstart", onTouchStart, { passive: true })
     el.addEventListener("touchmove", onTouchMove, { passive: true })
     el.addEventListener("touchend", onTouchEnd, { passive: true })
     el.addEventListener("touchcancel", onTouchEnd, { passive: true })
     return () => {
+      for (const type of intentEvents) controls.removeEventListener(type, cancelLanding, true)
       el.removeEventListener("wheel", onWheel)
       el.removeEventListener("touchstart", onTouchStart)
       el.removeEventListener("touchmove", onTouchMove)
       el.removeEventListener("touchend", onTouchEnd)
       el.removeEventListener("touchcancel", onTouchEnd)
     }
-  }, [scrollRef, setFollowing])
+  }, [cancelLanding, controlsRef, scrollRef, setFollowing])
 
   return {
     atBottom: near || (enabled && following),
     following,
     handleScroll,
+    cancelLanding,
     handleContentClick,
     pinNow,
     resetToBottom,

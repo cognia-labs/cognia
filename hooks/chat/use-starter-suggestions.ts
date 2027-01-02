@@ -1,17 +1,14 @@
 "use client"
 
 /**
- * React hook producing AI starter prompts for the empty chat state. Fetches
- * once per (session, persona) when the conversation is empty, via the renderer
- * utility LLM client (gated by `hasNoLeakingPii`, through `suggestStarters`).
- * Returns `[]` while disabled, when the conversation already has messages, or
- * when the model / gate declines — so the empty state silently falls back to
- * the static character + dev-tool starters.
+ * Reuse completed suggestions only for the same session, workspace, character
+ * and persona. A cancelled request can restart when the welcome screen returns.
+ * An empty result leaves the static starters visible.
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { useChatStore } from "@/stores/chat/chat-store"
+import { peekPendingChatPrompt } from "@/lib/chat/pending-prompt"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
 import { buildHeadlessTurnLlmClient } from "@/lib/ai/headless-turn-llm-client"
 import { suggestStarters } from "@/lib/chat/completion/suggestions"
@@ -24,28 +21,22 @@ export interface StarterPersona {
 
 export function useStarterSuggestions(
   session: ChatSession | null | undefined,
+  welcomeReady: boolean,
   persona?: StarterPersona
 ): string[] {
   const enabled = useSettingsStore(
     (s) => s.settings?.composerAssistance?.suggestions?.starters !== false
   )
-  const isEmpty = useChatStore((s) => s.messages.length === 0)
-  const [starters, setStarters] = useState<string[]>([])
-  // Fetch at most once per session+persona so re-renders don't re-bill.
-  const fetchedKeyRef = useRef<string | null>(null)
-  const key = `${session?.id ?? "none"}:${persona?.name ?? ""}`
+  const [starters, setStarters] = useState<{ key: string; prompts: string[] } | null>(null)
+  const promptContext = { workspaceId: session?.projectId, agentId: session?.characterId }
+  const key = JSON.stringify([session?.id, promptContext, persona?.name, persona?.description])
+  const ready = enabled && welcomeReady
+  const current = starters?.key === key
 
   useEffect(() => {
-    if (!enabled || !isEmpty) {
-      /* eslint-disable-next-line react-hooks/set-state-in-effect */
-      setStarters([])
-      return
-    }
-    if (fetchedKeyRef.current === key) return
-    fetchedKeyRef.current = key
+    if (!ready || current || (session && peekPendingChatPrompt(session.id))) return
 
     const ac = new AbortController()
-    let active = true
     void (async () => {
       const settings = useSettingsStore.getState().settings as AppSettings | undefined
       const client =
@@ -73,18 +64,15 @@ export function useStarterSuggestions(
         {
           client,
           signal: ac.signal,
-          promptContext: { workspaceId: session?.projectId, agentId: session?.characterId },
+          promptContext,
         }
       )
-      if (active && !ac.signal.aborted) setStarters(result)
+      if (!ac.signal.aborted) setStarters({ key, prompts: result })
     })()
 
-    return () => {
-      active = false
-      ac.abort()
-    }
+    return () => ac.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, isEmpty, key])
+  }, [ready, current, key])
 
-  return enabled && isEmpty ? starters : []
+  return ready && current ? starters.prompts : []
 }

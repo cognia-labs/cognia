@@ -13,6 +13,10 @@ import {
 } from "./revision-events"
 
 const emit = jest.fn()
+const subscribeLocal = jest.fn()
+jest.mock("@/lib/tauri/transport-instance", () => ({
+  localTransport: { subscribe: (...args: unknown[]) => subscribeLocal(...args) },
+}))
 const closeSession = jest.fn()
 const sessionGet = jest.fn()
 /** What the transactional engine-pointer writer stored, when it changed anything. */
@@ -263,6 +267,32 @@ describe("acknowledgeTranscriptRuntime", () => {
 })
 
 describe("publishTranscriptRevision", () => {
+  it("invalidates the desktop window from the local transport and releases its listener", async () => {
+    jest.mocked(isTauri).mockReturnValueOnce(true)
+    const release = jest.fn()
+    subscribeLocal.mockReturnValueOnce(release)
+    sessionGet.mockResolvedValue({ engineSession: { generation: "before" } })
+    const invalidated = jest.fn()
+    const fence = createTranscriptRuntimeFence(invalidated)
+    try {
+      const old = await fence.capture("desktop-window", "before")
+      expect(subscribeLocal).toHaveBeenCalledWith("transcript://revision", expect.any(Function))
+      sessionGet.mockResolvedValue({ engineSession: { generation: "after" } })
+      subscribeLocal.mock.calls[0][1]({
+        sessionId: "desktop-window",
+        revision: 4,
+        databaseName: "runtime-lock-test",
+        runtimeGeneration: "after",
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(invalidated).toHaveBeenCalledWith("desktop-window")
+      expect(old.shouldPersist?.()).toBe(false)
+    } finally {
+      fence.dispose()
+    }
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
   it("accepts a replacement frame before its cross-window notification arrives", async () => {
     sessionGet.mockResolvedValue({ engineSession: { generation: "before" } })
     const invalidated = jest.fn()

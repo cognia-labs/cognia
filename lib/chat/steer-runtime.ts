@@ -685,6 +685,7 @@ function mergeSteerReferences(
   // Who a team room follow-up was addressed to. A person's entry drains as a
   // turn of its own, so this is that entry's pick.
   const targetMemberIds = [...new Set(queue.flatMap((entry) => entry.targetMemberIds ?? []))]
+  const ephemeralSkillIds = queue[0]?.origin === "derived" ? undefined : queue[0]?.ephemeralSkillIds
   const attachmentManifest = queue.some((entry) => entry.attachmentManifest?.length)
     ? queue.flatMap((entry) => {
         const cloned = new Map<AttachmentManifestEntry, AttachmentManifestEntry>()
@@ -711,7 +712,8 @@ function mergeSteerReferences(
     citations.length === 0 &&
     summaries.length === 0 &&
     !attachmentManifest?.length &&
-    targetMemberIds.length === 0
+    targetMemberIds.length === 0 &&
+    !ephemeralSkillIds?.length
   )
     return undefined
   const promptPreamble: PromptPreambleSummary | undefined = summaries.length
@@ -727,6 +729,7 @@ function mergeSteerReferences(
     ...(citations.length ? { citations } : {}),
     ...(promptPreamble ? { promptPreamble } : {}),
     ...(targetMemberIds.length ? { targetMemberIds } : {}),
+    ...(ephemeralSkillIds?.length ? { ephemeralSkillIds } : {}),
   }
 }
 

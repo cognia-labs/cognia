@@ -8,19 +8,20 @@
  * resolved this inline and gated its composer on it; the phone shell never
  * resolved it at all, so a paired phone whose host was offline, unpaired, or
  * missing the chat grant still showed a live composer whose sends went nowhere.
- * This is the same resolution — the same command (`agent_send`), the same
- * facts, the same recovery routing — as a hook both shells can call, so the
- * two gates cannot drift apart.
+ * Both shells resolve the command the conversation uses. Only a direct chat
+ * can run without a host (ADR-0177).
  */
 
 import { useMemo } from "react"
 
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { detectPlatform, type Platform } from "@/lib/platform/detect"
+import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import {
   resolveOperationAvailability,
   type OperationAvailability,
-  type OperationAvailabilityState,
+  type RuntimeSnapshot,
 } from "@/lib/runtime/operation-availability"
 import {
   resolveRuntimeRecovery,
@@ -29,6 +30,7 @@ import {
 
 export interface ChatRuntimeGate {
   availability: OperationAvailability
+  roomMessageKey?: "roomRequiresHost" | "roomUnavailable"
   /** Anything but `available` — the composer must not accept a send. */
   composerDisabled: boolean
   /** Where the notice's action button takes the user, if anywhere. */
@@ -37,32 +39,55 @@ export interface ChatRuntimeGate {
   connecting: boolean
 }
 
-export function useChatRuntimeGate(): ChatRuntimeGate {
-  const platform = usePlatform()
-  const snapshot = useRuntimeSnapshot()
-  return useMemo(() => {
-    const availability = resolveOperationAvailability({
-      snapshot,
-      // On a member's person partition the brain declares `agent_send`
-      // healthy exactly when it runs partition chat; the device's turn itself
-      // goes in as a HostState `message.enqueue` (`host-state-send-eligibility.ts`).
-      command: "agent_send",
-      localExecutorAvailable: snapshot.target?.kind === "standalone",
-      readOnlyFallback: true,
-    })
-    return {
-      availability,
-      composerDisabled: availability.state !== "available",
-      recovery: resolveRuntimeRecovery(availability, platform),
-      connecting: snapshot.connectionState === "connecting",
-    }
-  }, [snapshot, platform])
+type ChatCommand = "agent_send" | "room_send"
+
+function chatAvailability(
+  snapshot: RuntimeSnapshot,
+  command: ChatCommand,
+  platform: Platform
+): OperationAvailability {
+  const availability = resolveOperationAvailability({
+    snapshot,
+    command,
+    localExecutorAvailable: command === "agent_send" && snapshot.target?.kind === "standalone",
+    readOnlyFallback: true,
+  })
+  if (
+    command === "room_send" &&
+    (availability.reason === "requires-companion" ||
+      (!snapshot.target && (platform === "web" || platform === "mobile")))
+  ) {
+    return { state: "requires-pairing", reason: "requires-companion" }
+  }
+  return availability
 }
 
-/**
- * `desktop.chatRuntime.states.*` key for an availability state
- * (`requires-pairing` → `requiresPairing`).
- */
-export function runtimeAvailabilityMessageKey(state: OperationAvailabilityState): string {
-  return state.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())
+export function canSendRoomTurn(): boolean {
+  return chatAvailability(getRuntimeSnapshot(), "room_send", detectPlatform()).state === "available"
 }
+
+export function useChatRuntimeGate(command: ChatCommand = "agent_send"): ChatRuntimeGate {
+  const platform = usePlatform()
+  const snapshot = useRuntimeSnapshot()
+  return useMemo<ChatRuntimeGate>(() => {
+    const availability = chatAvailability(snapshot, command, platform)
+    const missingRoom = command === "room_send" && availability.reason === "operation-unavailable"
+    const roomMessageKey = missingRoom
+      ? "roomUnavailable"
+      : command === "room_send" && availability.state === "requires-pairing"
+        ? "roomRequiresHost"
+        : undefined
+    return {
+      availability,
+      roomMessageKey,
+      composerDisabled: availability.state !== "available",
+      recovery: resolveRuntimeRecovery(
+        missingRoom ? { ...availability, state: "incompatible" } : availability,
+        platform
+      ),
+      connecting: snapshot.connectionState === "connecting",
+    }
+  }, [snapshot, platform, command])
+}
+
+export { runtimeAvailabilityMessageKey } from "@/lib/runtime/operation-availability"

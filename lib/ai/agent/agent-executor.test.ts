@@ -894,6 +894,24 @@ describe("executeAgent", () => {
         ])
       })
 
+      it("leaves the proof that the executor ended to the host turn", async () => {
+        const onExecutorStarted = jest.fn()
+        await executeAgent("plan", { ...config, onExecutorStarted })
+        mockRunAndCapture.mockRejectedValueOnce(new Error("transport lost"))
+        await expect(executeAgent("plan", { ...config, onExecutorStarted })).rejects.toThrow(
+          "transport lost"
+        )
+        expect(onExecutorStarted).not.toHaveBeenCalled()
+
+        const stopped = new Promise<void>(() => undefined)
+        mockRunAndCapture.mockImplementationOnce(async (_session, _prompt, _options, capture) => {
+          capture?.onExecutorStarted?.(stopped)
+          return { text: "done", messageId: "done" } as never
+        })
+        await executeAgent("plan", { ...config, onExecutorStarted })
+        expect(onExecutorStarted.mock.calls).toEqual([[stopped]])
+      })
+
       it("leaves the outcome to the host turn, which records its own", async () => {
         const { useHealthMetricsStore } = await import("@/stores/settings/health-metrics-store")
         useHealthMetricsStore.getState().resetAll()
@@ -1408,6 +1426,27 @@ describe("executeAgent", () => {
         expect(abort.signal.aborted).toBe(true)
         expect(failure).toBe(abort.signal.reason)
         expect(mockStreamText).toHaveBeenCalledTimes(1)
+      })
+
+      it("reports that its executor ended when an abort cuts the stream off", async () => {
+        mockCreateModel.mockReturnValue(abortableStreamModel() as never)
+        const abort = new AbortController()
+        const ends: Promise<void>[] = []
+
+        await expect(
+          runCompletionRail("hi", {
+            abortSignal: abort.signal,
+            onDelta: () => {
+              expect(ends).toEqual([])
+              abort.abort()
+            },
+            onExecutorStarted: (stopped) => void ends.push(stopped),
+          })
+        ).rejects.toMatchObject({ name: "AbortError" })
+        await drainRejectionReports()
+
+        expect(ends).toHaveLength(1)
+        await expect(ends[0]).resolves.toBeUndefined()
       })
     })
   })

@@ -26,6 +26,10 @@ jest.mock("@/lib/native/local-runtime", () => ({
 jest.mock("@/hooks/chat/use-chat-pane-runtime", () => ({
   useChatPaneRuntime: () => mockPaneRuntime,
 }))
+const mockBuildStarterClient = jest.fn(() => null)
+jest.mock("@/lib/ai/generation/utility-client", () => ({
+  buildUtilityLlmClient: () => mockBuildStarterClient(),
+}))
 jest.mock("./chat-session-gates", () => ({
   ChatSessionGates: ({ sessionId }: { sessionId: string }) => (
     <div data-testid="session-decisions" data-session={sessionId} />
@@ -184,6 +188,7 @@ jest.mock("@/components/router-fusion/router-fusion-progress-card", () => ({
 }))
 const extensionSlotProps: Array<{ point: string; context?: Readonly<Record<string, unknown>> }> = []
 jest.mock("@/components/plugins/plugin-extension-slot", () => ({
+  usePluginSlotHasExtensions: () => false,
   PluginExtensionSlot: (props: { point: string; context?: Readonly<Record<string, unknown>> }) => {
     extensionSlotProps.push(props)
     return null
@@ -251,6 +256,7 @@ const storeState = {
 // ChatPane now reads its bound session via the per-session selector hooks; the
 // test models a single session whose slice IS `storeState`.
 jest.mock("@/stores/chat", () => ({
+  composerReadSlice: (state: typeof storeState, id: string) => state.sessions[id] ?? state,
   useChatStore: Object.assign(
     jest.fn((sel: (s: typeof storeState) => unknown) => sel(storeState)),
     { getState: () => storeState, subscribe: () => () => {} }
@@ -423,6 +429,7 @@ const settingsState = useSettingsStore.getState() as unknown as {
     welcomeHidden?: { tryPrompt?: boolean }
     welcomeStyle?: "rich" | "minimal"
     userName?: string
+    welcomeHints?: string[]
     artifacts?: { agentAuthoring?: boolean }
   } | null
   completeOnboarding: jest.Mock<Promise<void>, []>
@@ -1600,6 +1607,23 @@ describe("ChatPane", () => {
     expect(() => onCopy?.()).not.toThrow()
   })
 
+  it("keeps a read-only team transcript visible without edit or regenerate actions", () => {
+    const MockList = MessageList as jest.Mock
+    MockList.mockClear()
+    render(
+      <ChatPane
+        {...makeProps()}
+        activeSession={{ ...mockSession, kind: "team", teamId: "t-1" }}
+        composerDisabled
+        runtimeNotice={<div role="status">Host unavailable</div>}
+      />
+    )
+    expect(screen.getByText("Host unavailable")).toBeVisible()
+    expect(MockList).toHaveBeenCalled()
+    expect(MockList.mock.calls[0]?.[0]?.onRegenerate).toBeUndefined()
+    expect(MockList.mock.calls[0]?.[0]?.onEditResend).toBeUndefined()
+  })
+
   it("onRegenerate callback delegates to the prop", async () => {
     const MockList = MessageList as jest.Mock
     MockList.mockClear()
@@ -1680,6 +1704,104 @@ describe("ChatPane", () => {
       // No assertion on slice value here (mock is single-session); this simply
       // exercises the sessionId-prop branch of `boundId` without throwing.
       expect(() => render(<ChatPane {...makeProps()} sessionId="explicit" />)).not.toThrow()
+    })
+  })
+
+  describe("AI starter requests", () => {
+    beforeEach(() => {
+      mockBuildStarterClient.mockClear()
+      storeState.messages = []
+    })
+
+    afterEach(() => {
+      settingsState.loaded = true
+      settingsState.settings = null
+      storeState.status = "idle"
+    })
+
+    it("waits for this pane's empty history and settings before choosing a client", () => {
+      const props = makeProps()
+      settingsState.loaded = false
+      const view = render(<ChatPane {...props} />)
+      settingsState.loaded = true
+      storeState.messagesLoading = true
+      view.rerender(<ChatPane {...props} />)
+      storeState.messagesLoading = false
+      storeState.messagesLoadError = "failed"
+      view.rerender(<ChatPane {...props} />)
+      storeState.messagesLoadError = null
+      storeState.messages = [{ id: "old" }]
+      view.rerender(<ChatPane {...props} />)
+      expect(mockBuildStarterClient).not.toHaveBeenCalled()
+      storeState.messages = []
+      view.rerender(<ChatPane {...props} />)
+      expect(mockBuildStarterClient).toHaveBeenCalledTimes(1)
+    })
+
+    it("skips panes where no starter can be used", () => {
+      const props = makeProps()
+      const view = render(<ChatPane {...props} activeSession={null} />)
+      view.rerender(
+        <ChatPane
+          {...props}
+          activeSession={null}
+          sessionId="s2"
+          sessionPending
+          onHeroSend={jest.fn()}
+        />
+      )
+      view.rerender(<ChatPane {...props} runtimeNotice={<div>Unavailable</div>} />)
+      view.rerender(<ChatPane {...props} activeSession={{ ...mockSession, kind: "subagent" }} />)
+      view.rerender(<ChatPane {...props} composerDisabled />)
+      storeState.status = "streaming"
+      view.rerender(<ChatPane {...props} />)
+      expect(mockBuildStarterClient).not.toHaveBeenCalled()
+    })
+
+    it("does not mistake an empty local tail for a new paired conversation", async () => {
+      hasWebCompanionTargetMock.mockReturnValue(true)
+      const props = makeProps()
+      const view = render(<ChatPane {...props} />)
+      await waitFor(() => expect(hydrateSessionHistoryMock).toHaveBeenCalled())
+      historyModeMock = "timeline"
+      view.rerender(<ChatPane {...props} />)
+      expect(mockBuildStarterClient).not.toHaveBeenCalled()
+      historyModeMock = "local"
+      view.rerender(<ChatPane {...props} />)
+      expect(mockBuildStarterClient).toHaveBeenCalledTimes(1)
+    })
+
+    it("only generates home hints when the hero can use them", () => {
+      storeState.messages = [{ id: "previous" }]
+      const props = { ...makeProps(), activeSession: null, onHeroSend: jest.fn() }
+      settingsState.settings = { welcomeHints: ["My own hint"] }
+      const view = render(<ChatPane {...props} />)
+      expect(mockBuildStarterClient).not.toHaveBeenCalled()
+      settingsState.settings = { welcomeHints: ["  "] }
+      view.rerender(<ChatPane {...props} />)
+      expect(mockBuildStarterClient).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not request a second set while the first send opens its session", async () => {
+      const accepted = Promise.withResolvers<boolean>()
+      const props = { ...makeProps(), onHeroSend: jest.fn(() => accepted.promise) }
+      const view = render(<ChatPane {...props} activeSession={null} />)
+      const hero = jest.mocked(EmptyChatState).mock.calls.at(-1)?.[0].composerSlot
+      render(<>{hero}</>)
+      const send = mockComposerProps.at(-1)?.onSend as (text: string) => Promise<boolean>
+      let result!: Promise<boolean>
+      act(() => {
+        result = send("First message")
+      })
+      view.rerender(<ChatPane {...props} />)
+      storeState.messages = [{ id: "first" }]
+      view.rerender(<ChatPane {...props} />)
+      await act(async () => {
+        accepted.resolve(true)
+        await expect(result).resolves.toBe(true)
+      })
+      expect(props.onHeroSend).toHaveBeenCalledWith("First message")
+      expect(mockBuildStarterClient).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -1881,7 +2003,7 @@ describe("ChatPane", () => {
       try {
         render(<ChatPane {...makeProps()} welcomeNotices />)
         expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false })
-        expect(mockComposerProps.at(-1)?.welcomeNotice).toBeNull()
+        expect(mockComposerProps).toHaveLength(0)
         expect(screen.queryByTestId("welcome-notice-strip")).toBeNull()
       } finally {
         storeState.messages = savedMessages

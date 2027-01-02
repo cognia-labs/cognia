@@ -50,10 +50,10 @@ export interface SearchIndexerDeps {
   corpus: () => Corpus | null
   /** Defer work off the hot path. Tests pass a synchronous runner. */
   schedule: (run: () => void) => void
-  /** When the last drain that did work started, or null before the first. */
+  /** Inclusive recovery time in Unix milliseconds, null before the first index pass. */
   loadLastDrainAt: () => Promise<number | null>
   recordDrainAt: (at: number) => Promise<void>
-  /** Sessions touched after `since` — see {@link recoverLostQueue}. */
+  /** Sessions touched at or after `since` — see {@link recoverLostQueue}. */
   sessionsTouchedSince: (since: number) => Promise<string[]>
   /** Clock, injectable so a test can pin it. */
   now: () => number
@@ -516,11 +516,9 @@ export async function drainSearchIndex(
 /**
  * Re-queue what a previous run may have left un-projected.
  *
- * Runs once per process, inside the first drain. A session touched after the
- * last drain that did work may have had its dirty mark in a queue that died
- * with the page. Before the first such drain there is no instant to compare
- * against — and nothing to recover, because the backfill has not latched
- * `complete` yet and will reach those messages on its own.
+ * A reload loses the in-memory queue. Once a descending backfill has started,
+ * later writes can land above its cursor, even in the same millisecond.
+ * Before that first pass the backfill itself still covers all messages.
  */
 async function recoverLostQueue(deps: SearchIndexerDeps): Promise<void> {
   const since = await deps.loadLastDrainAt()

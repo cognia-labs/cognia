@@ -9,7 +9,10 @@ jest.mock("@/hooks/use-platform", () => ({
 }))
 
 import { setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
-import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
+import {
+  runtimeAvailabilityMessageKey as sharedAvailabilityKey,
+  type RuntimeSnapshot,
+} from "@/lib/runtime/operation-availability"
 import type { CompanionRuntimeTarget } from "@/lib/runtime/runtime-target"
 
 import { runtimeAvailabilityMessageKey, useChatRuntimeGate } from "./use-chat-runtime-gate"
@@ -31,6 +34,58 @@ beforeEach(() => {
 })
 
 describe("useChatRuntimeGate", () => {
+  it.each(["web", "mobile"] as const)(
+    "keeps %s direct chat open while a team needs a host",
+    (platform) => {
+      platformRef.current = platform
+      act(() => setRuntimeSnapshot(snapshot({ target: { id: "s", kind: "standalone", platform } })))
+      const { result } = renderHook(() => ({
+        direct: useChatRuntimeGate(),
+        team: useChatRuntimeGate("room_send"),
+      }))
+      expect(result.current.direct.composerDisabled).toBe(false)
+      expect(result.current.team).toMatchObject({
+        composerDisabled: true,
+        roomMessageKey: "roomRequiresHost",
+        recovery: { kind: "route", href: "/pair?mode=add" },
+      })
+    }
+  )
+
+  it("keeps local Tauri room turns open and requires an advertised, granted room on a companion", () => {
+    platformRef.current = "tauri"
+    const { result } = renderHook(() => useChatRuntimeGate("room_send"))
+    expect(result.current.composerDisabled).toBe(false)
+    platformRef.current = "web"
+    const connect = (operations: string[], grants: string[], online = true) =>
+      act(() =>
+        setRuntimeSnapshot(
+          snapshot({
+            target: companion,
+            vaultState: "unlocked",
+            connectionState: online ? "online" : "offline",
+            host: { compatible: true, operations, grants },
+          })
+        )
+      )
+    connect(["agent_send"], ["agent.run"])
+    expect(result.current).toMatchObject({
+      composerDisabled: true,
+      roomMessageKey: "roomUnavailable",
+      recovery: { kind: "route", href: "/pair?mode=recover&state=incompatible" },
+    })
+    connect(["room_send"], ["chat.read"])
+    expect(result.current.availability).toMatchObject({
+      state: "requires-grant",
+      requiredGrant: "agent.run",
+    })
+    connect(["room_send"], ["agent.run"], false)
+    expect(result.current.availability.state).toBe("offline")
+    connect(["room_send"], ["agent.run"])
+    expect(result.current.composerDisabled).toBe(false)
+    expect(result.current.recovery.kind).toBe("none")
+  })
+
   it("leaves the composer open on a native execution host", () => {
     const { result } = renderHook(() => useChatRuntimeGate())
     expect(result.current.composerDisabled).toBe(false)
@@ -131,6 +186,10 @@ describe("useChatRuntimeGate", () => {
 })
 
 describe("runtimeAvailabilityMessageKey", () => {
+  it("keeps the shared mapping available to existing chat callers", () => {
+    expect(runtimeAvailabilityMessageKey).toBe(sharedAvailabilityKey)
+  })
+
   it.each([
     ["requires-pairing", "requiresPairing"],
     ["read-only", "readOnly"],

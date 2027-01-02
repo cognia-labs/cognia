@@ -1,5 +1,16 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
+import { transport } from "@/lib/tauri"
+
+jest.mock("@/lib/tauri", () => ({ transport: { call: jest.fn() } }))
+const mockDerivedHistory = jest.fn()
+jest.mock("@/lib/execution/personal-visibility", () => ({
+  prepareOwnerDerivedHistory: (...args: unknown[]) => mockDerivedHistory(...args),
+}))
+const mockPrompt = jest.fn()
+jest.mock("@/lib/prompts/resolve", () => ({
+  resolvePromptAsync: (...args: unknown[]) => mockPrompt(...args),
+}))
 
 const mockRunTitleTask = jest.fn()
 const mockIsTitleInFlight = jest.fn((_key: string) => false)
@@ -41,9 +52,12 @@ const session = {
 } as ChatSession
 
 beforeEach(() => {
+  jest.mocked(transport.call).mockReset()
+  mockDerivedHistory.mockReset().mockResolvedValue({ withheldMessageIds: [] })
+  mockPrompt.mockReset().mockResolvedValue({ text: "Write a short title" })
   mockRunTitleTask.mockReset().mockResolvedValue("A title")
   mockIsTitleInFlight.mockReset().mockReturnValue(false)
-  mockMint.mockReset()
+  mockMint.mockReset().mockResolvedValue({ secret: "tkt", endpoint: "http://127.0.0.1:19384/v1" })
   mockCreateLlmClient.mockClear()
   mockSessionGet.mockReset()
 })
@@ -109,7 +123,7 @@ describe("createHostStateTitleGenerator", () => {
     expect(args.buildClient).toBeUndefined()
   })
 
-  it("titles a member's conversation with the org's model through a ticket", async () => {
+  it("builds the member title client lazily for the current session", async () => {
     const personClient = jest.fn(async () => ({ complete: jest.fn() }))
     const generate = createHostStateTitleGenerator({
       settings: async () => null,
@@ -125,22 +139,96 @@ describe("createHostStateTitleGenerator", () => {
 })
 
 describe("personTitleClient", () => {
-  it("calls the org's model at the ticket's endpoint with the ticket's secret", async () => {
-    mockMint.mockResolvedValue({ secret: "tkt", endpoint: "http://127.0.0.1:19384/v1" })
-    await personTitleClient(session)
-    expect(mockMint).toHaveBeenCalledWith("deepseek", "ark-deepseek-v4.1-flash", "s1")
-    expect(mockCreateLlmClient).toHaveBeenCalledWith({
-      provider: "openai",
-      model: "ark-deepseek-v4.1-flash",
-      apiKey: "tkt",
-      baseURL: "http://127.0.0.1:19384/v1",
-      apiFlavor: "chat",
+  const generate = () => {
+    const { runTitleTask } = jest.requireActual<
+      typeof import("@/lib/ai/generation/run-title-task")
+    >("@/lib/ai/generation/run-title-task")
+    mockRunTitleTask.mockImplementationOnce(runTitleTask)
+    return createHostStateTitleGenerator({
+      settings: async () => null,
+      personPartition: () => true,
+    })({
+      session,
+      sourceText: "Plan the trip",
+      resultText: "Kyoto in spring",
+      currentTitle: "Plan the trip",
     })
+  }
+
+  it("asks the Host to title the bound conversation without minting a ticket in the isolated brain", async () => {
+    jest.mocked(transport.call).mockResolvedValue({ text: "Title: Kyoto in spring." })
+    await expect(generate()).resolves.toBe("Kyoto in spring")
+    expect(transport.call).toHaveBeenCalledTimes(1)
+    expect(transport.call).toHaveBeenCalledWith(
+      "person_model_title_complete",
+      {
+        sessionId: "s1",
+        provider: "deepseek",
+        model: "ark-deepseek-v4.1-flash",
+        prompt:
+          "Conversation so far:\n\nUser:\nPlan the trip\n\nAssistant reply:\nKyoto in spring\n\nTitle:",
+        system: "Write a short title",
+      },
+      { signal: undefined }
+    )
+    expect(mockMint).not.toHaveBeenCalled()
+    expect(mockCreateLlmClient).not.toHaveBeenCalled()
   })
 
-  it("has no client for a conversation that names no model", async () => {
+  it("keeps withheld history and private resolved instructions out of the Host request", async () => {
+    mockDerivedHistory.mockResolvedValueOnce({ withheldMessageIds: ["private"] })
+    await expect(generate()).resolves.toBeNull()
+    expect(mockPrompt).not.toHaveBeenCalled()
+    mockPrompt.mockResolvedValueOnce({ text: "Contact alice@example.com" })
+    await expect(generate()).resolves.toBeNull()
+    expect(mockPrompt).toHaveBeenCalledTimes(1)
+    expect(transport.call).not.toHaveBeenCalled()
+    expect(mockMint).not.toHaveBeenCalled()
+    expect(mockCreateLlmClient).not.toHaveBeenCalled()
+  })
+
+  it("checks the final prompt and keeps cancellation scoped to the bound session", async () => {
+    const bound = { ...session }
+    const client = await personTitleClient(bound)
+    if (!client) throw new Error("missing title client")
+    bound.id = "s2"
+    await expect(client.complete("Contact alice@example.com")).resolves.toBe("")
+    await expect(client.complete("   ")).resolves.toBe("")
+    expect(transport.call).not.toHaveBeenCalled()
+    const { signal } = new AbortController()
+    jest.mocked(transport.call).mockResolvedValue({ text: "Kyoto" })
+    await expect(client.complete("Plan a trip", { abortSignal: signal })).resolves.toBe("Kyoto")
+    expect(transport.call).toHaveBeenCalledWith(
+      "person_model_title_complete",
+      {
+        sessionId: "s1",
+        provider: "deepseek",
+        model: "ark-deepseek-v4.1-flash",
+        prompt: "Plan a trip",
+      },
+      { signal }
+    )
+  })
+
+  it("keeps the preview on refusal, a missing response or a malformed title", async () => {
+    jest
+      .mocked(transport.call)
+      .mockRejectedValueOnce(new Error("model_access_unavailable"))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ text: 123 })
+      .mockResolvedValueOnce({ text: "   " })
+    for (let i = 0; i < 4; i++) await expect(generate()).resolves.toBeNull()
+    expect(transport.call).toHaveBeenCalledTimes(4)
+    expect(mockMint).not.toHaveBeenCalled()
+    expect(mockCreateLlmClient).not.toHaveBeenCalled()
+  })
+
+  it("has no client for a conversation without a session, provider or model binding", async () => {
+    await expect(personTitleClient({ ...session, id: "" })).resolves.toBeNull()
+    await expect(personTitleClient({ ...session, providerOverride: undefined })).resolves.toBeNull()
     await expect(personTitleClient({ ...session, model: undefined } as never)).resolves.toBeNull()
     expect(mockMint).not.toHaveBeenCalled()
+    expect(transport.call).not.toHaveBeenCalled()
   })
 })
 

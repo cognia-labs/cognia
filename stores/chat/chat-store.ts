@@ -69,6 +69,8 @@ export interface SessionStatusOptions {
   turnOutcome?: ChatTurnOutcomeState
   retryable?: boolean
   turnMessageId?: string
+  /** A companion projects the Host's status. Only the Host stamps the saved user turn. */
+  preserveTurnOutcome?: boolean
 }
 
 /**
@@ -96,6 +98,7 @@ export type SteerEntry = {
    * one member of a `mention_only` or manual room reached nobody.
    */
   targetMemberIds?: readonly string[]
+  ephemeralSkillIds?: readonly string[]
   /**
    * The records this follow-up cited when it was typed (ADR-0157). The
    * optimistic bubble already carries them as `metadata.mentions`; the queue
@@ -134,6 +137,8 @@ export type SteerEntry = {
  * the provider failed. Transient, never persisted to Dexie.
  */
 export interface LastSendCacheEntry {
+  /** The goal this turn answers, or null if it must not advance any goal. */
+  goalTurn?: { id: string; generationId: string } | null
   /** Wall clock at this provider dispatch, for measured failure latency. */
   startedAt?: number
   content: SendContent
@@ -762,6 +767,7 @@ function statusPatch(
   }
   const wasBusy = prev.status === "streaming" || prev.status === "awaiting_approval"
   if (wasBusy && next !== "streaming" && next !== "awaiting_approval") setComputerUsePipRunEnded(id)
+  if (opts?.preserveTurnOutcome) return patch
   const latestUser = lastUserMessage(selectVisibleMessages(prev.messages, prev.activeBranchByGroup))
   const anchorId = opts?.turnMessageId ?? prev.activeTurnMessageId
   const lastUser =
@@ -1101,7 +1107,11 @@ interface ChatState {
    */
   setSessionError: (id: string, msg: string | null) => void
   /** Structured failure for a session. Mirrors `message` onto `errorMessage`. */
-  setSessionDiagnostic: (id: string, diagnostic: CogniaDiagnostic | null) => void
+  setSessionDiagnostic: (
+    id: string,
+    diagnostic: CogniaDiagnostic | null,
+    options?: Pick<SessionStatusOptions, "preserveTurnOutcome">
+  ) => void
   /** Append a steer message to a session's queue (typed while it was busy). */
   enqueueSteer: (id: string, entry: SteerEntry) => void
   /** Remove a single queued steer entry by its id (no-op if absent). */
@@ -1571,7 +1581,7 @@ export const useChatStore = create<ChatState>((set) => ({
         }),
       })
     ),
-  setSessionDiagnostic: (id, diagnostic) =>
+  setSessionDiagnostic: (id, diagnostic, options) =>
     set((s) =>
       patchSliceState(s, id, {
         errorDiagnostic: diagnostic,
@@ -1581,6 +1591,7 @@ export const useChatStore = create<ChatState>((set) => ({
         errorMessage: diagnostic?.message ?? null,
         ...statusPatch(s, id, diagnostic ? "error" : "idle", {
           retryable: isRecoverableChatFailure(diagnostic),
+          preserveTurnOutcome: options?.preserveTurnOutcome,
         }),
       })
     ),

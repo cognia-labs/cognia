@@ -228,6 +228,7 @@ export async function buildSendOptions(
    */
   dispatch?: {
     signal?: AbortSignal
+    activeGoal?: import("@cognia/plugin-contract/types/goal").Goal | null
     /** Accepted Host run; never inferred from the session or client labels. */
     executionRunId?: string
     /** Route first; the controller admits a row only for a local turn. */
@@ -458,9 +459,12 @@ export async function buildSendOptions(
   // so the goal's `<objective>` system section is appended to this turn. The
   // resolver only injects when `status === "active"`, so a paused goal (e.g.
   // after the user typed a fresh message) is correctly skipped.
-  const activeGoal = session?.id
-    ? ((await getGoalRuntime().getActiveGoalForSession(session.id)) ?? null)
-    : null
+  const activeGoal =
+    dispatch?.activeGoal !== undefined
+      ? dispatch.activeGoal
+      : session?.id
+        ? ((await getGoalRuntime().getActiveGoalForSession(session.id)) ?? null)
+        : null
 
   // ADR-0045 — same contract for an EXECUTING plan: hand it to the resolver so
   // `appendPlanContext` appends the plan's checklist + current-step callout to

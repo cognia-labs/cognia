@@ -1352,6 +1352,25 @@ describe("TranscriptController", () => {
       expect(controller.getSnapshot().revision).toBe(11)
     })
 
+    it("refreshes the newest page when a location has a newer revision than the loaded timeline", async () => {
+      const timeline = jest
+        .fn()
+        .mockResolvedValueOnce(page({ items: [systemItem("a", 10)] }))
+        .mockResolvedValueOnce(
+          page({ revision: 2, items: [systemItem("a", 10, 2), systemItem("d", 20, 2)] })
+        )
+      const controller = new TranscriptController("s1", {
+        capabilities: async () => transcriptCapabilitiesV1(),
+        timeline,
+        turnMessages: jest.fn(),
+        locateMessage: async () => ({ found: true, revision: 2, itemKey: "d" }),
+      })
+      await controller.loadInitial()
+      await expect(controller.locateMessage("d")).resolves.toEqual({ found: true, itemKey: "d" })
+      expect(controller.getSnapshot().revision).toBe(2)
+      expect(timeline).toHaveBeenCalledTimes(2)
+    })
+
     it("locates an older collapsed message by paging backward and expanding its turn (F6)", async () => {
       const timeline = jest.fn()
       const turnMessages = jest.fn()

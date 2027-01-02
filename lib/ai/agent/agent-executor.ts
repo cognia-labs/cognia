@@ -283,7 +283,10 @@ export interface ExecuteAgentConfig {
    * else does. `traceparent` is the span the calls belong under.
    */
   accounting?: { onModelCall: (call: CapturedModelCall) => void; traceparent?: string }
-  /** Independent lifetime evidence; capture completion/timeout is not stop. */
+  /**
+   * Independent lifetime evidence; capture completion/timeout is not stop. The
+   * completion rail, which has no runtime of its own, reports once it is over.
+   */
   onExecutorStarted?: (stopped: Promise<void>) => void
   /**
    * PostToolUse lifecycle hook. Fired after each tool returns on the sidecar
@@ -1068,6 +1071,23 @@ export async function runCompletionRail(
   prompt: string,
   config: ExecuteAgentConfig = {}
 ): Promise<ExecuteAgentResult> {
+  let hostAnswers = false
+  try {
+    return await completeOnRail(prompt, config, () => {
+      hostAnswers = true
+    })
+  } finally {
+    // The call ran in this process, so it is over however it settled: an abort
+    // rejects it. A host turn can outlive its caller and proves its own end.
+    if (!hostAnswers) config.onExecutorStarted?.(Promise.resolve())
+  }
+}
+
+async function completeOnRail(
+  prompt: string,
+  config: ExecuteAgentConfig,
+  onHostTurn: () => void
+): Promise<ExecuteAgentResult> {
   const explicitPersonalContent = Boolean(
     config.personalMarks?.length ||
     config.priorMessages?.some(
@@ -1318,6 +1338,7 @@ export async function runCompletionRail(
     candidate: { providerId: string; modelId: string },
     { commit, recordedElsewhere }: RoutedAttempt
   ): Promise<ExecuteAgentResult> => {
+    onHostTurn()
     recordedElsewhere()
     const { text, usage, servedBy, finishReason, turnOutcome } = await runToolEnabledStandalone(
       prompt,

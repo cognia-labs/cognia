@@ -117,6 +117,69 @@ describe("useStickToBottom", () => {
     expect(box.writes).toEqual([1000])
   })
 
+  it("retains a document row through late layout without pinning the foot or interrupting a smooth jump", () => {
+    const box = makeScrollBox()
+    const content = document.createElement("div")
+    const row = document.createElement("div")
+    box.el.append(content)
+    content.append(row)
+    const { result } = setup(box, content, { active: false })
+    let offset = 900
+    row.getBoundingClientRect = () => new DOMRect(0, offset - box.el.scrollTop, 400, 80)
+    act(() => {
+      result.current.release({ element: row, align: "center" })
+      box.el.scrollTop = 800
+      result.current.handleScroll()
+    })
+    box.writes.length = 0
+    act(() => observers.fire(content))
+    expect(box.writes).toEqual([])
+    offset += 500
+    box.setHeight(1750)
+    act(() => {
+      observers.fire(content)
+      observers.fire(box.el)
+    })
+    expect(box.writes).toEqual([1340])
+    Object.defineProperty(box.el, "clientHeight", { value: 300 })
+    act(() => observers.fire(box.el))
+    expect(box.writes).toEqual([1340, 1290])
+  })
+
+  it.each(["wheel", "touchstart", "keydown", "pointerdown", "detached", "expired", "another jump"])(
+    "leaves the document position alone after %s",
+    (reason) => {
+      const box = makeScrollBox()
+      const content = document.createElement("div")
+      const row = document.createElement("div")
+      box.el.append(content)
+      content.append(row)
+      const { result } = setup(box, content)
+      let offset = 360
+      row.getBoundingClientRect = () => new DOMRect(0, offset - box.el.scrollTop, 400, 50)
+      const clock = jest.spyOn(performance, "now").mockReturnValue(100)
+      try {
+        act(() => result.current.release({ element: row, align: "start" }))
+        offset = 550
+        box.writes.length = 0
+        act(() => observers.fire(content))
+        expect(box.writes).toEqual([550])
+        act(() => {
+          if (reason === "expired") clock.mockReturnValue(10_100)
+          else if (reason === "detached") row.remove()
+          else if (reason === "another jump") result.current.release()
+          else if (reason === "touchstart") box.el.dispatchEvent(new TouchEvent(reason))
+          else box.el.dispatchEvent(new Event(reason))
+          offset = 630
+          observers.fire(content)
+        })
+        expect(box.writes).toEqual([550])
+      } finally {
+        clock.mockRestore()
+      }
+    }
+  )
+
   it("pins once per geometry change, not once per notification", () => {
     const box = makeScrollBox()
     const content = document.createElement("div")
@@ -412,6 +475,36 @@ describe("useStickToBottom", () => {
     expect(box.writes).toEqual([])
     // Not following and now 500px short of the foot: the pill may offer it.
     expect(result.current.atBottom).toBe(false)
+  })
+
+  it("keeps a jump released when a delayed prepend scroll reports the same position", () => {
+    const box = makeScrollBox()
+    const content = document.createElement("div")
+    const { result } = setup(box, content, { active: false })
+    box.el.scrollTop = 800
+    act(() => {
+      result.current.handleScroll()
+      result.current.release()
+      result.current.holdPlaceForPrepend()
+    })
+    box.setHeight(1600)
+    act(() => result.current.restorePlaceAfterPrepend())
+    expect(box.el.scrollTop).toBe(1400)
+    box.writes.length = 0
+
+    act(() => {
+      result.current.handleScroll()
+      observers.fire(content)
+    })
+    expect(box.writes).toEqual([])
+    expect(result.current.following).toBe(false)
+
+    box.el.scrollTop = 0
+    act(() => result.current.handleScroll())
+    expect(result.current.atBottom).toBe(false)
+    box.el.scrollTop = 1400
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(true)
   })
 
   it("keeps a reader who scrolled up on the same content when rows are revealed above", () => {

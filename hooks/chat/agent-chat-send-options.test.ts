@@ -1221,6 +1221,22 @@ describe("Claude chat send-option seam", () => {
     )
   })
 
+  it("binds the resolved goal to this chat turn and omits it from unrelated silent sends", async () => {
+    const goal = {
+      id: "goal-1",
+      generationId: "revision-1",
+      sessionId: "s1",
+      status: "active",
+      safeObjective: "check the draft",
+    } as import("@cognia/plugin-contract/types/goal").Goal
+    for (const activeGoal of [goal, null]) {
+      await buildSendOptions({ id: "s1" } as never, "review", undefined, undefined, undefined, {
+        activeGoal,
+      })
+      expect(resolveSendOptions).toHaveBeenLastCalledWith(expect.objectContaining({ activeGoal }))
+    }
+  })
+
   it("forwards inferred contextual intents and a frozen turn identity", async () => {
     await buildSendOptions({ id: "s1" } as never, "Plot a doughnut chart", undefined, {
       runId: "r1",

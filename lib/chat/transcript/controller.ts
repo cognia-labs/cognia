@@ -831,6 +831,11 @@ export class TranscriptController {
 
     if (location) {
       if (!location.found) return { found: false }
+      if (location.revision > (this.snapshot.revision ?? 0)) {
+        this.requestedRevision = Math.max(this.requestedRevision, location.revision)
+        await this.loadInitial()
+        if (generation !== this.generation || this.snapshot.error) return { found: false }
+      }
       const findTargetItem = () =>
         this.snapshot.items.find(
           (item) =>

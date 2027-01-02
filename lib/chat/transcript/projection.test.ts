@@ -84,6 +84,30 @@ describe("completePreview", () => {
 })
 
 describe("transcript projection", () => {
+  it("keeps ordinary system rows in the open turn and ends it at an unkeyed delivery", () => {
+    const petDelivery = { source: { kind: "plugin", id: "p", name: "P" }, text: "news" }
+    const items = projectTranscriptTimeline({
+      sessionId: "session-1",
+      revision: 1,
+      messages: [
+        message("s1", "system", [text("before")]),
+        message("u2", "user", [text("hello")]),
+        message("s3", "system", [text("context")]),
+        message("a4", "assistant", [text("hi")]),
+        message("d5", "system", [{ type: "pet-delivery" } as never], {
+          metadata: { petDelivery },
+        }),
+        message("s6", "system", [text("after")]),
+      ],
+    })
+    expect(items.map((item) => item.itemKey)).toEqual([
+      "system:s1",
+      "turn:u2",
+      "system:d5",
+      "system:s6",
+    ])
+  })
+
   it("lets a preview say the pet started the turn, and sets a delivery apart", () => {
     const petDelivery = { source: { kind: "plugin", id: "p", name: "P" }, text: "news" }
     const items = projectTranscriptTimeline({

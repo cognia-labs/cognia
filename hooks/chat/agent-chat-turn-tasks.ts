@@ -1,6 +1,10 @@
 "use client"
 
 import { getGoalRuntime } from "@/lib/goal/runtime"
+import { handleTurnComplete } from "@/lib/goal/turn-driver"
+import { parseSuggestedDelay } from "@/lib/goal/prompts"
+import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
+import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { runTitleTask, shouldGenerateTitle } from "@/lib/ai/generation/run-title-task"
 import { markTitleFailed, clearTitleRetry } from "@/lib/ai/generation/title-retry"
 import { smartContentPreview } from "@/lib/ai/generation/smart-preview"
@@ -9,9 +13,14 @@ import { gateContinuation } from "@/lib/goal/pacing"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import { gateLoopContinuation } from "@/lib/loop/pacing"
 import type { LoopStatus } from "@/types/loop"
-import type { GoalStatus } from "@cognia/plugin-contract/types/goal"
+import type { Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
 import type { PlanStatus } from "@cognia/plugin-contract/types/agent/plan"
-import { updateMessageMetadata } from "@/lib/db/messages"
+import {
+  persistMessages,
+  updateMessageMetadata,
+  type MessagePersistOptions,
+} from "@/lib/db/messages"
+import { randomIdPart } from "@/lib/db/row-id"
 import { getSession } from "@/lib/db/sessions"
 import {
   autoSessionTitlesWrittenHere,
@@ -19,7 +28,7 @@ import {
   writeAutoSessionTitle,
 } from "@/lib/chat/session-title-writes"
 import type { MessageReplyTo, SendContent, SendOptions } from "@cognia/agent-config-types"
-import { useChatStore } from "@/stores/chat"
+import { useChatStore, type LastSendCacheEntry } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import type { UIMessage } from "ai"
 import { stripPromptPreambleFromContent } from "@/lib/chat/prompt-preamble"
@@ -213,6 +222,7 @@ export type SendFn = (
     throwOnError?: boolean
     backgroundDelivery?: { id: string; onAccepted: () => void; personalRunIds?: readonly string[] }
     bypassDelegation?: boolean
+    goalTurn?: { id: string; generationId: string }
     sessionId?: string
     steerDrain?: boolean
     webSearchContext?: SendOptions["webSearchContext"]
@@ -256,6 +266,92 @@ export function clearPendingContinuation(goalId: string): void {
   }
 }
 
+export function guardGoalTurn(goal: Goal) {
+  getGoalRuntime().guardTurnDeadline(goal, () => stopGoalTurn(goal.sessionId))
+}
+
+/** Returns true when the goal owns the next turn, including a manual or deferred continuation. */
+export async function settleGoalTurn(input: {
+  sessionId: string
+  source: LastSendCacheEntry["goalTurn"]
+  assistant: UIMessage | undefined
+  tokensDelta: number
+  budgetExceeded?: boolean
+  sendRef: React.RefObject<SendFn | null>
+  ownedRef?: React.RefObject<SendFn | null>
+  isCurrent: () => boolean
+  writeOptions?: MessagePersistOptions
+}): Promise<boolean> {
+  const { sessionId, source, assistant, isCurrent } = input
+  if (source === null || !isCurrent()) return false
+  const runtime = getGoalRuntime()
+  const goal = await runtime.getActiveGoalForSession(sessionId)
+  if (!goal || goal.awaitingAcceptance || !isCurrent()) return false
+  if (source) {
+    if (source.id !== goal.id || source.generationId !== goal.generationId) return false
+  } else if (goal.awaitingInstruction) return false
+
+  const appendCard = async (text: string) => {
+    if (!isCurrent()) return
+    useChatStore.getState().appendMessageToSession(sessionId, {
+      id: `sys-goal-${Date.now()}-${randomIdPart()}`,
+      role: "system",
+      parts: [{ type: "text", text }],
+    })
+    const messages = useChatStore.getState().sessions[sessionId]?.messages ?? []
+    await persistMessages(sessionId, messages, input.writeOptions).catch(() => {})
+  }
+  const session = await getSession(sessionId).catch(() => undefined)
+  const { buildGoalJudgeClient } = await import("@/lib/goal/judge-client")
+  if (!isCurrent()) return false
+  const judgeClient = buildGoalJudgeClient(session, useSettingsStore.getState().settings, {
+    model: goal.config.judgeModel,
+    provider: goal.config.judgeProvider,
+  })
+  if (!judgeClient) {
+    if (!(await runtime.pauseGoal(goal.id, goal.generationId))) return false
+    if (!goalJudgeClientWarned.has(goal.id)) {
+      goalJudgeClientWarned.add(goal.id)
+      const t = await getRuntimeTranslator("goal")
+      await appendCard(t("card.noJudge"))
+    }
+    return false
+  }
+  const lastResponse = extractAssistantText(assistant)
+  const ac = new AbortController()
+  const unregister = runtime.registerAbortController(goal.id, ac)
+  let outcome: Awaited<ReturnType<typeof handleTurnComplete>>
+  try {
+    outcome = await handleTurnComplete({
+      goalId: goal.id,
+      lastResponse,
+      tokensDelta: input.tokensDelta,
+      budgetExceeded: input.budgetExceeded,
+      modelMessageId: assistant?.id,
+      judgeClient,
+      signal: ac.signal,
+      capturedGenerationId: goal.generationId,
+      firer: defaultLifecycleFirer,
+      hookContext: { agentId: "goal-judge", agentKind: "goal-judge", sessionId: goal.id },
+    })
+  } finally {
+    unregister()
+  }
+  if (!isCurrent()) return false
+  if (outcome.kind === "exit") {
+    if (outcome.awaitingAcceptance) {
+      const t = await getRuntimeTranslator("goal")
+      await appendCard(`⏸️ **${t("acceptance.title")}**\n\n> ${outcome.reason}`)
+    } else {
+      await appendCard(renderGoalExitCard(outcome.resultingStatus, outcome.reason))
+    }
+  }
+  if (outcome.kind !== "continue") return false
+  const suggested = goal.config.adaptivePacing ? parseSuggestedDelay(lastResponse) : null
+  scheduleGoalContinuation(goal, outcome.userMessage, input.sendRef, suggested?.ms, input.ownedRef)
+  return true
+}
+
 /**
  * Stop the turn a goal past its deadline is running in `sessionId`, as the
  * composer's Stop would. An idle conversation has none to stop.
@@ -279,20 +375,26 @@ async function stopGoalTurn(sessionId: string): Promise<void> {
  * guarded: a wait or a turn that runs past it ends the goal as `timed_out`.
  */
 export function scheduleGoalContinuation(
-  goalId: string,
-  sessionId: string,
+  source: Pick<Goal, "id" | "generationId" | "sessionId">,
   userMessage: string,
   sendRef: React.MutableRefObject<SendFn | null>,
   suggestedDelayMs?: number,
   /** The settling turn's lease; only an immediate send may join it. */
   ownedRef?: React.MutableRefObject<SendFn | null>
 ): void {
-  clearPendingContinuation(goalId)
+  const { id: goalId, sessionId, generationId } = source
   void (async () => {
     const goal = await getGoalRuntime().getActiveGoalForSession(sessionId)
-    // Goal paused/stopped/replaced → drop silently.
-    if (!goal || goal.id !== goalId) return
-    getGoalRuntime().guardTurnDeadline(goal, () => stopGoalTurn(sessionId))
+    if (
+      !goal ||
+      goal.id !== goalId ||
+      goal.generationId !== generationId ||
+      goal.awaitingInstruction ||
+      goal.awaitingAcceptance
+    )
+      return
+    clearPendingContinuation(goalId)
+    guardGoalTurn(goal)
 
     const gate = gateContinuation(
       goal,
@@ -305,7 +407,7 @@ export function scheduleGoalContinuation(
     void getGoalRuntime().recordPacingDecision(goalId, gate, suggestedDelayMs)
     // The continuation is this goal's conversation's, whichever one is in
     // front when it goes out.
-    const continueGoal = { skipUserAppend: true, sessionId }
+    const continueGoal = { skipUserAppend: true, sessionId, goalTurn: { id: goalId, generationId } }
     if (gate.kind === "send") {
       goalLastContinuationAt.set(goalId, Date.now())
       void (ownedRef ?? sendRef)
@@ -333,7 +435,7 @@ export function scheduleGoalContinuation(
       const delay = Math.max(0, gate.untilMs - Date.now())
       const timer = setTimeout(() => {
         goalDeferTimers.delete(goalId)
-        scheduleGoalContinuation(goalId, sessionId, userMessage, sendRef, suggestedDelayMs)
+        scheduleGoalContinuation(source, userMessage, sendRef, suggestedDelayMs)
       }, delay)
       goalDeferTimers.set(goalId, timer)
     }

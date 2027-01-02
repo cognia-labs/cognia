@@ -1,7 +1,19 @@
 import { startNewSession } from "./start-session"
+import { newThreadRuntimeChoice } from "@/lib/agent/session-runtime-choice"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { deleteSession, getSession } from "@/lib/db/sessions"
-import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
+import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { commitMessageDelta, listMessages } from "@/lib/db/messages"
 import { startSeededSession } from "@/lib/plugin/api/session-seed"
 import { createCharacter } from "@/lib/db/characters"
@@ -16,6 +28,13 @@ import {
 import type { PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
 import { WorkspaceRootMissingError } from "@/lib/workspace/roots"
 import { useSettingsStore } from "@/stores/settings"
+
+jest.mock("@/lib/agent/session-runtime-choice", () => {
+  const actual = jest.requireActual<typeof import("@/lib/agent/session-runtime-choice")>(
+    "@/lib/agent/session-runtime-choice"
+  )
+  return { ...actual, newThreadRuntimeChoice: jest.fn(actual.newThreadRuntimeChoice) }
+})
 
 jest.mock("@/lib/plugin/messaging/message-bus", () => ({
   emitSystemBusEvent: jest.fn(),
@@ -94,6 +113,61 @@ describe("startNewSession", () => {
     }
     await expect(startNewSession({ title: "Call", scope })).rejects.toThrow("another account")
     await expect(getDb().sessions.count()).resolves.toBe(before)
+  })
+
+  it.each([
+    "choosing defaults",
+    "selecting a runtime",
+    "preparing a workspace",
+    "creating on the host",
+  ])("does not carry a new chat into the next account after switching while %s", async (step) => {
+    const account = "second-chat-owner"
+    const target = "web-standalone"
+    const cipher = await AccountContentCipher.createForTesting(
+      account,
+      encryptedRuntimeTargetDatabaseName(account, target)
+    )
+    const changeAccount = () => {
+      activateAccountDatabase(account, target)
+      activateAccountContentCipher(cipher)
+    }
+    if (step === "selecting a runtime") {
+      const choice = await newThreadRuntimeChoice("first-project")
+      jest.mocked(newThreadRuntimeChoice).mockImplementationOnce(async () => {
+        changeAccount()
+        return choice
+      })
+    }
+    if (step === "preparing a workspace") {
+      mockEnsureDefaultWorkspace.mockImplementationOnce(async () => {
+        changeAccount()
+        return { kind: "unavailable", reason: "no-local-filesystem" }
+      })
+    }
+    if (step === "creating on the host") {
+      mockCreateOnHost.mockImplementationOnce(async () => {
+        changeAccount()
+        return "created"
+      })
+    }
+    const before = getDb()
+    try {
+      const starting = startNewSession({ title: "My draft", projectId: "first-project" })
+      if (step === "choosing defaults") changeAccount()
+      const result = await Promise.allSettled([starting])
+      expect(getDb().name).not.toBe(before.name)
+      expect(await getDb().sessions.count()).toBe(0)
+      expect(useChatStore.getState().activeSessionId).toBeNull()
+      expect(emitMock).not.toHaveBeenCalled()
+      expect(mockCreateOnHost).toHaveBeenCalledTimes(step === "creating on the host" ? 1 : 0)
+      expect(result).toMatchObject([
+        { status: "rejected", reason: { name: "DatabaseScopeChangedError" } },
+      ])
+    } finally {
+      if (getDb().name !== before.name) await getDb().delete()
+      lockAccountContentCipher()
+      clearAccountDatabaseSelection()
+    }
   })
 
   it("does not hand the caller's account to the row", async () => {
@@ -446,6 +520,16 @@ describe("startNewSession", () => {
   })
 
   describe("the welcome's draft (ADR-0270 §7)", () => {
+    it("stages the welcome's one-turn skills on the new conversation without saving them", async () => {
+      const session = await startNewSession({ draft: { ephemeralSkillIds: ["verify"] } })
+      expect(useChatStore.getState().sessions[session.id].ephemeralSkillIds).toEqual(["verify"])
+      expect(useChatStore.getState().ephemeralSkillIds).toEqual(["verify"])
+      expect(session).not.toHaveProperty("ephemeralSkillIds")
+      await expect(getSession(session.id)).resolves.not.toHaveProperty("ephemeralSkillIds")
+      useChatStore.getState().clearEphemeralSkillIds(session.id)
+      expect(useChatStore.getState().ephemeralSkillIds).toEqual([])
+    })
+
     it("writes the welcome's picks onto the new row", async () => {
       const session = await startNewSession({
         draft: {

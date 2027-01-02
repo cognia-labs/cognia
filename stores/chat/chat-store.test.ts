@@ -121,6 +121,35 @@ describe("useChatStore", () => {
     })
   })
 
+  it("keeps the previous turn intact when a projected room send is rolled back", () => {
+    const chat = useChatStore.getState()
+    const id = "paired-group"
+    chat.replaceSessionMessages(id, [msg("earlier")])
+    chat.setSessionStatus(id, "streaming")
+    chat.setSessionStatus(id, "idle", { turnOutcome: "interrupted" })
+    const history = useChatStore.getState().sessions[id].messages
+    const projection = { preserveTurnOutcome: true }
+    chat.replaceSessionMessages(id, [...history, msg("optimistic")])
+    chat.setSessionStatus(id, "streaming", projection)
+    chat.replaceSessionMessages(id, history)
+    chat.setSessionStatus(id, "idle", projection)
+    chat.setSessionDiagnostic(id, { message: "refused" } as never, projection)
+    expect(useChatStore.getState().sessions[id]).toMatchObject({
+      status: "error",
+      errorMessage: "refused",
+      messages: [
+        {
+          id: "earlier",
+          metadata: { chatTurnOutcome: { state: "interrupted", revision: 2, retryable: true } },
+        },
+      ],
+    })
+    chat.setSessionStatus(id, "streaming", projection)
+    expect(useChatStore.getState().sessions[id].messages).toEqual(history)
+    chat.setSessionStatus(id, "idle", projection)
+    expect(useChatStore.getState().sessions[id].messages).toEqual(history)
+  })
+
   it("records interruption on the owning user turn and preserves it through stale frames", async () => {
     const chat = useChatStore.getState()
     chat.replaceSessionMessages("resume-a", [msg("u1")])

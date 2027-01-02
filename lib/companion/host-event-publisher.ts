@@ -66,11 +66,8 @@ export async function publishHostEventStrict(topic: string, payload: unknown): P
     return
   }
   if (!isTauri()) return
-  const moduleId = "@tauri-apps/api/event"
-  const mod = (await import(/* webpackIgnore: true */ moduleId)) as {
-    emit: (event: string, payload: unknown) => Promise<void>
-  }
-  await mod.emit(topic, payload)
+  const { emitLocalEvent } = await import("@/lib/tauri/transport-tauri")
+  await emitLocalEvent(topic, payload)
 }
 
 /**

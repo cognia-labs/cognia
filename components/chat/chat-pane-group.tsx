@@ -99,6 +99,10 @@ export interface ChatPaneGroupProps {
   runtimeStrip?: ReactNode
   /** See `ChatView`'s `composerDisabledPlaceholder`. */
   composerDisabledPlaceholder?: string
+  roomRuntime?: Pick<
+    ChatPaneProps,
+    "composerDisabled" | "runtimeNotice" | "runtimeStrip" | "composerDisabledPlaceholder"
+  >
   /** Per-session plan-approval resume (switch mode + send the resume turn). */
   onResumeAfterPlanApproval?: (
     prompt: string,
@@ -138,6 +142,7 @@ export function ChatPaneGroup({
   runtimeNotice,
   runtimeStrip,
   composerDisabledPlaceholder,
+  roomRuntime,
   onResumeAfterPlanApproval,
 }: ChatPaneGroupProps) {
   const activeSessionId = useChatStore((s) => s.activeSessionId)
@@ -179,6 +184,12 @@ export function ChatPaneGroup({
     const session = paneSessions
       ? (paneSessions.find((row) => row.id === sessionId) ?? null)
       : sessionById(sessionId)
+    const target = session ?? sessionById(sessionId)
+    const isRoom = sessionId ? target?.kind === "team" && !!target.teamId : !!welcomeRoomTeamId
+    const runtime =
+      isRoom && roomRuntime
+        ? roomRuntime
+        : { composerDisabled, runtimeNotice, runtimeStrip, composerDisabledPlaceholder }
     return (
       <ChatPane
         sessionId={sessionId ?? undefined}
@@ -225,10 +236,7 @@ export function ChatPaneGroup({
         onSplitView={onSplitView}
         onExitSplit={onExitSplit}
         composerRef={withComposerRef ? composerRef : undefined}
-        composerDisabled={composerDisabled}
-        runtimeNotice={runtimeNotice}
-        runtimeStrip={runtimeStrip}
-        composerDisabledPlaceholder={composerDisabledPlaceholder}
+        {...runtime}
         onResumeAfterPlanApproval={
           onResumeAfterPlanApproval && sessionId
             ? (prompt, mode, planStep) =>

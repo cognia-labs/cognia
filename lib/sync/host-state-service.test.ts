@@ -7357,6 +7357,35 @@ describe("HostState Agent RPC dispatcher", () => {
     })
 
     it.each([
+      ["codex-acp", "none", "org_agent_not_allowed"],
+      ["claude-agent-acp", "none", "execution_isolation_unavailable"],
+      ["claude-agent-acp", "sandboxed", "execution_isolation_unavailable"],
+    ] as const)(
+      "never replaces an explicit %s with chat when only chat is available and policy reports %s",
+      async (agentRuntimeId, execution, code) => {
+        const { initializePersonChat } = await import("@/lib/headless/person-chat")
+        const { mintPersonModelTicket } = await import("@/lib/gateway/person-model-ticket")
+        await getDb().sessions.update("session-1", { agentRuntimeId })
+        personAgentPolicyMock.mockResolvedValue({ ...policy, execution })
+        initializePersonChat("person-brain", { COGNIA_PERSON_CHAT: "tool-less" })
+        await expect(
+          createAgentRpcHostStateDispatcher()(
+            action({
+              kind: "message.enqueue",
+              messageId: "m-explicit",
+              text: "hi",
+              attachments: [],
+            })
+          )
+        ).rejects.toMatchObject({ code })
+        expect(personAgentPolicyMock).toHaveBeenCalledTimes(1)
+        expect(mintPersonModelTicket).not.toHaveBeenCalled()
+        expect(personAgentStartMock).not.toHaveBeenCalled()
+        expect(sendPromptMock).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each([
       ["an agent the org does not allow", { agentRuntimeId: "codex-acp" }, "org_agent_not_allowed"],
       ["a provider no org key covers", { providerOverride: "openai" }, "model_access_unavailable"],
     ])("p6e abandons a turn for %s", async (_label, change, code) => {

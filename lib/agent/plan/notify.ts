@@ -41,11 +41,8 @@ export async function emitPlanStatus(plan: AgentPlan | null | undefined): Promis
   if (!plan) return
   if (!isTauri()) return
   try {
-    const moduleId = "@tauri-apps/api/event"
-    const mod = (await import(/* webpackIgnore: true */ moduleId)) as {
-      emit: (event: string, payload: unknown) => Promise<void>
-    }
-    await mod.emit("plan://status", {
+    const { emitLocalEvent } = await import("@/lib/tauri/transport-tauri")
+    await emitLocalEvent("plan://status", {
       planId: plan.id,
       sessionId: plan.sessionId,
       status: plan.status,

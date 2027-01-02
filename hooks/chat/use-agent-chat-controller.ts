@@ -698,6 +698,7 @@ export function useAgentChat() {
           skillAttemptByTurnRef,
           pendingBranchTagRef,
           pendingBranchOwnerRef,
+          sendRef,
           ownedContinuationRef,
           stopRef,
           sharedApprovalResponseRef,

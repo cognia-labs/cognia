@@ -60,6 +60,7 @@ import { commitTranscriptIndexPage } from "@/lib/db/chat-transcript-index"
 import {
   encodeTimelineCursor,
   encodeTurnDetailCursor,
+  isStandaloneSystemRow,
   projectTranscriptTimeline,
   transcriptTurnVersion,
   validateTimelineCursor,
@@ -1285,7 +1286,8 @@ export async function locateTranscriptMessage(payload: unknown): Promise<Session
 
   for (let i = 0; i < allRows.length; i++) {
     const message = allRows[i]!
-    if (message.role === "system" && current === null && !message.turnKey) {
+    if (isStandaloneSystemRow(message, current !== null)) {
+      flush(i - 1)
       buckets.push({
         kind: "system",
         itemKey: `system:${message.id}`,

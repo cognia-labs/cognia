@@ -195,8 +195,9 @@ jest.mock("@/lib/tauri", () => ({
 const isTauriMock = (jest.requireMock("@/lib/tauri") as { isTauri: jest.Mock }).isTauri
 
 const onClaudeUnsub = jest.fn()
-let _messageCallback: ((evt: unknown) => void) | null = null
-const onClaudeMessageMock = jest.fn(async (cb: (evt: unknown) => void) => {
+type ChatEventListener = (evt: unknown) => void | Promise<void>
+let _messageCallback: ChatEventListener | null = null
+const onClaudeMessageMock = jest.fn(async (cb: ChatEventListener) => {
   _messageCallback = cb
   return onClaudeUnsub
 })
@@ -241,7 +242,7 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   approveTool: (...a: unknown[]) => approveToolMock(...a),
   closeSession: (id: string) => closeSessionIpcMock(id),
   interruptSession: (id: string) => interruptSessionMock(id),
-  onClaudeMessage: (cb: (evt: unknown) => void) => onClaudeMessageMock(cb),
+  onClaudeMessage: (cb: ChatEventListener) => onClaudeMessageMock(cb),
   sendPrompt: (...a: unknown[]) => sendPromptMock(...a),
   turnsRunOnPairedHost: () => turnsRunOnPairedHostMock(),
   sessionControl: (...a: unknown[]) => sessionControlMock(...a),
@@ -1459,6 +1460,7 @@ beforeEach(async () => {
   goalRuntimeMock.pauseGoal.mockReset().mockResolvedValue(null)
   goalRuntimeMock.registerAbortController.mockReset().mockReturnValue(() => {})
   goalRuntimeMock.onManualContinue.mockReset().mockReturnValue(() => {})
+  goalRuntimeMock.guardTurnDeadline.mockClear()
   goalRuntimeMock.requestManualContinue.mockReset()
   goalRuntimeMock.recordPacingDecision.mockReset().mockResolvedValue(undefined)
   loopRuntimeMock.getActiveLoopForSession.mockReset().mockResolvedValue(undefined)
@@ -9197,23 +9199,32 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
   })
 
   function activeGoal(over: Record<string, unknown> = {}) {
-    return { id: "g1", status: "active", generationId: "gen1", config: {}, ...over }
+    return {
+      id: "g1",
+      sessionId: "sess-1",
+      status: "active",
+      generationId: "gen1",
+      config: {},
+      ...over,
+    }
   }
 
   /** Drive a synthetic `event` whose applySdkEvent result seals the turn. */
-  async function driveTurnComplete(
-    result: unknown = { usage: { input_tokens: 1, output_tokens: 1 } }
-  ) {
+  async function driveTurnComplete(until: "settled" | "judging" = "settled") {
     adapterMock.applySdkEvent.mockReturnValueOnce({
       messages: [{ id: "a1", role: "assistant", parts: [{ type: "text", text: "draft" }] }],
       turnComplete: true,
-      result,
+      result: { usage: { input_tokens: 1, output_tokens: 1 } },
     })
     await act(async () => {
-      _messageCallback?.({ type: "event", sessionId: "sess-1", event: { type: "result" } })
+      const queued = _messageCallback?.({
+        type: "event",
+        sessionId: "sess-1",
+        event: { type: "result" },
+      })
+      if (until === "settled") await queued
     })
-    await flush()
-    await flush()
+    if (until === "judging") await waitFor(() => expect(handleTurnCompleteMock).toHaveBeenCalled())
   }
 
   it("marks the first response at the first assistant text, not at a tool call (audit F01)", async () => {
@@ -9251,6 +9262,7 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       await result.current.send("hello", { provider: "anthropic", model: "sonnet" })
     })
     await driveTurnComplete()
+    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "completed")
 
     expect(mockTrackEvent).toHaveBeenCalledWith(
       "chat.turn.completed",
@@ -9267,12 +9279,293 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     expect(chatTurnPerformanceMock.markFirstTextCommitted).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.beginFinalPersistence).toHaveBeenCalledWith("sess-1")
     expect(chatTurnPerformanceMock.endFinalPersistence).toHaveBeenCalledWith("sess-1")
-    expect(chatTurnPerformanceMock.finish).toHaveBeenCalledWith("sess-1", "completed")
     expect(releaseSkillLoadContextMock).toHaveBeenCalledWith("sess-1")
   })
 
-  it("send pauses an active goal on a fresh user message", async () => {
-    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal())
+  it.each([
+    { turnsUsed: 0, awaitingInstruction: true },
+    { turnsUsed: 3, awaitingInstruction: true },
+  ])("runs the person's next instruction for an active goal at %j", async (fields) => {
+    const goal = activeGoal({ sessionId: "sess-1", ...fields })
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(goal)
+    buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+    handleTurnCompleteMock.mockResolvedValue({
+      kind: "exit",
+      exit: "judge_done",
+      resultingStatus: "completed",
+      reason: "reviewed",
+    })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("review the checklist")
+    })
+    expect(goalRuntimeMock.pauseGoal).not.toHaveBeenCalled()
+    expect(goalRuntimeMock.guardTurnDeadline).toHaveBeenCalledWith(goal, expect.any(Function))
+    expect(sendPromptMock).toHaveBeenCalledTimes(1)
+    await driveTurnComplete()
+    expect(handleTurnCompleteMock).toHaveBeenCalledWith(
+      expect.objectContaining({ goalId: "g1", capturedGenerationId: "gen1", lastResponse: "draft" })
+    )
+    expect(sendPromptMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("judges a matching SDK reply that arrives before dispatch acknowledges the instruction", async () => {
+    const goal = activeGoal({ turnsUsed: 0, awaitingInstruction: true })
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(goal)
+    buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+    handleTurnCompleteMock.mockResolvedValue({
+      kind: "exit",
+      resultingStatus: "completed",
+      reason: "ok",
+    })
+    sendPromptMock.mockImplementationOnce(async () => {
+      await driveTurnComplete()
+    })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("review it now")
+    })
+    expect(handleTurnCompleteMock).toHaveBeenCalledTimes(1)
+    expect(handleTurnCompleteMock).toHaveBeenCalledWith(
+      expect.objectContaining({ goalId: "g1", capturedGenerationId: "gen1" })
+    )
+    expect(sendPromptMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([{ id: "another" }, { generationId: "edited" }])(
+    "ignores an answer for a goal replaced or edited in flight, %j",
+    async (updated) => {
+      const goal = activeGoal({ awaitingInstruction: true })
+      goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(goal)
+      buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("review the old objective")
+      })
+      expect(sendPromptMock).toHaveBeenCalledTimes(1)
+      goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal(updated))
+      await driveTurnComplete()
+      expect(handleTurnCompleteMock).not.toHaveBeenCalled()
+      expect(goalRuntimeMock.pauseGoal).not.toHaveBeenCalled()
+    }
+  )
+
+  it("ignores a late result while a resumed goal is waiting for a new instruction", async () => {
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(
+      activeGoal({ generationId: "new-generation", awaitingInstruction: true })
+    )
+    buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+    renderHook(() => useAgentChat())
+    await flush()
+    await driveTurnComplete()
+    expect(goalRuntimeMock.getActiveGoalForSession).toHaveBeenCalledWith("sess-1")
+    expect(handleTurnCompleteMock).not.toHaveBeenCalled()
+    expect(goalRuntimeMock.pauseGoal).not.toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
+  it("judges a completed external goal turn once with the usage that agent reported", async () => {
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+    const goal = activeGoal({ awaitingInstruction: true })
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(goal)
+    buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+    handleTurnCompleteMock.mockResolvedValue({
+      kind: "exit",
+      resultingStatus: "completed",
+      reason: "reviewed",
+    })
+    executeOnExternalAgentMock.mockResolvedValue({
+      success: true,
+      finalResponse: "external review finished",
+      tokenUsage: { promptTokens: 7, completionTokens: 5, totalTokens: 12 },
+    })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("review the checklist")
+    })
+    expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+    expect(goalRuntimeMock.guardTurnDeadline).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(handleTurnCompleteMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          goalId: goal.id,
+          capturedGenerationId: goal.generationId,
+          lastResponse: "external review finished",
+          tokensDelta: 12,
+        })
+      )
+    )
+    expect(handleTurnCompleteMock).toHaveBeenCalledTimes(1)
+    expect(driveInSessionPlanAfterTurnMock).not.toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps the initial instruction available when an external agent refuses the turn", async () => {
+    useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(
+      activeGoal({ awaitingInstruction: true })
+    )
+    executeOnExternalAgentMock.mockResolvedValue({ success: false, error: "agent unavailable" })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("review the checklist")
+    })
+    expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+    expect(goalRuntimeMock.guardTurnDeadline).not.toHaveBeenCalled()
+    expect(handleTurnCompleteMock).not.toHaveBeenCalled()
+    expect(goalRuntimeMock.pauseGoal).not.toHaveBeenCalled()
+  })
+
+  it("keeps the goal waiting for a retry when the runtime refuses the first turn", async () => {
+    const goal = activeGoal({ turnsUsed: 0, awaitingInstruction: true })
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(goal)
+    sendPromptMock.mockRejectedValueOnce(new Error("host offline"))
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("review the checklist")
+    })
+    expect(goalRuntimeMock.pauseGoal).not.toHaveBeenCalled()
+    expect(goalRuntimeMock.guardTurnDeadline).not.toHaveBeenCalled()
+    await act(async () => {
+      await result.current.send("try the checklist again")
+    })
+    expect(sendPromptMock).toHaveBeenCalledTimes(2)
+    expect(goalRuntimeMock.guardTurnDeadline).toHaveBeenCalledTimes(1)
+    expect(goalRuntimeMock.guardTurnDeadline).toHaveBeenCalledWith(goal, expect.any(Function))
+  })
+
+  it.each(["retry", "delegation fallback"])("keeps the original goal on %s", async (path) => {
+    const goal = activeGoal({ awaitingInstruction: true })
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(goal)
+    buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+    handleTurnCompleteMock.mockResolvedValue({ kind: "stale" })
+    if (path === "retry") {
+      sendPromptMock.mockRejectedValueOnce(new Error("host offline"))
+    } else {
+      useExternalAgentStore.setState({ chatFailurePolicy: "fallback" })
+      getConnectedAgentsMock.mockReturnValue([{ config: { id: "ext-1" } }])
+      checkDelegationMock.mockReturnValue({ shouldDelegate: true, targetAgentId: "ext-1" })
+      executeOnExternalAgentMock.mockResolvedValue({ success: false, error: "spawn failed" })
+    }
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("review this checklist")
+    })
+    if (path === "retry") {
+      expect(goalRuntimeMock.guardTurnDeadline).not.toHaveBeenCalled()
+      await act(async () => {
+        await result.current.regenerate("sess-1")
+      })
+    } else {
+      expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+    }
+    expect(sendPromptMock).toHaveBeenCalledTimes(path === "retry" ? 2 : 1)
+    expect(goalRuntimeMock.guardTurnDeadline).toHaveBeenCalledTimes(1)
+    expect(
+      chatState.messages.filter((message) => (message as { role: string }).role === "user")
+    ).toHaveLength(1)
+    await driveTurnComplete()
+    expect(handleTurnCompleteMock).toHaveBeenCalledWith(
+      expect.objectContaining({ goalId: "g1", capturedGenerationId: "gen1" })
+    )
+  })
+
+  it("does not charge an unrelated silent turn to a goal waiting between prompts", async () => {
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal({ turnsUsed: 1 }))
+    buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("incoming peer message", undefined, { skipUserAppend: true })
+    })
+    expect(sendPromptMock).toHaveBeenCalledTimes(1)
+    await driveTurnComplete()
+    expect(handleTurnCompleteMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["sdk", "sess-1"],
+    ["sdk", "sess-2"],
+    ["external", "sess-1"],
+    ["external", "sess-2"],
+  ])(
+    "gates a background %s goal on its own approvals when %s has an ask",
+    async (lane, pendingOwner) => {
+      goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(
+        activeGoal({ awaitingInstruction: true })
+      )
+      buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
+      handleTurnCompleteMock.mockResolvedValue({ kind: "stale" })
+      const switchSession = () => {
+        chatState.otherSlices["sess-1"] = {
+          ...makeSlice(),
+          messages: chatState.messages,
+          pendingApprovals: pendingOwner === "sess-1" ? [{ id: "ask-1" }] : [],
+        }
+        chatState.activeSessionId = "sess-2"
+        chatState.messages = []
+        chatState.pendingApprovals = pendingOwner === "sess-2" ? [{ id: "ask-2" }] : []
+        for (const subscriber of [...subscribers]) subscriber(chatState)
+      }
+      if (lane === "external") {
+        useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
+        executeOnExternalAgentMock.mockImplementationOnce(async () => {
+          switchSession()
+          return { success: true, finalResponse: "background answer" }
+        })
+      }
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("review the checklist")
+      })
+      if (lane === "sdk") {
+        await act(async () => switchSession())
+        await driveTurnComplete()
+      }
+      expect(chatState.activeSessionId).toBe("sess-2")
+      expect(goalRuntimeMock.guardTurnDeadline).toHaveBeenCalled()
+      if (pendingOwner === "sess-1") {
+        expect(handleTurnCompleteMock).not.toHaveBeenCalled()
+      } else {
+        await waitFor(() => expect(handleTurnCompleteMock).toHaveBeenCalledTimes(1))
+        expect(handleTurnCompleteMock).toHaveBeenCalledWith(
+          expect.objectContaining({ goalId: "g1" })
+        )
+      }
+    }
+  )
+
+  it.each([{ steerDrain: true }, { automatedTurn: "project-coordinator" as const }])(
+    "never treats %j as a person's instruction",
+    async (options) => {
+      goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(
+        activeGoal({ turnsUsed: 0, awaitingInstruction: true })
+      )
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("background input", undefined, options)
+      })
+      expect(goalRuntimeMock.pauseGoal).toHaveBeenCalledWith("g1")
+      expect(goalRuntimeMock.guardTurnDeadline).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    { turnsUsed: 0 },
+    { turnsUsed: 1 },
+    { turnsUsed: 0, schedulerExecutionId: "scheduled-run" },
+    { turnsUsed: 0, awaitingAcceptance: true, awaitingInstruction: true },
+  ])("a fresh message pauses a running or reserved goal at %j", async (fields) => {
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal(fields))
     const { result } = renderHook(() => useAgentChat())
     await flush()
     await act(async () => {
@@ -10229,7 +10522,9 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
         { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
       ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
-    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal())
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(
+      activeGoal({ awaitingInstruction: true })
+    )
     buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
     // A slow or hung judge: the result handler awaits it after going idle.
     handleTurnCompleteMock.mockImplementation(() => new Promise(() => {}))
@@ -10239,8 +10534,7 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       await act(async () => {
         await result.current.send("Desktop turn")
       })
-      await driveTurnComplete()
-      expect(handleTurnCompleteMock).toHaveBeenCalled()
+      await driveTurnComplete("judging")
       await act(async () => {
         await result.current.send("Take over")
       })
@@ -10258,7 +10552,9 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
         { id: "sess-1", runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" } },
       ])
     checkDelegationMock.mockReturnValue({ shouldDelegate: false })
-    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal())
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(
+      activeGoal({ awaitingInstruction: true })
+    )
     buildGoalJudgeClientMock.mockReturnValue({ complete: jest.fn() })
     let judge!: (outcome: unknown) => void
     handleTurnCompleteMock.mockImplementation(
@@ -10281,7 +10577,7 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
       await act(async () => {
         await result.current.send("Desktop turn")
       })
-      await driveTurnComplete()
+      await driveTurnComplete("judging")
       // The turn went idle while the judge runs: its lease settles away.
       await act(async () => {
         for (const subscriber of [...subscribers]) subscriber(chatState)
@@ -10388,18 +10684,31 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
 
   it("turnComplete with no judge client warns once and pauses", async () => {
     goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal({ id: "g-nojudge" }))
+    goalRuntimeMock.pauseGoal.mockResolvedValue(activeGoal({ id: "g-nojudge", status: "paused" }))
     buildGoalJudgeClientMock.mockReturnValue(null)
     renderHook(() => useAgentChat())
     await flush()
     await driveTurnComplete()
     expect(handleTurnCompleteMock).not.toHaveBeenCalled()
-    expect(goalRuntimeMock.pauseGoal).toHaveBeenCalledWith("g-nojudge")
+    expect(goalRuntimeMock.pauseGoal).toHaveBeenCalledWith("g-nojudge", "gen1")
     expect(chatState.appendMessageToSession).toHaveBeenCalledWith(
       "sess-1",
       expect.objectContaining({
         parts: [expect.objectContaining({ text: expect.stringContaining("no judge model") })],
       })
     )
+  })
+
+  it("keeps a resumed conversation free of the previous turn's missing judge warning", async () => {
+    goalRuntimeMock.getActiveGoalForSession.mockResolvedValue(activeGoal({ id: "g-newer" }))
+    goalRuntimeMock.pauseGoal.mockResolvedValue(null)
+    buildGoalJudgeClientMock.mockReturnValue(null)
+    renderHook(() => useAgentChat())
+    await flush()
+    await driveTurnComplete()
+    expect(goalRuntimeMock.pauseGoal).toHaveBeenCalledWith("g-newer", "gen1")
+    expect(chatState.appendMessageToSession).not.toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
   })
 
   it("turnComplete + stale outcome is a no-op (no card, no continuation)", async () => {

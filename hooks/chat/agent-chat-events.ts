@@ -30,11 +30,7 @@ import {
 } from "@/lib/chat/sdk-message-adapter"
 import { createDiagnostic } from "@cognia/diagnostics"
 import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
-import { getGoalRuntime } from "@/lib/goal/runtime"
-import { handleTurnComplete } from "@/lib/goal/turn-driver"
-import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
 import { reviewSessionTool } from "@/lib/ai/agent/execution/permissions/session-review"
-import { parseSuggestedDelay } from "@/lib/goal/prompts"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import { useFusionCollabStore } from "@/stores/chat/fusion-collab-store"
 import { handleLoopTurnComplete } from "@/lib/loop/turn-driver"
@@ -180,11 +176,9 @@ import {
 import {
   SIDECAR_EXITED_TRACE_MESSAGE,
   extractAssistantText,
-  goalJudgeClientWarned,
-  renderGoalExitCard,
   renderLoopExitCard,
   runUtilityModelTasks,
-  scheduleGoalContinuation,
+  settleGoalTurn,
   scheduleLoopContinuation,
 } from "./agent-chat-turn-tasks"
 import type { SendFn } from "./agent-chat-turn-tasks"
@@ -1584,7 +1578,8 @@ export async function handleEvent(
       // pair in this SDK event. The parent invoke_agent span was opened by
       // `send()` and its ids live on the cached SendOptions — we read them
       // here so child spans nest correctly under the same trace.
-      const turnSpanForTools = useChatStore.getState().lastSendBySession[sessionId]?.options
+      const sentTurn = useChatStore.getState().lastSendBySession[sessionId]
+      const turnSpanForTools = sentTurn?.options
       if (turnSpanForTools?.spanId && turnSpanForTools.traceId) {
         handleSdkEventForToolSpans({
           sessionId,
@@ -2285,8 +2280,8 @@ export async function handleEvent(
           })
         }
 
-        // Artifact routing also handles background sessions. Utility-model jobs
-        // and /goal + /loop auto-continuation below remain focused-session work.
+        // A background session can still own artifacts and an in-flight goal.
+        // Utility tasks, /loop and plan dispatch require the focused session.
         const completedSession = turnFinished
           ? await getSession(sessionId).catch(() => undefined)
           : undefined
@@ -2442,21 +2437,18 @@ export async function handleEvent(
           }
         }
 
-        if (!isActive) return
+        if (!isActive && (!isOpen || !sentTurn?.goalTurn)) return
 
         // Background utility-model work: upgrade the auto title to an
         // LLM-generated one on the first turn, and (opt-in) generate a
         // timeline-minimap label. Fire-and-forget so it never blocks the
         // per-session event queue.
-        runUtilityModelTasks(sessionId, nextMessages)
+        if (isActive) runUtilityModelTasks(sessionId, nextMessages)
 
-        // ── ADR-0019: drive the self-driving `/goal` loop forward ───────────
-        // Runs once the turn truly sealed and no tool approval is pending.
-        // `handleTurnComplete` is pure (no IPC) and returns a decision; we
-        // own dispatch here. The per-session event queue serializes this with
-        // the next turn's events; the generationId guard + AbortController
-        // make a mid-turn pause/stop/update return `stale`/`aborted`.
-        if (useChatStore.getState().pendingApprovals.length === 0) {
+        // The queue orders session events. A pause, stop or edit can still
+        // interrupt the judge, so goal settlement also checks the generation
+        // and cancels its request (ADR-0019).
+        if (!useChatStore.getState().sessions[sessionId]?.pendingApprovals.length) {
           // Set once a self-driving mechanism has queued the next turn, so the
           // plan driver below stands down instead of dispatching a second one.
           let selfDrivenContinuation = false
@@ -2464,7 +2456,9 @@ export async function handleEvent(
           // (enforced at create on both sides), so this only runs when the
           // goal block below finds nothing.
           try {
-            const activeLoop = await getLoopRuntime().getActiveLoopForSession(sessionId)
+            const activeLoop = isActive
+              ? await getLoopRuntime().getActiveLoopForSession(sessionId)
+              : null
             if (activeLoop?.mode === "self_paced") {
               const lastAssistant = nextMessages.findLast((m) => m.role === "assistant")
               const lastResponse = extractAssistantText(lastAssistant)
@@ -2516,113 +2510,22 @@ export async function handleEvent(
             chatLog.warn("loop turn-driver failed", { error: err })
           }
           try {
-            const goal = await getGoalRuntime().getActiveGoalForSession(sessionId)
+            const usage = sdkResult ? extractUsage(sdkResult) : null
+            const continued = await settleGoalTurn({
+              sessionId,
+              source: sentTurn?.goalTurn,
+              assistant: nextMessages.findLast((m) => m.role === "assistant"),
+              tokensDelta: (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0),
+              budgetExceeded:
+                (sdkResult as unknown as { subtype?: string } | null)?.subtype ===
+                "error_max_budget_usd",
+              sendRef,
+              ownedRef: continuationRef,
+              isCurrent: isCurrentEvent,
+              writeOptions,
+            })
             if (!isCurrentEvent()) return
-            if (goal) {
-              const appSettings = useSettingsStore.getState().settings
-              const goalSession = await getSession(sessionId).catch(() => undefined)
-              if (!isCurrentEvent()) return
-              const { buildGoalJudgeClient } = await import("@/lib/goal/judge-client")
-              const judgeClient = buildGoalJudgeClient(goalSession, appSettings, {
-                // Per-goal judge model/provider (ADR-0019); undefined
-                // → falls back to the session/app-default provider.
-                model: goal.config.judgeModel,
-                provider: goal.config.judgeProvider,
-              })
-              if (!judgeClient) {
-                // Legacy env-key setup — can't judge from the renderer. Warn
-                // once and pause so the loop doesn't appear to silently stall.
-                if (!goalJudgeClientWarned.has(goal.id)) {
-                  goalJudgeClientWarned.add(goal.id)
-                  useChatStore.getState().appendMessageToSession(sessionId, {
-                    id: `sys-goal-${Date.now()}-${randomIdPart()}`,
-                    role: "system",
-                    parts: [
-                      {
-                        type: "text",
-                        text: "⚠️ **Goal paused — no judge model available.** Add a provider API key in Settings → Providers so the goal loop can evaluate progress. (A legacy ANTHROPIC_API_KEY environment variable alone can't drive the renderer-side judge.)",
-                      },
-                    ],
-                  })
-                  await getGoalRuntime().pauseGoal(goal.id)
-                  await persistMessages(sessionId, sliceMessages(sessionId), writeOptions).catch(
-                    () => {}
-                  )
-                }
-              } else {
-                const lastAssistant = nextMessages.findLast((m) => m.role === "assistant")
-                const lastResponse = extractAssistantText(lastAssistant)
-                const usage = sdkResult ? extractUsage(sdkResult) : null
-                const tokensDelta = (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0)
-                const capturedGenerationId = goal.generationId
-                const ac = new AbortController()
-                const unregister = getGoalRuntime().registerAbortController(goal.id, ac)
-                let outcome: Awaited<ReturnType<typeof handleTurnComplete>>
-                try {
-                  outcome = await handleTurnComplete({
-                    goalId: goal.id,
-                    lastResponse,
-                    tokensDelta,
-                    // Its usage is this conversation's chat row above; the
-                    // goal books nothing of its own.
-                    budgetExceeded:
-                      (sdkResult as unknown as { subtype?: string } | null)?.subtype ===
-                      "error_max_budget_usd",
-                    modelMessageId: lastAssistant?.id,
-                    judgeClient,
-                    signal: ac.signal,
-                    capturedGenerationId,
-                    firer: defaultLifecycleFirer,
-                    hookContext: {
-                      agentId: "goal-judge",
-                      agentKind: "goal-judge",
-                      sessionId: goal.id,
-                    },
-                  })
-                } finally {
-                  unregister()
-                }
-                if (!isCurrentEvent()) return
-                if (outcome.kind === "exit") {
-                  // Into this goal's own conversation: it may not be the one in
-                  // front, now that its turns go on in the background.
-                  useChatStore.getState().appendMessageToSession(sessionId, {
-                    id: `sys-goal-${Date.now()}-${randomIdPart()}`,
-                    role: "system",
-                    parts: [
-                      {
-                        type: "text",
-                        text: renderGoalExitCard(outcome.resultingStatus, outcome.reason),
-                      },
-                    ],
-                  })
-                  await persistMessages(sessionId, sliceMessages(sessionId), writeOptions).catch(
-                    () => {}
-                  )
-                } else if (outcome.kind === "continue") {
-                  // Pacing gate (ADR-0019): dispatch now / hold for a
-                  // manual "Continue" / defer past quiet-hours or the interval.
-                  // The scheduler re-reads the goal so a pause/stop in the tiny
-                  // window after handleTurnComplete returned cancels cleanly.
-                  // Adaptive pacing: the model's <next-delay/> trailer (opt-in)
-                  // feeds the gate as a slow-down-only suggestion.
-                  const suggested = goal.config.adaptivePacing
-                    ? parseSuggestedDelay(lastResponse)
-                    : null
-                  selfDrivenContinuation = true
-                  scheduleGoalContinuation(
-                    goal.id,
-                    sessionId,
-                    outcome.userMessage,
-                    sendRef,
-                    suggested?.ms,
-                    continuationRef
-                  )
-                }
-                // aborted | stale | no_goal → no-op: a pause/stop/update owns
-                // the next step and the live-query pill reflects the status.
-              }
-            }
+            selfDrivenContinuation ||= continued
           } catch (err) {
             chatLog.warn("goal turn-driver failed", { error: err })
           }
@@ -2638,7 +2541,7 @@ export async function handleEvent(
           // the orchestrator writing the same rows.
           // A plan step is done only when its turn finished: a ceiling, a cut
           // reply or a stop leaves it running for the chat handoff to pause.
-          if (!selfDrivenContinuation && turnFinished) {
+          if (isActive && !selfDrivenContinuation && turnFinished) {
             const lastAssistant = nextMessages.findLast((m) => m.role === "assistant")
             // One implementation for every runtime (`plan-turn-settle.ts`): the
             // external-agent lane settles plan steps through the same call.

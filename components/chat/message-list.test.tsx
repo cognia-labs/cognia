@@ -1534,6 +1534,89 @@ describe("MessageList — content-resize follow (deferred markdown growth)", () 
       observers.filter((o) => isViewport(o.target)).forEach((o) => o.cb([], {} as ResizeObserver))
     })
 
+  it("keeps the linked document row centred when earlier content expands", () => {
+    const Wrapper = withAdapter(makeAdapter())
+    const { container } = render(
+      <Wrapper>
+        <MessageList messages={[userMsg("first", "a"), userMsg("target", "b")]} status="idle" />
+      </Wrapper>
+    )
+    const log = container.querySelector<HTMLElement>('[role="log"]')!
+    const box = primeScroll(log)
+    const row = log.querySelector<HTMLElement>('[data-msg-id="target"]')!
+    let offset = 180
+    row.scrollIntoView = jest.fn()
+    row.getBoundingClientRect = () => new DOMRect(0, offset - log.scrollTop, 400, 100)
+    act(() => {
+      expect(useChatViewportStore.getState().jumpToMessage!("target")).toBe(true)
+    })
+    offset += 400
+    fireResize()
+    expect(box.scrollTop).toBe(530)
+    act(() => {
+      log.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }))
+    })
+    offset += 100
+    fireResize()
+    expect(box.scrollTop).toBe(530)
+  })
+
+  it.each([
+    "timeline wheel",
+    "timeline key",
+    "timeline pointer",
+    "virtualization",
+    "late correction",
+  ])("respects the reader's new position and return offer after %s", (change) => {
+    const Wrapper = withAdapter(makeAdapter())
+    const messages = manyMsgs(TIMELINE_THRESHOLD + 1)
+    const list = (historyTotal: number) => (
+      <Wrapper>
+        <MessageList messages={messages} status="idle" historyTotal={historyTotal} />
+      </Wrapper>
+    )
+    const { container, rerender } = render(list(messages.length))
+    const log = container.querySelector<HTMLElement>('[role="log"]')!
+    const pane = log.closest("[data-chat-scroll-surface]")!
+    const box = primeScroll(log)
+    const row = log.querySelector<HTMLElement>(`[data-msg-id="vm-${messages.length - 1}"]`)!
+    let offset = 300
+    row.scrollIntoView = jest.fn()
+    row.getBoundingClientRect = () => new DOMRect(0, offset - log.scrollTop, 400, 100)
+    const clock = jest.spyOn(Date, "now").mockReturnValue(1_000_000)
+    try {
+      act(() => {
+        expect(useChatViewportStore.getState().jumpToMessage!(row.dataset.msgId!)).toBe(true)
+      })
+      const pill = () => screen.getByTestId("conversation-jump-pill").getAttribute("data-mode")
+      expect(pill()).toBe("return")
+      clock.mockReturnValue(1_001_000)
+      if (change === "timeline wheel") fireEvent.wheel(pane, { deltaY: 20 })
+      if (change === "timeline key") fireEvent.keyDown(pane, { key: "PageUp" })
+      if (change === "timeline pointer") fireEvent.pointerDown(pane)
+      if (change === "virtualization") {
+        rerender(list(VIRTUALIZE_THRESHOLD + 1))
+        expect(log.contains(row)).toBe(true)
+      }
+      log.scrollTop = 100
+      offset += 400
+      fireResize()
+      if (change === "late correction") {
+        expect(box.scrollTop).toBe(650)
+        fireEvent.scroll(log)
+        expect(pill()).toBe("return")
+        fireEvent.wheel(log, { deltaY: -100 })
+        log.scrollTop = 550
+        fireEvent.scroll(log)
+        expect(pill()).not.toBe("return")
+      } else {
+        expect(box.scrollTop).toBe(100)
+      }
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it("re-pins to the bottom when the content box grows after a streamed commit", () => {
     // Reproduces the deferred-markdown gap: `messages` did NOT change (so the
     // messages-effect never re-fires), but the visible DOM grew — the observer

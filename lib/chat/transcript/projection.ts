@@ -384,6 +384,13 @@ function completedTurn(
   return fitted
 }
 
+export function isStandaloneSystemRow(message: StoredMessage, hasOpenTurn: boolean): boolean {
+  return (
+    message.role === "system" &&
+    ((!hasOpenTurn && !message.turnKey) || readPetDelivery(message.metadata) !== null)
+  )
+}
+
 export function projectTranscriptTimeline(
   options: ProjectTimelineOptions
 ): TranscriptTimelineItem[] {
@@ -445,10 +452,8 @@ export function projectTranscriptTimeline(
   }
 
   for (const message of messages) {
-    // A delivery stands by itself, whatever turn it landed next to.
-    const delivered = message.role === "system" && readPetDelivery(message.metadata) !== null
-    if (delivered) flush()
-    if (message.role === "system" && current === null && (delivered || !message.turnKey)) {
+    if (isStandaloneSystemRow(message, current !== null)) {
+      flush()
       if (!visibleIds.has(message.id)) continue
       items.push({
         kind: "system",

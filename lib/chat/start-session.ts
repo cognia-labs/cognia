@@ -194,9 +194,9 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     ...callerSeed
   } = partial ?? {}
   const sessionSeed = withDraftSeed(callerSeed, draft)
-  askedIn?.assertActive()
-  const scope =
-    initialMessage || askedIn ? { ...(askedIn ?? captureDatabaseScope()), db: getDb() } : undefined
+  const owner = askedIn ?? captureDatabaseScope()
+  owner.assertActive()
+  const scope = initialMessage || askedIn ? { ...owner, db: getDb() } : undefined
 
   // Name the owning workspace explicitly instead of letting `createSession`
   // resolve it. `resolveScopeProjectId` reads the PERSISTED
@@ -256,6 +256,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
 
   if (rootId && !sessionSeed.executionContext) {
     if (!store.loaded) await store.load()
+    owner.assertActive()
     const chosen = useProjectStore.getState().projects.find((entry) => entry.id === seededProjectId)
     // Refused here, before anything of the conversation is written.
     namedOrPrimaryRoot({ roots: chosen?.roots }, rootId)
@@ -268,10 +269,12 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     activate: partial?.activate,
     resolveAgent: resolveCharacterById,
   })
+  owner.assertActive()
   // The lane and mode composition live on the row (ADR-0268 §9): a caller's
   // own, else the lane last picked in this workspace and the device's default
   // composition. An agent with a default runtime moves it below.
   const runtimeChoice = await newThreadRuntimeChoice(seededProjectId)
+  owner.assertActive()
   let session = await createSession(
     {
       ...sessionSeed,
@@ -283,6 +286,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     scope,
     initialMessage ? { initialMessage } : undefined
   )
+  owner.assertActive()
   rememberSessionRuntimeChoices([session])
   // After creation, not into it: a model in the create input would skip the
   // default preset `createSession` applies to a quick start. A model the
@@ -290,12 +294,14 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   const memberModel = draft?.model === undefined ? memberModelSeed(sessionSeed, session) : null
   if (memberModel) {
     await updateSession(session.id, memberModel)
+    owner.assertActive()
     session = { ...session, ...memberModel }
   }
   // The rest of the welcome's draft, on the same terms.
   const draftPatch = draft ? newChatDraftRowPatch(draft, session) : null
   if (draftPatch) {
     await updateSession(session.id, draftPatch)
+    owner.assertActive()
     session = { ...session, ...draftPatch }
   }
 
@@ -311,6 +317,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   // it; `load()` is a no-op once hydrated.
   if (ownerProjectId && !store.projects.some((p) => p.id === ownerProjectId)) {
     await store.load().catch(() => undefined)
+    owner.assertActive()
   }
   const { projects, updateProject } = useProjectStore.getState()
 
@@ -333,6 +340,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
       const ensured = await ensureDefaultWorkspace(
         defaultEnsureDefaultWorkspaceDeps(useSettingsStore.getState().settings?.projectsRoot)
       ).catch(() => null)
+      owner.assertActive()
       // `created` ONLY, never `existing`. `ensureDefaultWorkspace` answers
       // "existing" for ANY rooted workspace on the device, which — since we are
       // here precisely because the owner has no root — is by construction some
@@ -362,6 +370,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
             await db.messages.where("sessionId").equals(session.id).modify({ projectId })
           })
         } else await updateSession(session.id, { projectId })
+        owner.assertActive()
         session = { ...session, projectId }
         // Everything downstream that writes a remembered default keys off this,
         // and it belongs to the workspace the conversation runs in.
@@ -378,6 +387,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
       project && root
         ? await loadDeclaredWorkspace(project, { configRoot: root.path }).catch(() => null)
         : null
+    owner.assertActive()
     const executionContext =
       project && root
         ? createSessionExecutionContext({
@@ -403,12 +413,14 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
             ownerProjectId ?? undefined
           )
     await updateSession(session.id, { executionContext })
+    owner.assertActive()
     session = { ...session, executionContext }
     if (executionContext.workspaceBinding?.kind === "managed") {
       try {
         const materialized = await materializeManagedWorkspace(session.id)
         session = { ...session, executionContext: materialized }
       } catch (error) {
+        owner.assertActive()
         // The durable identity is still valid, and this device must explicitly
         // rebind/import before execution rather than guessing a directory. What
         // must NOT be lost is the fact that materialization was ATTEMPTED and
@@ -428,6 +440,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
           managedWorkspace: { availability: "missing-on-device" },
         }
         await updateSession(session.id, { executionContext: unavailable })
+        owner.assertActive()
         session = { ...session, executionContext: unavailable }
         // Only a shell whose turns run on a host needs this directory, so
         // only there is its absence worth an error. A shell that chats through
@@ -456,6 +469,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
           )
         }
       }
+      owner.assertActive()
     }
   } else if (ownerProjectId && rememberChoice) {
     // The remembered default belongs to the workspace this conversation runs
@@ -480,17 +494,19 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     // because the workspace attribution above can still move. A retry may
     // already have local edits, so a refusal must preserve that row.
     try {
-      scope?.assertActive()
+      owner.assertActive()
       await createSessionOnPairedHost(session, {
         title: retry ? session.title : sessionSeed.title,
         onOutboxFull: rememberUnqueued?.bind(undefined, session),
       })
     } catch (error) {
       if (!(error instanceof HostSessionRefusedError)) throw error
+      owner.assertActive()
       if (!retry) {
         if (ownerProjectId)
           useProjectStore.getState().removeSessionFromProject(ownerProjectId, session.id)
         await deleteSession(session.id, scope)
+        owner.assertActive()
       }
       dispatchDiagnostic(
         createDiagnostic("hostSessionRefused", { source: "chat", message: error.code }),
@@ -500,7 +516,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
       throw error
     }
 
-    scope?.assertActive()
+    owner.assertActive()
     // The agent's default runtime (ADR-0220), set before anything can send on
     // the conversation. A default whose target is gone keeps the app default and
     // says so; it never picks a different agent for the user. An engine the
@@ -508,9 +524,12 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     if (session.characterId && !draft?.runtimeRef)
       await applyCharacterDefaultRuntime(session.id, session.characterId)
 
-    scope?.assertActive()
+    owner.assertActive()
     if (partial?.activate ?? true) {
       useChatStore.getState().setActiveSession(session.id)
+      if (draft?.ephemeralSkillIds?.length) {
+        useChatStore.getState().setEphemeralSkillIds(draft.ephemeralSkillIds, session.id)
+      }
       // Fourth side effect: the conversation list has to *show* it. Activation
       // puts the conversation in the pane, but the sidebar keeps its own
       // narrowing — the Archived view, a search still in the field, a quick

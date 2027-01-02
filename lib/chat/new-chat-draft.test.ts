@@ -31,6 +31,15 @@ describe("mergeNewChatDraft", () => {
 })
 
 describe("newChatDraftSeedOf", () => {
+  it("copies the welcome's one-turn skills without borrowing a conversation's selection", () => {
+    const chat = { activeSessionId: null, permissionMode: null, ephemeralSkillIds: ["verify"] }
+    const draft = newChatDraftSeedOf({}, chat)
+    chat.ephemeralSkillIds.push("later")
+    expect(draft).toEqual({ ephemeralSkillIds: ["verify"] })
+    expect(newChatDraftSeedOf({}, { ...chat, activeSessionId: "other" })).toEqual({})
+    expect(newChatDraftRowPatch(draft, {})).toBeNull()
+  })
+
   it("adds the welcome's permission while no session is active", () => {
     expect(
       newChatDraftSeedOf(

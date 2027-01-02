@@ -72,6 +72,33 @@ beforeEach(() => {
   chatState.setSplitSessionId.mockClear()
 })
 
+it("gates the team welcome and only the team side of a split", () => {
+  chatState.activeSessionId = null
+  const roomRuntime = { composerDisabled: true, runtimeNotice: <p>Room unavailable</p> }
+  const { rerender } = render(
+    <ChatPaneGroup {...makeProps({ welcomeRoomTeamId: "t", roomRuntime })} />
+  )
+  expect(paneRenders.at(-1)).toMatchObject(roomRuntime)
+  chatState.activeSessionId = "a"
+  chatState.splitSessionId = "b"
+  paneRenders.length = 0
+  const rows: ChatSession[] = [sessions[0]!, { ...sessions[1]!, kind: "team", teamId: "t" }]
+  rerender(
+    <ChatPaneGroup
+      {...makeProps({
+        paneSessions: rows,
+        welcomeRoomTeamId: "t",
+        composerDisabled: false,
+        roomRuntime,
+      })}
+    />
+  )
+  expect(paneRenders.find((pane) => pane.sessionId === "a")).toMatchObject({
+    composerDisabled: false,
+  })
+  expect(paneRenders.find((pane) => pane.sessionId === "b")).toMatchObject(roomRuntime)
+})
+
 it("passes the shared runtime recovery notice to both split panes", () => {
   chatState.splitSessionId = "b"
   const runtimeNotice = <div>Connection recovery</div>

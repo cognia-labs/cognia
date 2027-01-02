@@ -770,6 +770,8 @@ export interface AgentChatSendCallOptions {
    *  re-entry so a failed external delegation runs the SDK path without
    *  re-evaluating (and re-matching) the delegation rules. */
   bypassDelegation?: boolean
+  /** Only a goal continuation or a pre-admission fallback can re-use a goal on a silent send. */
+  goalTurn?: { id: string; generationId: string }
   /** This turn is the steer queue replaying itself. Like `skipUserAppend`
    *  it must not append a user message (each queued entry was already
    *  shown optimistically when typed), but unlike it this IS a genuine

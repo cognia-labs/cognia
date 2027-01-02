@@ -30,7 +30,9 @@ import {
 } from "./agent-chat-turn-helpers"
 import {
   applyInstantTitle,
+  clearPendingContinuation,
   clearPendingLoopContinuation,
+  guardGoalTurn,
   type SendFn,
 } from "./agent-chat-turn-tasks"
 import { supersedePendingApprovals } from "./approval-supersede"
@@ -414,6 +416,7 @@ export interface AgentChatSendContext {
   skillAttemptByTurnRef: React.RefObject<Map<string, Map<string, number>>>
   pendingBranchTagRef: React.RefObject<Map<string, { groupId: string; index: number }>>
   pendingBranchOwnerRef: React.RefObject<Map<string, string>>
+  sendRef: React.RefObject<SendFn | null>
   ownedContinuationRef: React.RefObject<SendFn | null>
   /** The controller's `stop`, defined after `send`. */
   stopRef: React.RefObject<((sessionId: string) => Promise<void>) | null>
@@ -713,6 +716,7 @@ async function sendChatTurn(
     | "skillAttemptByTurnRef"
     | "pendingBranchTagRef"
     | "pendingBranchOwnerRef"
+    | "sendRef"
     | "ownedContinuationRef"
     | "stopRef"
     | "sharedApprovalResponseRef"
@@ -757,6 +761,7 @@ async function sendChatTurn(
     skillAttemptByTurnRef,
     pendingBranchTagRef,
     pendingBranchOwnerRef,
+    sendRef,
     ownedContinuationRef,
     stopRef,
     sharedApprovalResponseRef,
@@ -1747,14 +1752,37 @@ async function sendChatTurn(
   const frozenTurnId = callOptions?.backgroundDelivery?.id ?? turnIdentity.turnId
   const frozenAttemptId = turnIdentity.attemptId
 
-  // ADR-0019 — a fresh user message while a goal is self-driving is
-  // mid-course guidance: PAUSE the goal (rotates generationId + fires the
-  // turn-driver abort) rather than terminating it; the user resumes with
-  // `/goal resume`. The silent continuation dispatch passes
-  // `skipUserAppend`, so it never trips this branch.
+  const previousGoal = callOptions?.goalTurn
+  const personMessage = !callOptions?.skipUserAppend || !!callOptions.regenerateBranch
+  const openGoal =
+    personMessage || previousGoal
+      ? await getGoalRuntime().getActiveGoalForSession(sessionId)
+      : undefined
+  if (
+    previousGoal &&
+    (openGoal?.id !== previousGoal.id ||
+      openGoal.generationId !== previousGoal.generationId ||
+      openGoal.awaitingAcceptance ||
+      (openGoal.awaitingInstruction && !callOptions?.bypassDelegation))
+  )
+    return rejectSend("continuation_no_longer_available")
+  const instructionGoal =
+    openGoal?.awaitingInstruction &&
+    !openGoal.awaitingAcceptance &&
+    localAuthorization &&
+    !callOptions?.steerDrain &&
+    !callOptions?.unattended &&
+    !callOptions?.sharedRequest &&
+    (personMessage || (previousGoal && callOptions?.bypassDelegation))
+      ? openGoal
+      : undefined
+  const drivenGoal =
+    instructionGoal ?? (previousGoal && !openGoal?.awaitingInstruction ? openGoal : null)
   if (!callOptions?.skipUserAppend) {
-    const openGoal = await getGoalRuntime().getActiveGoalForSession(sessionId)
-    if (openGoal) await getGoalRuntime().pauseGoal(openGoal.id)
+    if (openGoal) {
+      clearPendingContinuation(openGoal.id)
+      if (!instructionGoal) await getGoalRuntime().pauseGoal(openGoal.id)
+    }
     // Same posture for a self-paced /loop: a fresh user message is
     // mid-course guidance — pause rather than fight over the session.
     // Loop kick-offs and continuations pass `skipUserAppend`, so they
@@ -1954,6 +1982,7 @@ async function sendChatTurn(
       // request, not this user's.
       {
         signal: preparing.signal,
+        activeGoal: drivenGoal ?? null,
         ...chatResolutionPhase({
           executionRunId,
           deferred,
@@ -4580,6 +4609,7 @@ async function sendChatTurn(
   }
 
   const recordStartedMode = turnModeUsageRecorder(sendOptions, skipAppend)
+  const goalTurn = drivenGoal ? { id: drivenGoal.id, generationId: drivenGoal.generationId } : null
   // ── External agent branch ──────────────────────────────────────────
   // When the user selected "external" runtime in the composer toolbar,
   // dispatch to the external agent manager instead of the Claude SDK
@@ -4618,6 +4648,9 @@ async function sendChatTurn(
     hold.release()
     return runExternalAgentTurn({
       recordStartedMode,
+      ...(goalTurn
+        ? { goalTurn: { source: goalTurn, sendRef, instruction: instructionGoal } }
+        : {}),
       ...(durableReceipt
         ? {
             settleDurableTurn: async (outcome, errorCode) => {
@@ -4942,6 +4975,7 @@ async function sendChatTurn(
       // inside the awaited dispatch, and turnComplete reads this exact row to
       // persist pre-search sources on the assistant reply.
       useChatStore.getState().setLastSend(sessionId, {
+        goalTurn,
         startedAt: Date.now(),
         content: effectiveContent,
         options: sendOptions,
@@ -5071,6 +5105,7 @@ async function sendChatTurn(
     if (durableLeaseLost) return true
     // The live handoff won this turn. Recording it keeps the periodic
     // pending-work sweep from dispatching the same accepted input again.
+    if (instructionGoal) guardGoalTurn(instructionGoal)
     await markChatTurnStarted(executionRunId)
     recordStartedMode?.()
     // Conversation-branching: consume the one-shot context seed now that

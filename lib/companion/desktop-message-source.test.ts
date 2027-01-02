@@ -6,6 +6,8 @@ import "fake-indexeddb/auto"
 import { waitFor } from "@testing-library/react"
 
 import type { StoredMessage } from "@cognia/agent-config-types"
+import { TranscriptController } from "@/lib/chat/transcript/controller"
+import { transcriptCapabilitiesV1 } from "@/lib/chat/transcript/source"
 import type { MediaResponse } from "@/lib/headless/types"
 import { messageRepository } from "@/lib/plugin/api/message-repository"
 import { getDb } from "@/lib/db/schema"
@@ -32,6 +34,7 @@ afterEach(__resetSearchIndexerForTesting)
 import {
   __resetInstalledForTests,
   installDesktopMessageSource,
+  locateTranscriptMessage,
   persistIncomingMessage,
   readMessagesPage,
   readSessionPage,
@@ -2268,6 +2271,122 @@ it("keeps marked media available to its owner and refuses it for paired members"
 })
 
 describe("locateTranscriptMessage (F6)", () => {
+  function petTimeline(sessionId: string) {
+    return new TranscriptController(sessionId, {
+      capabilities: async () => transcriptCapabilitiesV1(),
+      timeline: (request) => readTranscriptTimeline({ ...request, limit: 1 }),
+      turnMessages: readTranscriptTurnMessages,
+      locateMessage: locateTranscriptMessage,
+    })
+  }
+
+  it("finds a new delivery before the card hears the transcript revision", async () => {
+    const sessionId = "pet-new"
+    await putExposedSession(sessionId)
+    await getDb().messages.put({
+      id: "previous",
+      sessionId,
+      createdAt: 10,
+      turnKey: "turn:previous",
+      role: "assistant",
+      parts: [{ type: "text", text: "previous reply" }],
+    })
+    const controller = petTimeline(sessionId)
+    await controller.loadInitial()
+    expect(controller.getSnapshot().revision).toBe(0)
+    await getDb().messages.put({
+      id: "delivery",
+      sessionId,
+      createdAt: 20,
+      turnKey: "turn:delivery",
+      role: "system",
+      parts: [{ type: "pet-delivery" } as never],
+      metadata: {
+        petDelivery: { source: { kind: "plugin", id: "news", name: "News" }, text: "News body" },
+      },
+    })
+    await getDb().sessions.update(sessionId, { transcriptRevision: 1 })
+    await expect(controller.locateMessage("delivery")).resolves.toEqual({
+      found: true,
+      itemKey: "system:delivery",
+    })
+    expect(controller.getSnapshot().items.map((item) => item.itemKey)).toEqual([
+      "turn:previous",
+      "system:delivery",
+    ])
+  })
+
+  it.each(["turn:D", undefined])(
+    "finds a paged pet delivery with turn key %s as its own system item",
+    async (turnKey) => {
+      const sessionId = "pet-jump"
+      const petDelivery = {
+        source: { kind: "plugin", id: "news", name: "News" },
+        text: "News body",
+      }
+      await putExposedSession(sessionId)
+      await getDb().messages.bulkPut([
+        {
+          id: "A",
+          sessionId,
+          createdAt: 10,
+          turnKey: "turn:A",
+          role: "assistant",
+          parts: [{ type: "text", text: "old reply" }],
+        },
+        {
+          id: "D",
+          sessionId,
+          createdAt: 20,
+          turnKey,
+          role: "system",
+          parts: [{ type: "pet-delivery" } as never],
+          metadata: { petDelivery },
+        },
+        {
+          id: "B",
+          sessionId,
+          createdAt: 30,
+          turnKey: "turn:B",
+          role: "assistant",
+          parts: [{ type: "text", text: "new reply" }],
+        },
+      ])
+      const controller = petTimeline(sessionId)
+      await controller.loadInitial()
+      const keys = () => controller.getSnapshot().items.map((item) => item.itemKey)
+      expect(keys()).toEqual(["turn:B"])
+      await expect(controller.locateMessage("D")).resolves.toEqual({
+        found: true,
+        itemKey: "system:D",
+      })
+      expect(keys()).toEqual(["system:D", "turn:B"])
+      for (const [messageId, itemKey] of [
+        ["A", "turn:A"],
+        ["D", "system:D"],
+      ]) {
+        const location = await locateTranscriptMessage({ sessionId, messageId })
+        expect(location).toMatchObject({ found: true, itemKey, pageCursor: expect.any(String) })
+        const page = await readTranscriptTimeline({
+          sessionId,
+          cursor: location.pageCursor,
+          limit: 1,
+        })
+        expect(page.items.map((item) => item.itemKey)).toEqual([itemKey])
+      }
+      await getDb().messages.update("D", {
+        metadata: {
+          petDelivery,
+          personalMarks: [{ person: { kind: "local-person" }, source: "personal", markedAt: 1 }],
+        },
+      })
+      await expect(locateTranscriptMessage({ sessionId, messageId: "D" })).resolves.toEqual({
+        found: false,
+        revision: 0,
+      })
+    }
+  )
+
   it("locates an older message's turn, detailRevision, position and cursor while respecting branches and privacy", async () => {
     await getDb().sessions.put({
       id: "s-locate",
@@ -2333,7 +2452,6 @@ describe("locateTranscriptMessage (F6)", () => {
       },
     ] as never[])
 
-    const { locateTranscriptMessage } = await import("./desktop-message-source")
     // Intermediate message in an older turn resolves with turnKey, positionInTurn & pageCursor.
     const located = await locateTranscriptMessage({
       sessionId: "s-locate",

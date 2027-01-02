@@ -584,15 +584,17 @@ export function createAgentRpcHostStateDispatcher(
                     : "builtin",
             })
             let personAgent: { runtimeId: string; provider: string; model: string } | null = null
-            if (capability.execution === "sandboxed") {
+            const sandboxed = capability.execution === "sandboxed"
+            if (sandboxed || (capability.chat === "tool-less" && session.agentRuntimeId)) {
               const [{ fetchPersonAgentPolicy, resolvePersonAgent }, { transport }] =
                 await Promise.all([
                   import("@/lib/headless/person-agent"),
                   import("@/lib/tauri/transport-instance"),
                 ])
+              const policy = await fetchPersonAgentPolicy(transport)
               const resolution = resolvePersonAgent(
                 session,
-                await fetchPersonAgentPolicy(transport),
+                sandboxed ? policy : { ...policy, execution: "none" },
                 capability.chat === "tool-less"
               )
               if (resolution.kind === "refused")

@@ -48,7 +48,9 @@ const sessionStatusMock = jest.fn((..._args: unknown[]) => "ready")
 jest.mock("@/lib/chat/steer-runtime", () => ({
   sessionStatusOf: (...args: unknown[]) => sessionStatusMock(...args),
 }))
-const gateContinuationMock = jest.fn((..._args: unknown[]) => ({ kind: "hold" }))
+const gateContinuationMock = jest.fn((..._args: unknown[]): { kind: string; untilMs?: number } => ({
+  kind: "hold",
+}))
 jest.mock("@/lib/goal/pacing", () => ({
   ...jest.requireActual("@/lib/goal/pacing"),
   gateContinuation: (...args: unknown[]) => gateContinuationMock(...args),
@@ -178,7 +180,7 @@ describe("a held goal continuation", () => {
   const flushAll = async () => {
     for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
   }
-  const goal = { id: "goal-a", generationId: "gen-1" }
+  const goal = { id: "goal-a", generationId: "gen-1", sessionId: "session-a" }
 
   beforeEach(() => {
     manualContinueListeners.clear()
@@ -188,7 +190,7 @@ describe("a held goal continuation", () => {
 
   it("goes to its own conversation when Continue is clicked from another", async () => {
     const send = jest.fn(async () => true)
-    scheduleGoalContinuation("goal-a", "session-a", "keep going", { current: send } as never)
+    scheduleGoalContinuation(goal, "keep going", { current: send } as never)
     await flushAll()
     expect(manualContinueListeners.has("goal-a")).toBe(true)
 
@@ -198,12 +200,13 @@ describe("a held goal continuation", () => {
     expect(send).toHaveBeenCalledWith("keep going", undefined, {
       skipUserAppend: true,
       sessionId: "session-a",
+      goalTurn: { id: goal.id, generationId: goal.generationId },
     })
   })
 
   it("sends nothing when the goal was paused, stopped or replaced since the hold", async () => {
     const send = jest.fn(async () => true)
-    scheduleGoalContinuation("goal-a", "session-a", "keep going", { current: send } as never)
+    scheduleGoalContinuation(goal, "keep going", { current: send } as never)
     await flushAll()
 
     const click = manualContinueListeners.get("goal-a")!
@@ -235,21 +238,47 @@ describe("a goal or loop whose conversation is not in front (F21)", () => {
     gateContinuationMock.mockReturnValueOnce({ kind: "send" })
     const send = jest.fn(async () => true)
     // No foreground check is left: the person is looking at another chat.
-    scheduleGoalContinuation("goal-bg", "session-a", "keep going", { current: send } as never)
+    scheduleGoalContinuation(goal, "keep going", { current: send } as never)
     await flushAll()
     expect(send).toHaveBeenCalledWith("keep going", undefined, {
       skipUserAppend: true,
       sessionId: "session-a",
+      goalTurn: { id: goal.id, generationId: goal.generationId },
     })
     // The next turn runs under the goal's wall-clock deadline.
     expect(guardTurnDeadlineMock).toHaveBeenCalledWith(goal, expect.any(Function))
   })
 
+  it.each([{ generationId: "gen-2" }, { awaitingInstruction: true }, { awaitingAcceptance: true }])(
+    "drops a deferred prompt after the goal changes to %j",
+    async (updated) => {
+      jest.useFakeTimers()
+      try {
+        const goal = { id: "goal-delay", generationId: "gen-1", sessionId: "session-a" }
+        getActiveGoalMock.mockResolvedValue(goal)
+        gateContinuationMock
+          .mockReturnValueOnce({ kind: "defer", untilMs: Date.now() + 500 })
+          .mockReturnValueOnce({ kind: "send" })
+        const send = jest.fn(async () => true)
+        scheduleGoalContinuation(goal, "old prompt", { current: send } as never)
+        await jest.advanceTimersByTimeAsync(0)
+        expect(gateContinuationMock).toHaveBeenCalledTimes(1)
+        getActiveGoalMock.mockResolvedValue({ ...goal, ...updated })
+        await jest.advanceTimersByTimeAsync(500)
+        expect(send).not.toHaveBeenCalled()
+        expect(guardTurnDeadlineMock).toHaveBeenCalledTimes(1)
+      } finally {
+        gateContinuationMock.mockReset().mockReturnValue({ kind: "hold" })
+        jest.useRealTimers()
+      }
+    }
+  )
+
   it("stops the goal's running turn at the deadline through the chat's own Stop", async () => {
     const goal = { id: "goal-dl", generationId: "gen-1", sessionId: "session-a" }
     getActiveGoalMock.mockReset().mockResolvedValue(goal)
     stopChatTurnMock.mockClear()
-    scheduleGoalContinuation("goal-dl", "session-a", "keep going", {
+    scheduleGoalContinuation(goal, "keep going", {
       current: jest.fn(async () => true),
     } as never)
     await flushAll()
@@ -268,7 +297,11 @@ describe("a goal or loop whose conversation is not in front (F21)", () => {
   it("arms no deadline and sends nothing for a goal that is no longer active", async () => {
     getActiveGoalMock.mockReset().mockResolvedValue(undefined)
     const send = jest.fn(async () => true)
-    scheduleGoalContinuation("goal-gone", "session-a", "keep going", { current: send } as never)
+    scheduleGoalContinuation(
+      { id: "goal-gone", sessionId: "session-a", generationId: "gen-1" },
+      "keep going",
+      { current: send } as never
+    )
     await flushAll()
     expect(send).not.toHaveBeenCalled()
     expect(guardTurnDeadlineMock).not.toHaveBeenCalled()

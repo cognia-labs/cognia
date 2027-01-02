@@ -90,15 +90,10 @@ export function createTranscriptRuntimeFence(onInvalidated: (sessionId: string) 
           window.addEventListener(TRANSCRIPT_REVISION_EVENT, receiveLocalRevision)
         if (isTauri()) {
           const owner = ++subscription
-          const moduleId = "@tauri-apps/api/event"
-          void import(/* webpackIgnore: true */ moduleId)
-            .then(async (events) => {
-              const release = await events.listen(
-                TRANSCRIPT_REVISION_EVENT,
-                (event: { payload: TranscriptRevisionEvent }) => receiveRevision(event.payload)
-              )
-              if (owner !== subscription || !listening) release()
-              else unlistenHost = release
+          void import("@/lib/tauri/transport-instance")
+            .then(({ localTransport }) => {
+              if (owner !== subscription || !listening) return
+              unlistenHost = localTransport.subscribe(TRANSCRIPT_REVISION_EVENT, receiveRevision)
             })
             .catch(() => {
               /* The transaction guard remains authoritative offline. */

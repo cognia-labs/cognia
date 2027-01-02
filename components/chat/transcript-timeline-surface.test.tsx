@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { UIMessage } from "ai"
 
 import {
@@ -6,6 +6,7 @@ import {
   type TranscriptTimelineSurfaceProps,
 } from "./transcript-timeline-surface"
 import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
+import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
 import { MessageRenderProvider } from "./message-render-context"
 
@@ -106,15 +107,18 @@ function SheetStandIn(props: {
 }
 
 const virtualizerMeasureMock = jest.fn()
+let notifyScroll: ((state: { isScrolling: boolean }) => void) | undefined
 let latestItemKey: ((index: number) => string | number) | undefined
 jest.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: (options: {
     count: number
+    onChange?: typeof notifyScroll
     getItemKey?: (index: number) => string | number
     getScrollElement: () => Element | null
     estimateSize: () => number
     measureElement: (element?: Element) => number
   }) => {
+    notifyScroll = options.onChange
     latestItemKey = options.getItemKey
     options.getScrollElement()
     options.estimateSize()
@@ -1021,6 +1025,54 @@ describe("<TranscriptTimelineSurface />", () => {
       Object.defineProperty(log, "scrollTop", { configurable: true, writable: true, value: top })
       return log
     }
+
+    it.each(["locating", "waiting for rows"])(
+      "keeps the new selection when an earlier jump is still %s",
+      async (phase) => {
+        const location = Promise.withResolvers<{ found: boolean; itemKey: string }>()
+        const props = { ...base(), onLocateMessage: () => location.promise }
+        const { rerender } = render(<TranscriptTimelineSurface {...props} />)
+        const jump = useChatViewportStore.getState().sessionAsyncJumps.s1
+        const first = jump("n0")
+        const finishLocate = async () => {
+          location.resolve({ found: true, itemKey: "n0" })
+          await first
+        }
+        if (phase === "waiting for rows") await act(finishLocate)
+        await act(async () => {
+          await jump("n1")
+        })
+        rerender(
+          <TranscriptTimelineSurface {...props} items={[notice("n0", "Older"), ...props.items]} />
+        )
+        if (phase === "locating") await act(finishLocate)
+        const selected = screen.getByRole("log").querySelector("[data-jump-flash-nonce]")
+        expect(selected?.closest("[data-msg-id]")).toHaveAttribute("data-msg-id", "n1")
+      }
+    )
+
+    it("waits for an index jump to settle before prepending rows near the top", async () => {
+      const props = base()
+      const load = jest.fn()
+      render(<TranscriptTimelineSurface {...props} onLoadOlder={load} />)
+      const log = tallScroller(200)
+      load.mockClear()
+      await act(async () => {
+        await useChatViewportStore.getState().sessionAsyncJumps.s1("n1")
+      })
+      notifyScroll?.({ isScrolling: true })
+      fireEvent.scroll(log)
+      expect(load).not.toHaveBeenCalled()
+      act(() => notifyScroll?.({ isScrolling: false }))
+      expect(load).toHaveBeenCalledTimes(1)
+    })
+
+    it("keeps virtual row transforms and total height out of reduced-motion transitions", () => {
+      render(<TranscriptTimelineSurface {...base()} />)
+      const row = screen.getByRole("log").querySelector("[data-index]")
+      expect(row).toHaveClass("transition-none")
+      expect(row?.parentElement).toHaveClass("transition-none")
+    })
 
     it("loads a page by itself while the history is too short to scroll", () => {
       const props = base()

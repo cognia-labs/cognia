@@ -36,7 +36,7 @@ import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { MessageSearchBar } from "./message-search-bar"
 import type { MessageSearchHit } from "@/lib/chat/message-search"
 import { useMessageSearchHighlight } from "@/hooks/chat/use-message-search-highlight"
-import { findMessageAnchor } from "@/lib/chat/message-anchor"
+import { findMessageAnchor, type JumpAlign } from "@/lib/chat/message-anchor"
 import { FALLBACK_ROW_PX, estimateMessageHeight } from "@/lib/chat/row-height-estimate"
 import { VIRTUALIZE_THRESHOLD, shouldVirtualizeMessages } from "@/lib/chat/virtualization-threshold"
 import { revealedWindowStart, windowStartFor } from "@/lib/chat/render-window"
@@ -258,6 +258,7 @@ export function MessageList({
   const {
     atBottom: isAtBottom,
     handleScroll: trackScrollPosition,
+    cancelLanding,
     handleContentClick,
     pinNow,
     resetToBottom,
@@ -268,6 +269,7 @@ export function MessageList({
     shiftPlace,
   } = useStickToBottom({
     scrollRef: scrollParentRef,
+    controlsRef: paneRef,
     contentRef,
     enabled: autoScrollOnStream !== false,
     active: status === "streaming" || status === "awaiting_approval",
@@ -330,6 +332,9 @@ export function MessageList({
       (historyTotal ?? 0) > VIRTUALIZE_THRESHOLD,
     [messages, showThinking, historyTotal]
   )
+  useIsomorphicLayoutEffect(() => {
+    if (virtualize) cancelLanding()
+  }, [cancelLanding, virtualize])
   // The tail preview of a long history is not the whole conversation yet.
   const historyPartial = historyTotal !== undefined && historyTotal > messages.length
 
@@ -363,17 +368,17 @@ export function MessageList({
   // Rows were inserted above: keep the reader on what they were reading,
   // before the insertion is painted. Then land a jump that had to reveal its
   // target first (see `jumpToMessage`).
-  const pendingJumpRef = useRef<{ messageId: string; align: ScrollLogicalPosition } | null>(null)
+  const pendingJumpRef = useRef<{ messageId: string; align: JumpAlign } | null>(null)
   useIsomorphicLayoutEffect(() => {
     restorePlaceAfterPrepend()
     const jump = pendingJumpRef.current
     if (!jump) return
     pendingJumpRef.current = null
-    findMessageAnchor(scrollParentRef.current, jump.messageId)?.scrollIntoView({
-      behavior: "smooth",
-      block: jump.align,
-    })
-  }, [floor, restorePlaceAfterPrepend])
+    const element = findMessageAnchor(scrollParentRef.current, jump.messageId)
+    if (!element) return
+    if (!virtualize) releaseFollow({ element, align: jump.align })
+    element.scrollIntoView({ behavior: "smooth", block: jump.align })
+  }, [floor, releaseFollow, restorePlaceAfterPrepend, virtualize])
   // The window is sized from estimates, which over-count short messages. If
   // what mounted does not reach well past the viewport, reveal more now —
   // before paint — so a short window never shows its rows sliding down as
@@ -712,7 +717,7 @@ export function MessageList({
   // announced as still loading (a tail preview).
   const [nearTop, setNearTop] = useState(false)
   const handleScroll = useCallback(() => {
-    trackScrollPosition()
+    const adjusted = trackScrollPosition()
     const el = scrollParentRef.current
     if (el) {
       const top = el.scrollTop < el.clientHeight
@@ -724,7 +729,7 @@ export function MessageList({
     // Scrolling by hand IS choosing a new place to be, which retires the offer
     // to go back to the old one. Guarded inside the hook so this costs no
     // re-render on the frames where nothing is on offer.
-    if (Date.now() < programmaticScrollUntilRef.current) return
+    if (adjusted || Date.now() < programmaticScrollUntilRef.current) return
     forgetReturn()
   }, [floor, forgetReturn, revealEarlier, trackScrollPosition])
 
@@ -748,8 +753,9 @@ export function MessageList({
   const returnToPreviousPosition = useCallback(() => {
     const offset = takeReturn()
     if (offset == null) return
+    releaseFollow()
     scrollParentRef.current?.scrollTo({ top: offset, behavior: "smooth" })
-  }, [takeReturn])
+  }, [releaseFollow, takeReturn])
 
   // One-shot "you landed here" mark. Distinct from the find bar's `activeHitId`
   // ring, which persists until the user steps to the next match — both can be
@@ -781,10 +787,10 @@ export function MessageList({
       // Everything the jump then does emits scroll events. `handleScroll` reads
       // those as the user choosing a new place and drops the return offer we
       // are about to make, so suppress that for the settle window.
-      const arriveFrom = () => {
+      const arriveFrom = (element?: HTMLElement) => {
         // A jump is a reader choosing a place: stop following first, or the
         // next streamed pin would drag the view back before it lands.
-        releaseFollow()
+        releaseFollow(element && !virtualize ? { element, align } : undefined)
         programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_MS
         rememberReturn(from)
         flash(messageId)
@@ -813,7 +819,7 @@ export function MessageList({
       // id resolved to no row at all (compacted away / another session's).
       const node = findMessageAnchor(scrollParentRef.current, messageId)
       if (!node) return false
-      arriveFrom()
+      arriveFrom(node)
       node.scrollIntoView({ behavior: "smooth", block: align })
       return true
     }

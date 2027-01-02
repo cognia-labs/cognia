@@ -31,11 +31,6 @@ jest.mock("@/components/chat/targeted-invite-accept", () => ({
   ),
 }))
 
-const mockSwitchToDm = jest.fn()
-jest.mock("@/components/shell/use-shell-nav", () => ({
-  useShellNav: () => ({ switchToDm: mockSwitchToDm }),
-}))
-
 const mockUseSessionLink = jest.fn()
 jest.mock("@/hooks/chat/use-session-link", () => ({
   useSessionLink: (options: unknown) => mockUseSessionLink(options),
@@ -202,10 +197,9 @@ describe("Home", () => {
     const options = mockUseSessionLink.mock.calls.at(-1)![0] as {
       params: URLSearchParams
       onConsumed: () => void
-      onOpened: () => void
     }
     expect(options.params.get("session")).toBe("s1")
-    expect(options.onOpened).toBe(mockSwitchToDm)
+    expect(mockUseSessionLink).toHaveBeenCalledTimes(1)
     options.onConsumed()
     expect(mockReplace).toHaveBeenCalledWith("/?tab=notes", { scroll: false })
   })

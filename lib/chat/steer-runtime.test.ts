@@ -22,6 +22,7 @@ interface SliceLike {
     citations?: ContextRef[]
     promptPreamble?: PromptPreambleSummary
     targetMemberIds?: string[]
+    ephemeralSkillIds?: string[]
     origin?: "person" | "derived"
     derivedSource?: import("@/lib/execution/steer-queue").DerivedSteerSource
     dedupeKey?: string
@@ -1005,6 +1006,25 @@ describe("maybeDrainSteer", () => {
 
     expect(replay.mock.calls[0][3]).toEqual({ targetMemberIds: ["m-reviewer"] })
     expect(replay.mock.calls[1][3]).toBeUndefined()
+  })
+
+  it("forwards only the current follow-up's skill picks through a room drain", () => {
+    state.sessions["s1"] = {
+      steerQueue: [
+        { id: "a", text: "first", ephemeralSkillIds: ["check-release"] },
+        { id: "b", text: "second", ephemeralSkillIds: ["review"] },
+        { id: "c", text: "third" },
+      ],
+    }
+    const replay = jest.fn()
+    maybeDrainSteer("s1", replay)
+    maybeDrainSteer("s1", replay)
+    maybeDrainSteer("s1", replay)
+    expect(replay.mock.calls.map((call) => call[3])).toEqual([
+      { ephemeralSkillIds: ["check-release"] },
+      { ephemeralSkillIds: ["review"] },
+      undefined,
+    ])
   })
 
   it("passes no references when no queued entry cited anything", () => {

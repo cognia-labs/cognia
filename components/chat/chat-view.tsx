@@ -564,6 +564,7 @@ function ChatPaneContent({
   const footerSlotContext = useMemo(() => ({ sessionId: boundId }), [boundId])
   const { runtime, ownsDecisions, resumePlan } = useChatPaneRuntime(boundId)
   const directSession = activeSession?.kind !== "team"
+  const readOnlyRoom = !directSession && composerDisabled
   const resumeAfterPlanApproval = onResumeAfterPlanApproval ?? resumePlan
   const steerNow =
     onSteerNow ?? (directSession && boundId ? () => runtime.interruptAndSteer(boundId) : undefined)
@@ -666,10 +667,6 @@ function ChatPaneContent({
     : (welcomeRoomTeamId ?? null)
   const roomMembers = useTeamMembers(roomTeamId)
   const roomMemberNames = useMemo(() => roomMembers.map((m) => m.name), [roomMembers])
-  const aiStarters = useStarterSuggestions(activeSession, {
-    name: activeCharacter?.name,
-    description: activeCharacter?.description,
-  })
 
   // The composer remounts when the layout swaps from the centered empty state
   // to the docked chat state (the two motion branches mount it at different
@@ -818,6 +815,7 @@ function ChatPaneContent({
       templateRun?: ChatTemplateRun | null,
       turnMetadata?: ComposerTurnMetadata
     ) => {
+      if (readOnlyRoom) return false
       if (boundId) {
         const request = readOnboardingRequest(boundId)
         if (request && request.state !== "succeeded") {
@@ -851,7 +849,7 @@ function ChatPaneContent({
         throw error
       }
     },
-    [afterFullHistory, boundId, onSend, restoreIfArchived]
+    [afterFullHistory, boundId, onSend, readOnlyRoom, restoreIfArchived]
   )
 
   // Stable handlers for the memoized Composer. Inline arrows here gave it new
@@ -904,7 +902,13 @@ function ChatPaneContent({
 
   const pendingDispatchRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!boundId || status !== "idle" || messagesLoading || activeSession?.kind === "subagent") {
+    if (
+      readOnlyRoom ||
+      !boundId ||
+      status !== "idle" ||
+      messagesLoading ||
+      activeSession?.kind === "subagent"
+    ) {
       return
     }
     const pendingPrompt = peekPendingChatPrompt(boundId)
@@ -969,7 +973,7 @@ function ChatPaneContent({
         // not retain a 24-hour handoff that would resend after the next reload.
         acknowledgePendingChatPrompt(boundId, pendingPrompt.id)
       })
-  }, [activeSession?.kind, boundId, handleSend, messagesLoading, status, tInlineErr])
+  }, [activeSession?.kind, boundId, handleSend, messagesLoading, readOnlyRoom, status, tInlineErr])
 
   const handleRetry = useCallback(async () => {
     if (boundId) useChatStore.getState().setSessionError(boundId, null)
@@ -1015,6 +1019,40 @@ function ChatPaneContent({
   const storedWelcomeStyle = useSettingsStore((s) => s.settings?.welcomeStyle)
   const userName = useSettingsStore((s) => s.settings?.userName)
   const customHints = useSettingsStore((s) => s.settings?.welcomeHints)
+  // The shell activates the new session before it appends the first message.
+  // That transient empty transcript must not start another utility turn.
+  const [heroSending, setHeroSending] = useState(false)
+  const sendHero = useCallback(
+    async (...args: Parameters<NonNullable<ChatPaneProps["onHeroSend"]>>) => {
+      setHeroSending(true)
+      try {
+        return await onHeroSend?.(...args)
+      } finally {
+        setHeroSending(false)
+      }
+    },
+    [onHeroSend]
+  )
+  const heroSend = !emptyState && onHeroSend ? sendHero : undefined
+  const heroComposer = heroSend !== undefined
+  const canUseAiStarters = activeSession
+    ? activeSession.id === boundId &&
+      composerSlotVisible &&
+      sessionWelcomeReady &&
+      (!isWebCompanionPane || historyMode !== null) &&
+      status === "idle" &&
+      !startersNotice
+    : !boundId && heroComposer && !customHints?.some((hint) => hint.trim())
+  const aiStarters = useStarterSuggestions(
+    activeSession,
+    canUseAiStarters &&
+      settingsLoaded &&
+      !sessionPending &&
+      !runtimeNotice &&
+      !composerDisabled &&
+      !heroSending,
+    { name: activeCharacter?.name, description: activeCharacter?.description }
+  )
   const welcomeStyle: WelcomeStyle = storedWelcomeStyle ?? "minimal"
   const handleToggleWelcomeStyle = useCallback((next: WelcomeStyle) => {
     void useSettingsStore.getState().save({ welcomeStyle: next })
@@ -1108,11 +1146,6 @@ function ChatPaneContent({
       </ChatSurfaceTransition>
     )
   }
-
-  // The home's hero composer sends through this: the shell dispatches a first
-  // turn, and the surface keeps the generic welcome.
-  const heroSend = emptyState ? undefined : onHeroSend
-  const heroComposer = heroSend !== undefined
 
   if (!activeSession) {
     return (
@@ -1315,7 +1348,7 @@ function ChatPaneContent({
             // gracefully — it silently removes the button the registry ordered.
             // `view-logs` alone is prescribed by 18 of the codes.
             handlers={{
-              ...(hasHistory ? { retry: () => void handleRetry() } : {}),
+              ...(hasHistory && !readOnlyRoom ? { retry: () => void handleRetry() } : {}),
               "open-settings": (action) => {
                 const section =
                   action.kind === "open-settings"
@@ -1360,7 +1393,7 @@ function ChatPaneContent({
           <ChatColumn className="mt-2">
             <InlineError
               message={errorMessage}
-              onRetry={hasHistory ? handleRetry : undefined}
+              onRetry={hasHistory && !readOnlyRoom ? handleRetry : undefined}
               onOpenSettings={() => onOpenSettings("providers")}
               onDismiss={() => boundId && useChatStore.getState().setSessionError(boundId, null)}
             />
@@ -1592,8 +1625,16 @@ function ChatPaneContent({
                         directCharacter={activeCharacter ?? null}
                         projectRoot={projectRoot}
                         onCopy={handleCopySuccess}
-                        onRegenerate={activeSession.platformBinding ? undefined : handleRegenerate}
-                        onEditResend={activeSession.platformBinding ? undefined : handleEditResend}
+                        onRegenerate={
+                          activeSession.platformBinding || readOnlyRoom
+                            ? undefined
+                            : handleRegenerate
+                        }
+                        onEditResend={
+                          activeSession.platformBinding || readOnlyRoom
+                            ? undefined
+                            : handleEditResend
+                        }
                         onRewindFiles={
                           onRewindFiles ?? (directSession ? runtime.rewindFiles : undefined)
                         }
