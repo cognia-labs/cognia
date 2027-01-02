@@ -44,6 +44,9 @@ function scripted(t: TestContext, source: string) {
   return { started: () => started }
 }
 
+/** Do `action` once the thread has started and been asked the question that started it. */
+const onceAsked = (action: () => void) => ({ onThread: () => void setImmediate(action) })
+
 const LISTENING = `
   const { parentPort } = require("node:worker_threads")
   parentPort.postMessage({ type: "ready" })
@@ -119,14 +122,17 @@ test("a question that is called off is over at once, and the thread is told", as
       if (m.type === "ask" && !asked) asked = m.id
       else if (m.type === "ask") parentPort.postMessage({ type: "answer", id: m.id, value: { aborted } })
       if (m.type === "abort") aborted = m.id === asked
+      if (m.type === "close") parentPort.close()
     })
     let aborted = false`
   )
-  const { service } = await open(t, CALLS)
   const abort = new AbortController()
-  const first = service.search("target", { signal: abort.signal })
-  setTimeout(() => abort.abort(new Error("called off")), 20)
-  await assert.rejects(first, /called off/)
+  const { service } = await open(
+    t,
+    CALLS,
+    onceAsked(() => abort.abort(new Error("called off")))
+  )
+  await assert.rejects(service.search("target", { signal: abort.signal }), /called off/)
   assert.deepEqual(await service.search("target"), { aborted: true })
 })
 
@@ -136,10 +142,14 @@ test("closing fails what is under way and lets the thread go", async (t) => {
     `${LISTENING}
     parentPort.on("message", (m) => { if (m.type === "close") parentPort.close() })`
   )
-  const { service } = await open(t, CALLS)
-  const asked = service.search("target")
-  setTimeout(() => service.close(), 20)
-  await assert.rejects(asked, /closed/)
+  let close = () => {}
+  const { service } = await open(
+    t,
+    CALLS,
+    onceAsked(() => close())
+  )
+  close = () => void service.close()
+  await assert.rejects(service.search("target"), /closed/)
   await assert.rejects(service.search("target"), /closed/)
 })
 

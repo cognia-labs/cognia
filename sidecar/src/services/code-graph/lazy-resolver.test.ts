@@ -10,6 +10,7 @@ import {
   resolveCodeGraphIndexRoot,
   resolveCodeGraphRoot,
 } from "./lazy-resolver.ts"
+import { tmpRepo } from "../../../test-support/tmp-repo.ts"
 
 const log = () => {}
 
@@ -46,10 +47,8 @@ test("enabled with codeGraph + cwd, resolver exposes the query surface", () => {
   r.dispose()
 })
 
-test("the index service is built lazily (no .cognia until a query runs)", async () => {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-factory-"))
-  await fsp.writeFile(path.join(root, "a.ts"), "export function a() {}\n")
-  await fsp.writeFile(path.join(root, "package.json"), "{}\n")
+test("the index service is built lazily (no .cognia until a query runs)", async (t) => {
+  const root = await tmpRepo(t, { "a.ts": "export function a() {}\n", "package.json": "{}\n" })
   const r = makeLazyCodeGraphResolver({
     sendOptions: { builtinTools: { codeGraph: true }, cwd: root },
     log,
@@ -68,19 +67,14 @@ test("the index service is built lazily (no .cognia until a query runs)", async 
   }
 })
 
-test("resolveCodeGraphRoot walks up to the nearest manifest/VCS marker", async () => {
-  // realpath the temp root up front: on macOS os.tmpdir() is `/var/...`, a
-  // symlink to `/private/var/...`, and the resolver walks up the path it is
-  // given without resolving links.
-  const root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), "cg-root-")))
+test("resolveCodeGraphRoot walks up to the nearest manifest/VCS marker", async (t) => {
+  const root = await tmpRepo(t, { "package.json": "{}\n", "packages/app/a.ts": "" })
   const sub = path.join(root, "packages", "app")
-  await fsp.mkdir(sub, { recursive: true })
-  await fsp.writeFile(path.join(root, "package.json"), "{}\n")
   assert.equal(resolveCodeGraphRoot(sub), root)
 })
 
-test("resolveCodeGraphRoot falls back to cwd when no marker is found", async () => {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-noroot-"))
+test("resolveCodeGraphRoot falls back to cwd when no marker is found", async (t) => {
+  const root = await tmpRepo(t, {})
   // No marker anywhere up to tmp — but tmp itself is unlikely to hold one; the
   // fallback returns the cwd unchanged.
   const got = resolveCodeGraphRoot(root)

@@ -6,6 +6,7 @@
 
 import fs from "node:fs"
 import path from "node:path"
+import v8 from "node:v8"
 
 import type { Language, Parser } from "web-tree-sitter"
 
@@ -72,6 +73,39 @@ async function ensureInit(): Promise<WebTreeSitter> {
   return initPromise
 }
 
+const TIERING = ["wasm-tier-up", "wasm-dynamic-tiering", "wasm-lazy-compilation"]
+let compiling: Promise<unknown> = Promise.resolve()
+
+/**
+ * Compile a grammar once, and never again to make it faster. A grammar's lexer is a
+ * single function of up to 190 kB, and V8 optimising it in the background takes 2.4 GB
+ * on Node 24 and 0.3 GB on Node 26, for a tenth off the time to parse.
+ *
+ * V8 has only flags for this, and they are the whole process's. It follows the ones
+ * that hold while it compiles a module, so they are set for those milliseconds, one
+ * grammar at a time. What the host compiled before or compiles after is optimised as
+ * ever; what it compiles in between works, unoptimised. Another index's thread that
+ * finishes at that moment can set the flags back too early: then V8 optimises the
+ * grammar after all.
+ */
+export function compileOnce<T>(compile: () => Promise<T>): Promise<T> {
+  // Bun does not run on V8.
+  if (process.versions.bun) return compile()
+  const compiled = compiling.then(async () => {
+    // V8 compiling does not keep a process alive that waits for nothing else.
+    const alive = setInterval(() => {}, 1_000)
+    for (const flag of TIERING) v8.setFlagsFromString(`--no-${flag}`)
+    try {
+      return await compile()
+    } finally {
+      for (const flag of TIERING) v8.setFlagsFromString(`--${flag}`)
+      clearInterval(alive)
+    }
+  })
+  compiling = compiled.catch(() => undefined)
+  return compiled
+}
+
 /** Load (and cache) the Language object for a grammar key. */
 async function loadLanguage(key: string): Promise<Language> {
   let pending = grammarCache.get(key)
@@ -79,7 +113,8 @@ async function loadLanguage(key: string): Promise<Language> {
     pending = (async () => {
       const mod = await ensureInit()
       const file = path.join(grammarsDirectory(locations), grammarFile(key))
-      return mod.Language.load(await fs.promises.readFile(file))
+      const grammar = await fs.promises.readFile(file)
+      return compileOnce(() => mod.Language.load(grammar))
     })().catch((err: unknown) => {
       grammarCache.delete(key)
       throw new ParserUnavailableError(
