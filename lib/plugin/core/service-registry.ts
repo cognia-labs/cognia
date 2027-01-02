@@ -195,7 +195,9 @@ export class PluginServiceRegistry {
   getProvider(
     serviceId: string,
     realm: RealmLookup = "global",
-    constraint?: string
+    constraint?: string,
+    /** A plugin to look past, as if it provided nothing. */
+    without?: string
   ): PluginServiceRecord | undefined {
     const context: PluginRealmContext =
       typeof realm === "string" ? { realmId: validatePluginRealmId(realm) } : realm
@@ -207,6 +209,7 @@ export class PluginServiceRegistry {
       const record = this.records.get(this.key(realmId, serviceId))
       if (
         record?.status === "available" &&
+        record.providerPluginId !== without &&
         (!constraint || satisfiesConstraint(record.version, constraint))
       )
         return { ...record }
@@ -253,6 +256,24 @@ export class PluginServiceRegistry {
     return Array.from(manifests)
       .filter((manifest) =>
         Object.keys(manifest.requiresServices ?? {}).some((serviceId) => services.has(serviceId))
+      )
+      .map((manifest) => manifest.id)
+      .sort()
+  }
+
+  /** The required consumers that only `providerPluginId` serves: nothing else here could. */
+  soleConsumersOf(
+    providerPluginId: string,
+    manifests: Iterable<{ id: string; requiresServices?: Record<string, string> }>,
+    realm: RealmLookup = "global"
+  ): string[] {
+    return Array.from(manifests)
+      .filter((manifest) =>
+        Object.entries(manifest.requiresServices ?? {}).some(
+          ([serviceId, constraint]) =>
+            this.getProvider(serviceId, realm, constraint)?.providerPluginId === providerPluginId &&
+            !this.getProvider(serviceId, realm, constraint, providerPluginId)
+        )
       )
       .map((manifest) => manifest.id)
       .sort()

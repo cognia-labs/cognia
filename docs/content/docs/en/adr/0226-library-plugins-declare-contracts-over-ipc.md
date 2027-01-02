@@ -99,7 +99,10 @@ The user stops dependents before replacement and explicitly enables them again;
 there is no state migration or automatic restart. Consumer teardown disposes its
 module instances. Account/runtime teardown invalidates scopes and registrations.
 RPC preserves authorized idle wake-up; direct module imports require an active
-provider. Idle suspension must not strand an enabled consumer's provider.
+provider. Idle suspension must not strand an enabled consumer's provider: a
+provider stays up while it is the only one that can serve an enabled plugin's
+required service, and one that is already suspended is woken when a plugin
+starts that needs it.
 
 Ordinary frontend/hybrid JavaScript supports both paths, including its CLI and
 headless host. Python supports RPC in both directions on Python-capable hosts.

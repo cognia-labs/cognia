@@ -13220,6 +13220,132 @@ describe("PluginManager", () => {
       2000
     )
 
+    describe("an idle service provider (I09)", () => {
+      // A provider that fails here must not keep later ones of that name from loading.
+      afterEach(() => __resetRegistryForTesting())
+
+      const idleProvider = (extra: Partial<PluginManifest> = {}) => {
+        const plugin = createServicePlugin("provider", {
+          idleSuspend: true,
+          providesServices: { shared: "1.0.0" },
+          ...extra,
+        })
+        plugin.lastUsedAt = 1
+        return plugin
+      }
+      const idleFixture = (plugins: Plugin[]) => {
+        const fixture = waitingFixture(plugins)
+        Object.assign(fixture.store, {
+          // As the real store does: an errored plugin is no longer "suspended".
+          setPluginError: jest.fn((id: string, error: string | null) => {
+            if (error !== null) fixture.store.setPluginStatus(id, "error")
+          }),
+          unloadPlugin: async (id: string) => fixture.store.setPluginStatus(id, "installed"),
+        })
+        fixture.internals.unregisterPluginContributions = jest.fn(async (id: string) => {
+          await fixture.manager.getPluginDisposableScope(id).dispose()
+        })
+        return fixture
+      }
+      const consumer = (id = "consumer") =>
+        createServicePlugin(id, { requiresServices: { shared: "^1.0.0" } })
+
+      it("stays up while a running plugin needs it, and goes idle once none does", async () => {
+        const { manager, store } = idleFixture([idleProvider(), consumer()])
+        await manager.enablePlugin("provider")
+        await manager.enablePlugin("consumer")
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual([])
+        expect(store.plugins.provider.status).toBe("enabled")
+        expect(store.plugins.consumer.status).toBe("enabled")
+
+        // A suspended consumer resumes on its own event and needs the service then.
+        await manager.suspendPlugin("consumer")
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual([])
+
+        await manager.setPluginIntent("consumer", "disabled")
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual(["provider"])
+        expect(store.plugins.provider.status).toBe("suspended")
+      })
+
+      it("is suspended when another provider serves its consumers, which keep running", async () => {
+        const { manager, store } = idleFixture([idleProvider(), consumer()])
+        const registry = (manager as unknown as { serviceRegistry: PluginServiceRegistry })
+          .serviceRegistry
+        await manager.enablePlugin("provider")
+        await manager.enablePlugin("consumer")
+        registry.registerHostProvider("backup", { shared: "1.2.0" })
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual(["provider"])
+        expect(store.plugins.consumer.status).toBe("enabled")
+      })
+
+      it("is woken once by a plugin that starts while it is suspended", async () => {
+        const { manager, store, internals } = idleFixture([
+          idleProvider(),
+          consumer("first"),
+          consumer("second"),
+        ])
+        await manager.enablePlugin("provider")
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual(["provider"])
+        internals.loader.load.mockClear()
+        await manager.enablePlugin("first")
+        await manager.enablePlugin("second")
+        const loaded = internals.loader.load.mock.calls.map(
+          ([plugin]) => (plugin as Plugin).manifest.id
+        )
+        expect(loaded.sort()).toEqual(["first", "provider", "second"])
+        for (const id of ["provider", "first", "second"])
+          expect(store.plugins[id].status).toBe("enabled")
+      })
+
+      it("is woken for a plugin that started while it was being suspended", async () => {
+        const { manager, store } = idleFixture([idleProvider(), consumer()])
+        await manager.enablePlugin("provider")
+        const suspend = manager.suspendPlugin.bind(manager)
+        jest.spyOn(manager, "suspendPlugin").mockImplementationOnce(async (id, reason) => {
+          await suspend(id, reason)
+          // The consumer looked for the service before the provider could be woken.
+          const wake = jest
+            .spyOn(
+              manager as unknown as { wakeServiceProviders: () => Promise<void> },
+              "wakeServiceProviders"
+            )
+            .mockResolvedValueOnce(undefined)
+          await manager.enablePlugin("consumer")
+          expect(store.plugins.consumer.status).not.toBe("enabled")
+          wake.mockRestore()
+        })
+        await manager.suspendIdlePlugins()
+        expect(store.plugins.provider.status).toBe("enabled")
+        expect(store.plugins.consumer.status).toBe("enabled")
+      })
+
+      it("is not woken against the person's decision, and one that fails leaves its consumer waiting", async () => {
+        const { manager, store, internals } = idleFixture([idleProvider(), consumer()])
+        await manager.enablePlugin("provider")
+        await manager.enablePlugin("consumer")
+        // Switching the provider off still parks what needs it.
+        await manager.setPluginIntent("provider", "disabled")
+        expect((await manager.getPluginLifecycleState("consumer")).actual).toBe("waiting")
+        await manager.suspendIdlePlugins()
+        expect(store.plugins.provider.status).not.toBe("enabled")
+
+        await manager.setPluginIntent("consumer", "disabled")
+        await manager.setPluginIntent("provider", "enabled")
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual(["provider"])
+        internals.loader.load.mockRejectedValue(new Error("broken build"))
+        const wake = jest.spyOn(manager, "resumePlugin")
+        await manager.setPluginIntent("consumer", "enabled")
+        // The next sweeps leave a provider that failed alone.
+        await manager.suspendIdlePlugins()
+        expect(wake).toHaveBeenCalledTimes(1)
+        expect(store.setPluginError).toHaveBeenCalledWith(
+          "provider",
+          expect.stringContaining("broken build")
+        )
+        expect((await manager.getPluginLifecycleState("consumer")).actual).toBe("waiting")
+      })
+    })
+
     it("allows a waiting consumer to query the committed provider from its enable hook", async () => {
       const provider = createServicePlugin("producer", {
         activationEvents: ["onTool:shared"],

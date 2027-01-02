@@ -109,6 +109,24 @@ describe("PluginServiceRegistry", () => {
     ).toEqual([["a", "b", "c"]])
   })
 
+  it("names only the required consumers nothing else could serve (I09)", () => {
+    const registry = new PluginServiceRegistry()
+    const manifests: Array<{ id: string; requiresServices: Record<string, string> }> = [
+      { id: "strict", requiresServices: { shared: "^1.0.0" } },
+      { id: "loose", requiresServices: { shared: "*" } },
+      { id: "other", requiresServices: { unrelated: "*" } },
+    ]
+    registry.beginProvider("plugin", 1, { shared: "1.0.0" })
+    expect(registry.soleConsumersOf("plugin", manifests)).toEqual([])
+    registry.publishProvider("plugin", 1)
+    expect(registry.soleConsumersOf("plugin", manifests)).toEqual(["loose", "strict"])
+    const release = registry.registerHostProvider("host", { shared: "2.0.0" })
+    expect(registry.soleConsumersOf("plugin", manifests)).toEqual(["strict"])
+    release()
+    registry.markProviderDraining("plugin", 1)
+    expect(registry.soleConsumersOf("plugin", manifests)).toEqual([])
+  })
+
   it("finds required-service cycles independently of activation order", () => {
     const registry = new PluginServiceRegistry()
     const manifests: PluginServiceManifest[] = [

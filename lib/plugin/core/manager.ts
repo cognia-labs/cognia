@@ -117,6 +117,7 @@ import {
 } from "./module-plugin-api"
 import { PluginLifecycleHooks, getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isPluginSuspendEligible } from "@/lib/plugin/core/idle-policy"
+import { satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
 import { seedPluginConfigDefaults } from "@/lib/plugin/core/config-defaults"
 import { preparePluginConfig } from "@/lib/plugin/core/apply-plugin-config"
 import {
@@ -3724,31 +3725,77 @@ export class PluginManager {
 
   private async getRuntimeBlockingDependentIds(
     providerId: string,
-    { reservations = [] }: PluginGraphOperationOptions = {}
+    options: PluginGraphOperationOptions = {}
   ): Promise<string[]> {
-    const store = usePluginStore.getState()
-    const liveActualStates = new Set<PluginActualState>(["activating", "active", "stopping"])
     const blocked: string[] = []
     for (const dependentId of this.getRequiredDependentIds(providerId)) {
-      const dependent = store.plugins[dependentId]
-      if (!dependent) continue
-      const lifecycle = await this.getPluginLifecycleState(dependentId)
-      // A dependent the same operation holds is stopped and restarted by it:
-      // what still counts is running code, not that it is meant to run.
-      const held = this.lifecycleCoordinator.holdsProvider(dependentId, reservations)
-      if (
-        (!this.bootCancelled &&
-          !held &&
-          (lifecycle.intent === "enabled" || lifecycle.actual === "waiting")) ||
-        liveActualStates.has(lifecycle.actual) ||
-        ["loading", "loaded", "enabling", "enabled", "disabling", "suspended"].includes(
-          dependent.status
-        )
-      ) {
-        blocked.push(dependentId)
-      }
+      if (await this.needsItsProviders(dependentId, options)) blocked.push(dependentId)
     }
     return blocked
+  }
+
+  /** Whether a plugin runs or is meant to, so that what it requires has to stay up. */
+  private async needsItsProviders(
+    pluginId: string,
+    { reservations = [] }: PluginGraphOperationOptions = {}
+  ): Promise<boolean> {
+    const plugin = usePluginStore.getState().plugins[pluginId]
+    if (!plugin) return false
+    const lifecycle = await this.getPluginLifecycleState(pluginId)
+    // A dependent the same operation holds is stopped and restarted by it:
+    // what still counts is running code, not that it is meant to run.
+    const held = this.lifecycleCoordinator.holdsProvider(pluginId, reservations)
+    return (
+      (!this.bootCancelled &&
+        !held &&
+        (lifecycle.intent === "enabled" || lifecycle.actual === "waiting")) ||
+      ["activating", "active", "stopping"].includes(lifecycle.actual) ||
+      ["loading", "loaded", "enabling", "enabled", "disabling", "suspended"].includes(plugin.status)
+    )
+  }
+
+  /**
+   * Whether suspending `providerId` would take a required service away from a
+   * plugin that needs it and has no other provider. Only the host decides to
+   * suspend an idle plugin, and that must strand nobody (ADR-0226).
+   */
+  private async holdsRequiredService(providerId: string): Promise<boolean> {
+    if (!this.runtimeServicesEnabled()) return false
+    const consumers = this.serviceRegistry.soleConsumersOf(
+      providerId,
+      Object.values(usePluginStore.getState().plugins).map((plugin) => plugin.manifest),
+      this.config.serviceRealm
+    )
+    for (const consumerId of consumers) {
+      if (await this.needsItsProviders(consumerId)) return true
+    }
+    return false
+  }
+
+  /**
+   * Wake the idle-suspended providers of services `consumer` waits for. A woken
+   * provider resumes its waiting consumers itself when it publishes.
+   */
+  private async wakeServiceProviders(consumer: Plugin): Promise<void> {
+    const consumerId = consumer.manifest.id
+    if ((await this.lifecycleState.read(consumerId)).intent === "disabled") return
+    if (this.requiredServiceCycle(consumerId)) return
+    for (const { serviceId, constraint } of this.evaluatePluginServices(consumer).required) {
+      for (const { manifest, status } of Object.values(usePluginStore.getState().plugins)) {
+        const version = manifest.providesServices?.[serviceId]
+        if (status !== "suspended" || !version || !satisfiesConstraint(version, constraint))
+          continue
+        if ((await this.lifecycleState.read(manifest.id)).intent === "disabled") continue
+        try {
+          await this.resumePlugin(manifest.id, `service-required:${serviceId}`)
+        } catch (error) {
+          // Recorded on the provider; the consumer stays waiting for the service.
+          loggers.manager.error(`[plugin:${consumerId}] could not wake ${manifest.id}`, error)
+          continue
+        }
+        break
+      }
+    }
   }
 
   private assertDependencyProvidersAccepting(
@@ -6163,6 +6210,8 @@ export class PluginManager {
         if (provider.status === "suspended") await this.resumePlugin(pluginId, "service-available")
         else if (this.waitingForLoad.has(pluginId)) await this.loadPlugin(pluginId)
         else await this.enablePlugin(pluginId, "service-available", options)
+      } else if (this.waitingPlugins.has(pluginId)) {
+        await this.wakeServiceProviders(provider)
       }
       return
     }
@@ -7377,7 +7426,8 @@ export class PluginManager {
 
   /**
    * Suspend every enabled plugin that opted in (`manifest.idleSuspend === true`)
-   * and has been idle past the threshold. Pure-policy decision is delegated to
+   * and has been idle past the threshold, except one a running plugin needs for a
+   * service nothing else provides. Pure-policy decision is delegated to
    * `lib/plugin/core/idle-policy.ts`; this method performs the suspends. Returns
    * the ids it suspended. Safe to call on an interval or scheduler tick.
    */
@@ -7401,11 +7451,17 @@ export class PluginManager {
             : undefined
       if (!isPluginSuspendEligible({ lastUsedAt, enabledAt, nowMs })) continue
       try {
+        if (await this.holdsRequiredService(id)) continue
         await this.suspendPlugin(id, "idle")
         suspended.push(id)
       } catch (error) {
         loggers.manager.warn(`[plugin:${id}] idle suspend failed (ignored):`, error)
       }
+    }
+    // A consumer that started while its provider was being suspended missed it.
+    for (const id of [...this.waitingPlugins]) {
+      const consumer = usePluginStore.getState().plugins[id]
+      if (consumer && this.runtimeServicesEnabled()) await this.wakeServiceProviders(consumer)
     }
     return suspended
   }
