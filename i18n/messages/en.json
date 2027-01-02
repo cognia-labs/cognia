@@ -63081,7 +63081,7 @@
         "disconnectConfirm": "Disconnect and revoke",
         "disconnectDescription": "Online access stops and derived data such as search indexes and cached metadata is removed. Copies you chose to keep, including attachments, snapshots and history, stay saved.",
         "disconnectTitle": "Disconnect {account}?",
-        "empty": "No external service connections yet.",
+        "empty": "No accounts are signed in yet.",
         "failed": "The connection could not be updated. Please try again.",
         "grantedRevision": "Granted revision: {revision}",
         "identityConflict": "This account is already connected through another sign-in provider. Use the existing connection.",
@@ -63317,7 +63317,7 @@
           "unreadable": "Document unreadable"
         },
         "workflows": {
-          "description": "Nobody is asked while a workflow runs, so it makes only the changes you choose here. Reading is always possible.",
+          "description": "Nobody is asked while a workflow runs, so it makes only the changes you choose here. Reading is always possible, whoever or whatever starts the workflow.",
           "save": "Save",
           "title": "What workflows may change in {name}"
         }

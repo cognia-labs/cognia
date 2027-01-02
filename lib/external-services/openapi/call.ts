@@ -3,8 +3,8 @@
  *
  * It goes through what every integration write goes through: the connection and
  * its grants decide whether the caller may (`authorizeExternalCapability`), the
- * outbound policy decides about a change (`planIntegrationWrite`, ADR-0239),
- * the person's sign-in is admitted for the run that uses it (ADR-0243), the
+ * outbound policy decides about a change (`planIntegrationWrite`, ADR-0239), a
+ * conversation uses the sign-in only for its own person (ADR-0243), the
  * serialized request passes the PII gate, and whatever the service repeats of
  * the secret is masked before anything else sees the answer.
  */
@@ -310,7 +310,10 @@ export async function callOpenApiOperation(
     // a public name that resolves into the local network stays refused.
     const ownNetwork = isPrivateOrLocalHost(new URL(baseUrl).hostname)
     return runPersonalEgressOperation(personalContext(caller), async (context) => {
-      if (signIn.length > 0) {
+      // To a workflow the sign-in is configuration, as an MCP server's static key
+      // is: its author chose the API, and the person settled under Workflow
+      // access what workflows may do with it, whoever starts them.
+      if (caller.surface === "chat" && signIn.length > 0) {
         const admission = await deps.admit(context, {
           source: "integration-user",
           person: LOCAL_PERSON,

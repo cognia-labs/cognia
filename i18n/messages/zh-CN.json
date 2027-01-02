@@ -63081,7 +63081,7 @@
         "disconnectConfirm": "断开连接并撤销授权",
         "disconnectDescription": "在线访问将停止，搜索索引、缓存元数据等派生数据将被移除。你选择保留的附件、快照和历史记录等副本会继续保存。",
         "disconnectTitle": "断开 {account} 的连接？",
-        "empty": "还没有外部服务连接。",
+        "empty": "还没有登录任何账号。",
         "failed": "无法更新连接，请重试。",
         "grantedRevision": "授权修订版本：{revision}",
         "identityConflict": "此账号已通过其他登录提供方连接。请使用已有连接。",
@@ -63317,7 +63317,7 @@
           "unreadable": "文档无法读取"
         },
         "workflows": {
-          "description": "工作流运行时不会询问任何人，因此只执行你在此选择的更改。读取始终可用。",
+          "description": "工作流运行时不会询问任何人，因此只执行你在此选择的更改。无论由谁或由什么触发，工作流都可以读取。",
           "save": "保存",
           "title": "工作流可以在 {name} 中更改什么"
         }

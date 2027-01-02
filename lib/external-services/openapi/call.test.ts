@@ -200,7 +200,7 @@ describe("calling an imported operation", () => {
     expect(admit).not.toHaveBeenCalled()
   })
 
-  it("does not use the person's sign-in for a run that is not theirs", async () => {
+  it("does not use the person's sign-in in a conversation that is not theirs", async () => {
     admit.mockResolvedValue({
       ok: false,
       source: "integration-user",
@@ -272,13 +272,20 @@ describe("calling an imported operation", () => {
     expect(sent).toHaveLength(2)
   })
 
-  it("reads in a workflow without a grant", async () => {
+  it("reads in a workflow without a grant, with the sign-in, whoever started the run", async () => {
+    // What the real gate says about any workflow run, also one a person started.
+    admit.mockResolvedValue({
+      ok: false,
+      source: "integration-user",
+      reason: "trigger-not-personal",
+    })
     await expect(call("getTicket", { path: { id: "7" } }, workflow)).resolves.toMatchObject({
       ok: true,
     })
-    expect(admit).toHaveBeenCalledWith(
-      expect.objectContaining({ executionRunId: "execution:workflow:wf-run-1" }),
-      expect.anything()
+    expect(sent[0].init.headers).toMatchObject({ authorization: "Bearer s3cret-token" })
+    expect(mockGate).toHaveBeenCalledWith(
+      { executionRunId: "execution:workflow:wf-run-1" },
+      expect.any(Function)
     )
   })
 

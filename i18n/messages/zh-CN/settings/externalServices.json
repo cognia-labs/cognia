@@ -15,7 +15,7 @@
     "title": "可用服务"
   },
   "connections": {
-    "empty": "还没有外部服务连接。",
+    "empty": "还没有登录任何账号。",
     "provider": "Provider：{provider}",
     "title": "连接",
     "signIn": "登录 {provider}",
@@ -215,7 +215,7 @@
     },
     "workflows": {
       "title": "工作流可以在 {name} 中更改什么",
-      "description": "工作流运行时不会询问任何人，因此只执行你在此选择的更改。读取始终可用。",
+      "description": "工作流运行时不会询问任何人，因此只执行你在此选择的更改。无论由谁或由什么触发，工作流都可以读取。",
       "save": "保存"
     },
     "remove": {

@@ -91,10 +91,16 @@ export function EntityPicker({
   const [open, setOpen] = useState(false)
   const [manual, setManual] = useState(() => allowExpression && looksLikeExpression(value))
 
-  const selectedLabel = useMemo(() => {
-    const hit = options.find((o) => o.value === value)
-    return hit?.label ?? value
-  }, [options, value])
+  const labels = useMemo(
+    () =>
+      new Map([
+        ...(allowEmpty ? [[NONE_VALUE, noneLabel ?? t("none")] as const] : []),
+        ...options.map((option) => [option.value, option.label] as const),
+      ]),
+    [allowEmpty, noneLabel, options, t]
+  )
+  // An id that is no longer listed has only itself to show.
+  const labelOf = (item: string) => labels.get(item) ?? item
 
   if (manual) {
     return (
@@ -111,7 +117,9 @@ export function EntityPicker({
   return (
     <div className="space-y-1.5">
       <Combobox
-        value={value || ""}
+        items={[...labels.keys()]}
+        itemToStringLabel={labelOf}
+        value={value || null}
         onValueChange={(next: string | null) => {
           onChange(next === NONE_VALUE || next === null ? "" : next)
           setOpen(false)
@@ -119,22 +127,15 @@ export function EntityPicker({
         open={open}
         onOpenChange={setOpen}
       >
-        <ComboboxInput
-          id={id}
-          placeholder={selectedLabel || placeholder}
-          aria-label={placeholder}
-        />
+        <ComboboxInput id={id} placeholder={placeholder} aria-label={placeholder} />
         <ComboboxContent>
+          <ComboboxEmpty>{t("noResults")}</ComboboxEmpty>
           <ComboboxList>
-            <ComboboxEmpty>{t("noResults")}</ComboboxEmpty>
-            {allowEmpty ? (
-              <ComboboxItem value={NONE_VALUE}>{noneLabel ?? t("none")}</ComboboxItem>
-            ) : null}
-            {options.map((o) => (
-              <ComboboxItem key={o.value} value={o.value}>
-                {o.label}
+            {(item: string) => (
+              <ComboboxItem key={item} value={item}>
+                {labelOf(item)}
               </ComboboxItem>
-            ))}
+            )}
           </ComboboxList>
         </ComboboxContent>
       </Combobox>

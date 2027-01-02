@@ -15,7 +15,7 @@
     "title": "Available services"
   },
   "connections": {
-    "empty": "No external service connections yet.",
+    "empty": "No accounts are signed in yet.",
     "provider": "Provider: {provider}",
     "title": "Connections",
     "signIn": "Sign in to {provider}",
@@ -215,7 +215,7 @@
     },
     "workflows": {
       "title": "What workflows may change in {name}",
-      "description": "Nobody is asked while a workflow runs, so it makes only the changes you choose here. Reading is always possible.",
+      "description": "Nobody is asked while a workflow runs, so it makes only the changes you choose here. Reading is always possible, whoever or whatever starts the workflow.",
       "save": "Save"
     },
     "remove": {

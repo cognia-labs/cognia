@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import {
   EntityPicker,
@@ -131,8 +132,50 @@ describe("EntityPicker", () => {
         placeholder="Pick one"
       />
     )
-    // The combobox input placeholder reflects the resolved label.
-    expect(screen.getByLabelText("Pick one")).toHaveAttribute("placeholder", "Beta")
+    expect(screen.getByLabelText("Pick one")).toHaveDisplayValue("Beta")
+  })
+
+  it("shows the label once the options arrive, and an unlisted id as it is", () => {
+    const picker = (options: typeof OPTIONS) => (
+      <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+        <EntityPicker
+          id="ep"
+          value="b"
+          onChange={jest.fn()}
+          options={options}
+          placeholder="Pick one"
+        />
+      </NextIntlClientProvider>
+    )
+    const { rerender } = render(picker([]))
+    expect(screen.getByLabelText("Pick one")).toHaveDisplayValue("b")
+    rerender(picker(OPTIONS))
+    expect(screen.getByLabelText("Pick one")).toHaveDisplayValue("Beta")
+  })
+
+  it("narrows the list to what is typed and returns the picked id", async () => {
+    const onChange = jest.fn()
+    wrap(
+      <EntityPicker
+        id="ep"
+        value=""
+        onChange={onChange}
+        options={OPTIONS}
+        placeholder="Pick one"
+        allowEmpty
+      />
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText("Pick one"))
+    expect((await screen.findAllByRole("option")).map((row) => row.textContent)).toEqual([
+      "None",
+      "Alpha",
+      "Beta",
+    ])
+    await user.type(screen.getByLabelText("Pick one"), "bet")
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1))
+    await user.click(screen.getByRole("option", { name: "Beta" }))
+    expect(onChange).toHaveBeenLastCalledWith("b")
   })
 
   it("toggles into expression mode and edits a raw value", () => {
@@ -182,7 +225,7 @@ describe("entity wrappers", () => {
   it("GroupChatPicker lists the group chats from Dexie", async () => {
     wrap(<GroupChatPicker id="gp" value="team_1" onChange={jest.fn()} />)
     const input = await screen.findByLabelText("Select a group chat")
-    await waitFor(() => expect(input).toHaveAttribute("placeholder", "Alpha"))
+    await waitFor(() => expect(input).toHaveDisplayValue("Alpha"))
   })
 
   it("SquadPicker lists the Squads the squad-directory port gives", () => {
@@ -197,7 +240,7 @@ describe("entity wrappers", () => {
       },
     }
     wrap(<SquadPicker id="sp" value="sq-1" onChange={jest.fn()} />)
-    expect(screen.getByLabelText("Select a Squad")).toHaveAttribute("placeholder", "Release")
+    expect(screen.getByLabelText("Select a Squad")).toHaveDisplayValue("Release")
     expect(listeners.size).toBe(1)
   })
 
@@ -205,7 +248,7 @@ describe("entity wrappers", () => {
     mockSquadDirectory.current = null
     wrap(<SquadPicker id="sp" value="team_1" onChange={jest.fn()} />)
     const input = screen.getByLabelText("Select a Squad")
-    expect(input).not.toHaveAttribute("placeholder", "Alpha")
+    expect(input).not.toHaveDisplayValue("Alpha")
     // The field still takes an expression.
     expect(screen.getByTestId("sp-use-expression")).toBeInTheDocument()
   })
