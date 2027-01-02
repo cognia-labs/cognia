@@ -19,6 +19,7 @@ import type { LiveVoiceCallFailure } from "@/lib/runtime/live-voice-call"
 
 import type { LiveVoiceContextLimits } from "./context"
 import type { AnnouncementOutcome, HeardUtterance } from "./controller"
+import type { HandOverDecision, HandOverRequest } from "./hand-over"
 import type { LiveVoicePhase, LiveVoiceTurn } from "./reducer"
 import type { RealtimeToolExecutionResult, RealtimeToolRecord } from "./tool-runtime"
 import type { LiveVoiceInterruptionMode, LiveVoiceTurnMode } from "./turn-control"
@@ -78,6 +79,10 @@ export interface LiveVoiceCallToolRequest {
 }
 
 export type LiveVoiceCallToolResult = RealtimeToolExecutionResult
+
+/** What the voice model handed over without saying what, for the main window to find out. */
+export type LiveVoiceCallHandOver = HandOverRequest
+export type LiveVoiceCallHandOverDecision = HandOverDecision
 
 /** What was said and done, as the controller holds it. Each send replaces the last. */
 export interface LiveVoiceCallTranscript {

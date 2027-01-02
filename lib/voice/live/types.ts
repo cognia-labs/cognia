@@ -61,8 +61,22 @@ export function isLiveVoiceProviderId(value: unknown): value is LiveVoiceProvide
  */
 export interface LiveVoiceCapabilities {
   supportsTools: boolean
+  /**
+   * Whether the model takes no tools and only says that something is to be
+   * handed over, without what. A small model then reads what was said and uses
+   * the tools of the call (`hand-over.ts`).
+   */
+  handsOver?: boolean
+  /**
+   * Whether the model hears and speaks at once, on a clock that the incoming
+   * audio drives. It has no turns or replies to ask for, end or cut, takes
+   * history only at the start, and needs audio while the microphone is shut.
+   */
+  continuous?: boolean
   /** Whether the provider wire protocol accepts seeded prior chat history (defaults to true). */
   supportsContextSeed?: boolean
+  /** Most tokens of history the provider takes. Absent where it names no limit. */
+  contextSeedTokens?: number
   /** Whether the provider wire protocol accepts mid-call client text messages (defaults to true) (PG1). */
   supportsTextInput?: boolean
   /** Whether the provider supports manual push-to-talk (`turn_detection: null` + commit/response-create, defaults to true) (PG3). */
@@ -89,6 +103,13 @@ export interface LiveVoiceCapabilities {
   regions: readonly LiveVoiceRegion[]
   /** Browser SDK socket or host-keyring native socket. */
   transport: "browser" | "native"
+}
+
+/** Whether the tools of a call are used in it, by the voice model or on its behalf. */
+export function usesCallTools(
+  capabilities: Pick<LiveVoiceCapabilities, "supportsTools" | "handsOver">
+): boolean {
+  return capabilities.supportsTools || capabilities.handsOver === true
 }
 
 /**

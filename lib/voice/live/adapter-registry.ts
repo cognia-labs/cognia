@@ -136,9 +136,47 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
     },
   }
 
-/** Capabilities for one provider. */
-export function getLiveVoiceCapabilities(provider: LiveVoiceProviderId): LiveVoiceCapabilities {
-  return LIVE_VOICE_CAPABILITIES[provider]
+/**
+ * GPT-Live, OpenAI's models for a continuous conversation. They share the
+ * account with the realtime models and nothing else: another endpoint, reached
+ * with the key itself, and no tools, turns or later changes.
+ */
+export const OPENAI_LIVE_CAPABILITIES: LiveVoiceCapabilities = {
+  supportsTools: false,
+  handsOver: true,
+  continuous: true,
+  // The start takes 8,192. Paths and code are more than the estimate says.
+  contextSeedTokens: 5_000,
+  supportsPushToTalk: false,
+  supportsMidCallSessionUpdate: false,
+  supportsNonInterruptingVad: false,
+  repliesOnRequest: false,
+  supportsServerVad: true,
+  supportsBargeIn: true,
+  supportsInputTranscript: true,
+  supportsOutputTranscript: true,
+  inputSampleRate: 24_000,
+  outputSampleRate: 24_000,
+  regions: ["global"],
+  transport: "native",
+}
+
+/** The ones to choose from. The first one, `gpt-live-1`, is shut down in June 2027. */
+export const OPENAI_LIVE_MODELS = ["gpt-live-1.2", "gpt-live-1.1"] as const
+
+/** A GPT-Live model. `gpt-live-transcribe` is no voice, and speaks the realtime protocol. */
+export function isOpenAILiveModel(model: string): boolean {
+  return /^gpt-live-\d/.test(model)
+}
+
+/** Capabilities of a provider with the model it is to use. */
+export function getLiveVoiceCapabilities(
+  provider: LiveVoiceProviderId,
+  model: string
+): LiveVoiceCapabilities {
+  return provider === "openai" && isOpenAILiveModel(model)
+    ? OPENAI_LIVE_CAPABILITIES
+    : LIVE_VOICE_CAPABILITIES[provider]
 }
 
 /**
@@ -512,8 +550,14 @@ export function wrapOpenAIRealtimeAdapter(
 const DEFAULT_LOADERS: Readonly<Record<ImplementedLiveVoiceProvider, LiveAdapterLoader>> = {
   openai: async ({ modelId, apiKey, baseURL, fetch }) => {
     const { createOpenAI } = await import("@ai-sdk/openai")
+    if (isOpenAILiveModel(modelId)) {
+      const { createOpenAILiveAdapter } = await import("./openai-live-adapter")
+      return createOpenAILiveAdapter(
+        createOpenAI({ apiKey, baseURL, fetch }).experimental_realtime(modelId, { api: "live" })
+      )
+    }
     return wrapOpenAIRealtimeAdapter(
-      createOpenAI({ apiKey, baseURL, fetch }).experimental_realtime(modelId)
+      createOpenAI({ apiKey, baseURL, fetch }).experimental_realtime(modelId, { api: "realtime" })
     )
   },
   google: async ({ modelId, apiKey, baseURL, fetch }) => {

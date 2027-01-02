@@ -11,6 +11,8 @@ import { LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
 
 import type {
   LiveVoiceCallCandidate,
+  LiveVoiceCallHandOver,
+  LiveVoiceCallHandOverDecision,
   LiveVoiceCallMissing,
   LiveVoiceCallOrder,
   LiveVoiceCallPlan,
@@ -27,6 +29,7 @@ import {
 } from "./controller"
 import { classifyLiveVoiceError } from "./reducer"
 import type { RealtimeToolExecutionResult } from "./tool-runtime"
+import { usesCallTools } from "./types"
 
 /** The way to the main window. A rejection carries a {@link LiveVoiceCallError}. */
 export interface LiveVoiceCallLink {
@@ -35,6 +38,7 @@ export interface LiveVoiceCallLink {
   decideTool(request: LiveVoiceCallToolRequest): Promise<{ approved: boolean }>
   runTool(toolCallId: string): Promise<RealtimeToolExecutionResult>
   cancelTool(toolCallId: string): void
+  decideHandOver(request: LiveVoiceCallHandOver): Promise<LiveVoiceCallHandOverDecision>
   report(report: LiveVoiceCallReport): void
   /** Hear which tool calls the person is being asked about. */
   onPrompt(listener: (toolCallId: string) => void): () => void
@@ -177,6 +181,7 @@ export async function connectLiveVoiceCall(
               },
               execute: ({ callId }) => link.runTool(callId),
             },
+            decideHandOver: (request) => link.decideHandOver(request),
           }
         : {}),
       onUsage: ({ operationKey, usage }) => link.report({ kind: "usage", operationKey, usage }),
@@ -231,8 +236,8 @@ export async function connectLiveVoiceCall(
         history:
           plan.missing.history ||
           (capabilities.supportsContextSeed === false && plan.contextTranscript !== undefined),
-        tools: capabilities.supportsTools && plan.missing.tools,
-        droppedTools: capabilities.supportsTools ? plan.missing.droppedTools : 0,
+        tools: usesCallTools(capabilities) && plan.missing.tools,
+        droppedTools: usesCallTools(capabilities) ? plan.missing.droppedTools : 0,
       },
     }
   }

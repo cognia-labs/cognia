@@ -56,6 +56,8 @@ export interface LiveVoiceControlsPanelProps {
   effectiveInterruptionMode: LiveVoiceInterruptionMode
   pushToTalkActive: boolean
   supportsPushToTalk: boolean
+  /** The model hears and speaks at once, and decides itself when to stop for the person. */
+  continuous?: boolean
   outputDevices: readonly AudioOutputDeviceOption[]
   activeOutputId: string | undefined
   onTurnModeChange: (mode: LiveVoiceTurnMode) => void
@@ -82,6 +84,7 @@ export function LiveVoiceControlsPanel({
   effectiveInterruptionMode,
   pushToTalkActive,
   supportsPushToTalk,
+  continuous = false,
   outputDevices,
   activeOutputId,
   onTurnModeChange,
@@ -132,7 +135,10 @@ export function LiveVoiceControlsPanel({
             </Tooltip>
           )}
         </div>
-        {effectiveTurnMode === "vad" && (
+        {continuous && (
+          <span className="text-[11px] text-muted-foreground">{t("turnControl.continuous")}</span>
+        )}
+        {effectiveTurnMode === "vad" && !continuous && (
           <div className="flex items-center gap-1" data-testid="live-voice-interruption-mode">
             <span className="text-[11px] text-muted-foreground">
               {t("turnControl.interruptionLabel")}:

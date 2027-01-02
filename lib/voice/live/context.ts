@@ -24,6 +24,7 @@
  */
 
 import type { Experimental_RealtimeModelV4ClientEvent as RealtimeClientEvent } from "@ai-sdk/provider"
+import { estimateTokens } from "@cognia/primitives/token-estimate"
 
 import { screenLiveVoiceText } from "./reducer"
 
@@ -152,6 +153,33 @@ export function buildLiveVoiceContext(
   limits: LiveVoiceContextLimits
 ): string | null {
   return buildLiveVoiceContextResult(messages, limits)?.transcript ?? null
+}
+
+/** Shorten transcripts to what a provider takes in all, giving up the oldest lines first. */
+export function fitLiveVoiceContext(
+  transcripts: readonly string[],
+  maxTokens: number
+): { transcripts: string[]; truncated: boolean } {
+  let left = maxTokens
+  let truncated = false
+  const kept = transcripts.toReversed().flatMap((transcript) => {
+    const header = transcript.startsWith(TRANSCRIPT_HEADER) ? `${TRANSCRIPT_HEADER}\n\n` : ""
+    const lines = transcript.slice(header.length).split("\n")
+    const room = left - estimateTokens(header)
+    while (lines.length > 1 && estimateTokens(lines.join("\n")) > room) {
+      lines.shift()
+      truncated = true
+    }
+    let body = lines.join("\n")
+    if (estimateTokens(body) > room) {
+      truncated = true
+      body = room > 0 ? body.slice(-room) : ""
+    }
+    if (!body) return []
+    left = room - estimateTokens(body)
+    return [header + body]
+  })
+  return { transcripts: kept.toReversed(), truncated }
 }
 
 /** Wrap a rendered transcript in the client event that injects it. */

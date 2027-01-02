@@ -42,6 +42,12 @@ it("lists who a call can be made with, and tells of the first", () => {
   expect(planned).toMatchObject({ provider: "openai", region: "global", preCall: true })
 })
 
+it("tells what the model that is set can do", () => {
+  const [openai] = LIVE.deployments
+  settings = { liveVoice: { ...LIVE, deployments: [{ ...openai, model: "gpt-realtime-2.1" }] } }
+  expect(look().planned).toMatchObject({ supportsTools: true, continuous: false })
+})
+
 it("leaves out a provider without a key", () => {
   keys = { xai: "k2" }
   expect(look().planned).toMatchObject({ provider: "xai" })

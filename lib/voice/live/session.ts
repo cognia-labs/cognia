@@ -35,6 +35,7 @@ import {
   resolveDefaultLiveVoice,
 } from "./adapter-registry"
 import { isLiveVoiceProviderEnabled } from "./feature-flags"
+import { handOverPolicy } from "./hand-over"
 import { mintLiveToken, type MintLiveTokenDeps } from "./token"
 import type {
   LiveVoiceCapabilities,
@@ -106,8 +107,12 @@ export function buildLiveVoiceSessionConfig({
       ? { ...(googleOptions ?? {}), ...(turnProviderOptions ?? {}) }
       : undefined
 
+  const told = [instructions, capabilities.handsOver && tools?.length && handOverPolicy(tools)]
+    .filter(Boolean)
+    .join("\n\n")
+
   return {
-    ...(instructions ? { instructions } : {}),
+    ...(told ? { instructions: told } : {}),
     ...(candidate.voice ? { voice: candidate.voice } : {}),
     outputModalities: ["audio"],
     inputAudioFormat: { type: "audio/pcm", rate: capabilities.inputSampleRate },
@@ -202,7 +207,13 @@ export function selectLiveVoiceCandidates(
     if (!isProviderImplemented(deployment.provider)) continue
     if (!isProviderEnabled(deployment.provider)) continue
 
-    const capabilities = getLiveVoiceCapabilities(deployment.provider)
+    // Trim whitespace-only overrides so clearing a custom model/voice cleanly
+    // falls back to the provider default (AV24).
+    const trimmedModel = normalizedField(deployment.model)
+    const trimmedVoice = normalizedField(deployment.voice)
+    const modelOrResource =
+      trimmedModel ?? resolveDefaultLiveModel(deployment.provider, trimmedVoice)
+    const capabilities = getLiveVoiceCapabilities(deployment.provider, modelOrResource)
     if (!capabilities.regions.includes(deployment.region)) continue
     if (capabilities.transport === "native" && !isDesktop()) continue
     const descriptor = LIVE_VOICE_PROVIDER_DESCRIPTORS[deployment.provider]
@@ -214,12 +225,6 @@ export function selectLiveVoiceCandidates(
       continue
     }
 
-    // Trim whitespace-only overrides so clearing a custom model/voice cleanly
-    // falls back to the provider default (AV24).
-    const trimmedModel = normalizedField(deployment.model)
-    const trimmedVoice = normalizedField(deployment.voice)
-    const modelOrResource =
-      trimmedModel ?? resolveDefaultLiveModel(deployment.provider, trimmedVoice)
     const voice =
       trimmedVoice ?? resolveDefaultLiveVoice(deployment.provider, modelOrResource) ?? undefined
     const normalizedDeployment: LiveVoiceDeployment = {

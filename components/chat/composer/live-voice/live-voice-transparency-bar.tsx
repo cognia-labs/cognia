@@ -81,7 +81,9 @@ export function LiveVoiceTransparencyBar({
             ? transparency.preCall
               ? t("transparency.toolsCapable")
               : t("transparency.toolsAvailable", { count: transparency.toolCount })
-            : t("transparency.conversationOnly")}
+            : transparency.handsOver
+              ? t("transparency.handsOver")
+              : t("transparency.conversationOnly")}
         </Badge>
         {metrics?.connectDurationMs !== undefined && (
           <Badge className="text-[10px]" variant="outline">

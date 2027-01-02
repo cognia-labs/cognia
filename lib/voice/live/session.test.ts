@@ -107,6 +107,21 @@ describe("selectLiveVoiceCandidates — gating", () => {
     expect(selectLiveVoiceCandidates(s, selectDeps({ isDesktop: () => true }))).toHaveLength(1)
   })
 
+  it("offers GPT-Live on the desktop only, and the account's other models everywhere", () => {
+    const live = settings({ deployments: [deployment({ model: " gpt-live-1.2 " })] })
+
+    expect(selectLiveVoiceCandidates(live, selectDeps({ isDesktop: () => false }))).toEqual([])
+    expect(selectLiveVoiceCandidates(live, selectDeps())).toEqual([
+      expect.objectContaining({
+        modelOrResource: "gpt-live-1.2",
+        capabilities: expect.objectContaining({ handsOver: true, transport: "native" }),
+      }),
+    ])
+    expect(
+      selectLiveVoiceCandidates(settings(), selectDeps({ isDesktop: () => false }))
+    ).toHaveLength(1)
+  })
+
   it("skips Qwen until its Beijing workspace is configured", () => {
     const s = settings({
       region: "cn",
@@ -272,6 +287,40 @@ describe("buildLiveVoiceSessionConfig", () => {
   })
 })
 
+describe("buildLiveVoiceSessionConfig — a model that hands over", () => {
+  const [candidate] = selectLiveVoiceCandidates(
+    settings({ deployments: [deployment({ model: "gpt-live-1.2" })] }),
+    selectDeps()
+  )
+  const tools = [
+    { type: "function" as const, name: "start_task", description: "Start work.", parameters: {} },
+  ]
+
+  it("is told what it can hand over, since it is not given the tools", () => {
+    const { instructions } = buildLiveVoiceSessionConfig({
+      candidate,
+      instructions: "Be brief.",
+      tools,
+    })
+
+    expect(instructions).toMatch(/^Be brief\.\n\n/)
+    expect(instructions).toContain("- start_task: Start work.")
+  })
+
+  it("is not told of a backend where there is none", () => {
+    expect(buildLiveVoiceSessionConfig({ candidate, instructions: "Be brief." }).instructions).toBe(
+      "Be brief."
+    )
+  })
+
+  it("changes nothing for a model that takes tools", () => {
+    const [realtime] = selectLiveVoiceCandidates(settings(), selectDeps())
+    expect(
+      buildLiveVoiceSessionConfig({ candidate: realtime, instructions: "Be brief.", tools })
+    ).toMatchObject({ instructions: "Be brief.", tools })
+  })
+})
+
 describe("selectLiveVoiceCandidates — ordering and limits", () => {
   const three = settings({
     deployments: [
@@ -429,6 +478,25 @@ describe("resolveLiveVoiceSession", () => {
     })
     expect(resolved.session).not.toHaveProperty("token")
     expect(JSON.stringify(resolved.session)).not.toContain("renderer-secret")
+  })
+
+  it("leaves the key of a GPT-Live call in the keyring too", async () => {
+    const mintToken = jest.fn()
+    const resolved = await resolveLiveVoiceSession(
+      {
+        settings: settings({ deployments: [deployment({ model: "gpt-live-1.2" })] }),
+        apiKeys: { openai: "renderer-secret-must-not-be-used" },
+      },
+      resolveDeps({ mintToken, createAdapter: jest.fn().mockResolvedValue(ADAPTER) })
+    )
+
+    expect(mintToken).not.toHaveBeenCalled()
+    expect(resolved.session).toMatchObject({
+      connection: "host-keyring",
+      provider: "openai",
+      deployment: { model: "gpt-live-1.2" },
+    })
+    expect(JSON.stringify(resolved)).not.toContain("renderer-secret")
   })
 
   it("omits expiresAt when the provider reports none", async () => {

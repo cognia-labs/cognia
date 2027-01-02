@@ -1,4 +1,4 @@
-//! Native handshake policy for China-region live voice providers.
+//! Native handshake policy for live voice providers that take the account key.
 //!
 //! The renderer supplies only validated deployment metadata and a preallocated
 //! socket handle. Credentials stay in the host keyring and this module permits
@@ -15,6 +15,7 @@ const DOUBAO_ENDPOINT: &str = "wss://openspeech.bytedance.com/api/v3/realtime/di
 const DOUBAO_RESOURCE_ID: &str = "volc.speech.dialog";
 const DOUBAO_APP_KEY: &str = "PlgvMymc7f3tQnJ6";
 const BAIDU_DEFAULT_MODEL: &str = "audio-realtime-near";
+const OPENAI_LIVE_ENDPOINT: &str = "wss://api.openai.com/v1/live/sessions";
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,7 +37,7 @@ struct VoiceLiveRoute {
 
 fn validate_native_provider(provider: &str) -> Result<(), String> {
     match provider {
-        "qwen" | "doubao" | "baidu" => Ok(()),
+        "qwen" | "doubao" | "baidu" | "openai" => Ok(()),
         _ => Err("unsupported native live voice provider".into()),
     }
 }
@@ -58,6 +59,14 @@ fn required_metadata<'a>(label: &str, value: &'a Option<String>) -> Result<&'a s
         .as_deref()
         .ok_or_else(|| format!("{label} is required"))
         .and_then(|value| validated_identifier(label, value))
+}
+
+/// Only GPT-Live needs the key itself. The realtime models of the same account
+/// take a token of a few minutes, which the renderer may hold.
+fn is_openai_live_model(model: &str) -> bool {
+    model
+        .strip_prefix("gpt-live-")
+        .is_some_and(|version| version.starts_with(|first: char| first.is_ascii_digit()))
 }
 
 fn build_voice_live_route(
@@ -112,6 +121,17 @@ fn build_voice_live_route(
             url.query_pairs_mut().append_pair("model", model);
             Ok(VoiceLiveRoute {
                 url: url.into(),
+                headers: HashMap::from([("Authorization".into(), format!("Bearer {credential}"))]),
+            })
+        }
+        "openai" => {
+            // The first message names the model. Here it only decides whether to connect.
+            let model = required_metadata("model", &deployment.model)?;
+            if !is_openai_live_model(model) {
+                return Err(format!("{model} does not connect with the account key"));
+            }
+            Ok(VoiceLiveRoute {
+                url: OPENAI_LIVE_ENDPOINT.into(),
                 headers: HashMap::from([("Authorization".into(), format!("Bearer {credential}"))]),
             })
         }
@@ -221,6 +241,40 @@ mod tests {
             "wss://aip.baidubce.com/ws/2.0/speech/v1/realtime?model=audio-realtime-near"
         );
         assert_eq!(route.headers["Authorization"], "Bearer baidu-secret");
+    }
+
+    #[test]
+    fn openai_opens_only_the_live_endpoint_and_only_for_live_models() {
+        let open = |model: Option<&str>| {
+            build_voice_live_route(
+                "openai",
+                &VoiceLiveDeployment {
+                    model: model.map(Into::into),
+                    ..deployment()
+                },
+                "openai-secret",
+                "00000000-0000-4000-8000-000000000004",
+            )
+        };
+
+        assert!(validate_native_provider("openai").is_ok());
+        for model in ["gpt-live-1", "gpt-live-1.2"] {
+            let route = open(Some(model)).unwrap();
+            assert_eq!(route.url, OPENAI_LIVE_ENDPOINT);
+            assert_eq!(
+                route.headers,
+                HashMap::from([("Authorization".into(), "Bearer openai-secret".into())])
+            );
+        }
+        for model in [
+            None,
+            Some("gpt-realtime-2"),
+            Some("gpt-live-transcribe"),
+            Some("gpt-live-"),
+            Some("gpt-live-1?x=wss://evil.example"),
+        ] {
+            assert!(open(model).is_err(), "{model:?}");
+        }
     }
 
     #[test]

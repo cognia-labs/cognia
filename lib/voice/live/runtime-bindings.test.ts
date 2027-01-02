@@ -34,6 +34,7 @@ function deps(overrides: Record<string, unknown> = {}) {
     ]),
     runReadTool: jest.fn(async () => ({ result: null })),
     runTaskTool: jest.fn(async () => ({ result: { status: "started" } })),
+    decideHandOver: jest.fn(async () => ({ calls: [] })),
     getSession: jest.fn(async () => undefined),
     ...overrides,
   }
@@ -42,7 +43,7 @@ function deps(overrides: Record<string, unknown> = {}) {
 function options(overrides: Record<string, unknown> = {}) {
   return {
     sessionId: "s1",
-    supportsTools: true,
+    usesTools: true,
     policy: {},
     limits: LIMITS,
     taskCall: { callId: "call-1", chatId: () => "s1", ensureChat: async () => "s1" },
@@ -79,6 +80,30 @@ describe("buildLiveVoiceRuntimeBindings", () => {
     expect(d.runReadTool).toHaveBeenCalled()
   })
 
+  it("has a hand-over worked out with the call's tools and the tasks as they stand", async () => {
+    const runTaskTool = jest.fn(async () => ({ result: "Task 1 runs" }))
+    const d = deps({ runTaskTool })
+    const bindings = await buildLiveVoiceRuntimeBindings(
+      options({
+        sessionId: undefined,
+        deps: d,
+        // The call has got its chat since.
+        taskCall: { callId: "call-1", chatId: () => "s2", ensureChat: async () => "s2" },
+      })
+    )
+    const request = { conversation: "User: how is it going", done: [] }
+
+    await expect(bindings.decideHandOver!(request)).resolves.toEqual({ calls: [] })
+    expect(runTaskTool).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1" }),
+      expect.objectContaining({ name: "check_tasks", args: {} })
+    )
+    expect(d.decideHandOver).toHaveBeenCalledWith(
+      { request, tools: bindings.tools, tasks: expect.stringContaining("Task 1 runs") },
+      "s2"
+    )
+  })
+
   it("carries the person's rules through", async () => {
     const policy = {
       toolRules: { search_notes: "allow" as const },
@@ -113,10 +138,11 @@ describe("buildLiveVoiceRuntimeBindings", () => {
 
   it("offers no tools when no candidate provider supports them", async () => {
     const d = deps()
-    const bindings = await buildLiveVoiceRuntimeBindings(options({ supportsTools: false, deps: d }))
+    const bindings = await buildLiveVoiceRuntimeBindings(options({ usesTools: false, deps: d }))
 
     expect(bindings.tools).toBeUndefined()
     expect(bindings.toolExecution).toBeUndefined()
+    expect(bindings.decideHandOver).toBeUndefined()
     expect(d.listReadTools).not.toHaveBeenCalled()
     // Not a degradation: nothing that could use tools was going to get them.
     expect(bindings.toolsUnavailable).toBe(false)

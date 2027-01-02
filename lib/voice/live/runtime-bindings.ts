@@ -23,14 +23,21 @@ import { prepareOwnerHistory } from "@/lib/execution/personal-visibility"
 
 import type { RealtimeToolPolicy } from "./approval"
 import { buildLiveVoiceContextResult, type LiveVoiceContextLimits } from "./context"
+import type { HandOverDecision, HandOverRequest } from "./hand-over"
+import type { HandOverDecisionInput } from "./hand-over-decision"
 import {
+  CHECK_TASKS,
   runVoiceTaskTool,
   VOICE_TASK_TOOL_NAMES,
   VOICE_TASK_TOOLS,
   type VoiceTaskCall,
 } from "./tasks"
 import { mapRealtimeTools, type DroppedTool, type PluginToolEntry } from "./tools"
-import type { RealtimeToolExecutionRequest, RealtimeToolExecutionResult } from "./tool-runtime"
+import {
+  serializeToolOutput,
+  type RealtimeToolExecutionRequest,
+  type RealtimeToolExecutionResult,
+} from "./tool-runtime"
 
 type PermissionMode = NonNullable<AppSettings["permissionMode"]>
 
@@ -40,6 +47,11 @@ export interface LiveVoiceRuntimeDeps {
   /** The tools the model may use by itself in this conversation. */
   listReadTools(sessionId: string): Promise<PluginToolEntry[]>
   runReadTool(request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult>
+  /** Ask the model for background work what a hand-over is about. */
+  decideHandOver(
+    input: Omit<HandOverDecisionInput, "client">,
+    sessionId: string | undefined
+  ): Promise<HandOverDecision>
   getSession(
     sessionId: string
   ): Promise<Pick<ChatSession, "permissionMode" | "workingDir"> | undefined>
@@ -49,12 +61,13 @@ export interface BuildLiveVoiceRuntimeOptions {
   /** Chat session to seed from and to attribute approvals to. */
   sessionId?: string
   /**
-   * Whether ANY candidate this start may connect to supports tools. The
-   * manifest is resolved once for the whole start; each candidate is then
-   * handed the tools only if it supports them itself, so a fallback from a
-   * tool-less provider (Doubao) to one with tools (Qwen, Baidu) keeps them.
+   * Whether the tools are used with ANY candidate this start may connect to
+   * (`usesCallTools`). The manifest is resolved once for the whole start; each
+   * candidate is then handed the tools only if it has a use for them itself, so
+   * a fallback from a tool-less provider (Doubao) to one with tools (Qwen)
+   * keeps them.
    */
-  supportsTools: boolean
+  usesTools: boolean
   policy: RealtimeToolPolicy
   /** App-level fallback permission mode when the session specifies none (AV10). */
   defaultPermissionMode?: PermissionMode | null
@@ -73,6 +86,8 @@ export interface LiveVoiceRuntimeBindings {
     allowedToolNames: ReadonlySet<string>
     execute(request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult>
   }
+  /** For a voice model that hands over and does not say what. */
+  decideHandOver?(request: HandOverRequest): Promise<HandOverDecision>
   contextTranscript?: string
   /** Personal source marks inherited from seeded history messages. */
   inheritedPersonalMarks?: PersonalMarkV1[]
@@ -100,6 +115,21 @@ const defaultDeps: LiveVoiceRuntimeDeps = {
   runReadTool: async (request) => {
     const { runLiveVoiceReadTool } = await import("./read-tools")
     return runLiveVoiceReadTool(request)
+  },
+  decideHandOver: async (input, sessionId) => {
+    const [{ decideHandOver }, { buildUtilityLlmClient }, { getSession }, { getSettings }] =
+      await Promise.all([
+        import("./hand-over-decision"),
+        import("@/lib/ai/generation/utility-client"),
+        import("@/lib/db/sessions"),
+        import("@/lib/db/settings"),
+      ])
+    const client = buildUtilityLlmClient({
+      session: sessionId ? await getSession(sessionId) : null,
+      appSettings: await getSettings(),
+      featureId: "live-voice-hand-over",
+    })
+    return decideHandOver({ ...input, client })
   },
   getSession: async (sessionId) => {
     const { getSession } = await import("@/lib/db/sessions")
@@ -130,7 +160,7 @@ export async function buildLiveVoiceRuntimeBindings(
   // A provider whose tool support is dormant gets none. In a blank chat the
   // call can only hand work over, which gives it a conversation.
   const { sessionId, taskCall } = options
-  if (options.supportsTools) {
+  if (options.usesTools) {
     let readTools: PluginToolEntry[] = []
     try {
       if (sessionId) readTools = await deps.listReadTools(sessionId)
@@ -149,6 +179,16 @@ export async function buildLiveVoiceRuntimeBindings(
       options.policy.permissionMode ?? session?.permissionMode ?? options.defaultPermissionMode
     const cwd = options.policy.cwd ?? session?.workingDir
     const meta = Object.entries(toolMeta)
+
+    const execute = async (request: RealtimeToolExecutionRequest) => {
+      try {
+        return await (VOICE_TASK_TOOL_NAMES.has(request.name)
+          ? deps.runTaskTool(taskCall, request)
+          : deps.runReadTool(request))
+      } catch (cause) {
+        return { error: cause instanceof Error ? cause.message : String(cause) }
+      }
+    }
 
     bindings.tools = tools
     bindings.toolExecution = {
@@ -170,15 +210,18 @@ export async function buildLiveVoiceRuntimeBindings(
         ),
       },
       allowedToolNames: new Set(tools.map((tool) => tool.name)),
-      execute: async (request) => {
-        try {
-          return await (VOICE_TASK_TOOL_NAMES.has(request.name)
-            ? deps.runTaskTool(taskCall, request)
-            : deps.runReadTool(request))
-        } catch (cause) {
-          return { error: cause instanceof Error ? cause.message : String(cause) }
-        }
-      },
+      execute,
+    }
+    bindings.decideHandOver = async (request) => {
+      const chatId = taskCall.chatId() ?? sessionId
+      const tasks = await execute({
+        sessionId: chatId ?? taskCall.callId,
+        callId: "hand-over",
+        name: CHECK_TASKS,
+        args: {},
+        signal: new AbortController().signal,
+      })
+      return deps.decideHandOver({ request, tools, tasks: serializeToolOutput(tasks) }, chatId)
     }
   }
 

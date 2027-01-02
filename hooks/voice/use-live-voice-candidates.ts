@@ -11,7 +11,7 @@ import {
   type LiveVoiceCandidate,
   type LiveVoiceUnavailableReason,
 } from "@/lib/voice/live/session"
-import type { LiveVoiceTransparencyInfo } from "@/lib/voice/live/usage"
+import { describeLiveVoice, type LiveVoiceTransparencyInfo } from "@/lib/voice/live/usage"
 
 export interface LiveVoiceCandidates {
   enabled: boolean
@@ -41,15 +41,12 @@ export function useLiveVoiceCandidates(): LiveVoiceCandidates {
       unavailable: enabled && !first ? explainLiveVoiceUnavailability(settings, deps) : null,
       planned: first
         ? {
-            provider: first.deployment.provider,
-            modelOrResource: first.modelOrResource,
-            region: first.deployment.region,
-            transport: first.capabilities.transport,
-            supportsTools: first.capabilities.supportsTools,
-            supportsContextSeed: first.capabilities.supportsContextSeed !== false,
-            supportsTextInput: first.capabilities.supportsTextInput !== false,
-            supportsPushToTalk: first.capabilities.supportsPushToTalk !== false,
-            supportsNonInterruptingVad: first.capabilities.supportsNonInterruptingVad === true,
+            ...describeLiveVoice({
+              provider: first.deployment.provider,
+              modelOrResource: first.modelOrResource,
+              region: first.deployment.region,
+              capabilities: first.capabilities,
+            }),
             preCall: true,
             toolCount: 0,
           }

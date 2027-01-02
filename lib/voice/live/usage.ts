@@ -9,7 +9,7 @@
  */
 
 import type { Experimental_RealtimeModelV4Usage as RealtimeUsage } from "@ai-sdk/provider"
-import type { LiveVoiceProviderId, LiveVoiceRegion } from "./types"
+import type { LiveVoiceCapabilities, LiveVoiceProviderId, LiveVoiceRegion } from "./types"
 
 export interface LiveVoiceUsageSummary {
   inputTokens: number
@@ -45,6 +45,10 @@ export interface LiveVoiceTransparencyInfo {
   region: LiveVoiceRegion
   transport: "browser" | "native"
   supportsTools: boolean
+  /** It takes no tools: another model works out what it hands over. */
+  handsOver?: boolean
+  /** It hears and speaks at once, so how to interrupt it is no choice of the app. */
+  continuous?: boolean
   supportsContextSeed: boolean
   supportsTextInput: boolean
   supportsPushToTalk?: boolean
@@ -53,6 +57,26 @@ export interface LiveVoiceTransparencyInfo {
   preCall?: boolean
   toolCount: number
   fallback?: LiveVoiceFallbackNotice
+}
+
+/** What a deployment is and can do, as it is shown to the person. */
+export function describeLiveVoice({
+  capabilities,
+  ...where
+}: Pick<LiveVoiceTransparencyInfo, "provider" | "modelOrResource" | "region"> & {
+  capabilities: LiveVoiceCapabilities
+}): Omit<LiveVoiceTransparencyInfo, "preCall" | "toolCount" | "fallback"> {
+  return {
+    ...where,
+    transport: capabilities.transport,
+    supportsTools: capabilities.supportsTools,
+    handsOver: capabilities.handsOver === true,
+    continuous: capabilities.continuous === true,
+    supportsContextSeed: capabilities.supportsContextSeed !== false,
+    supportsTextInput: capabilities.supportsTextInput !== false,
+    supportsPushToTalk: capabilities.supportsPushToTalk !== false,
+    supportsNonInterruptingVad: capabilities.supportsNonInterruptingVad === true,
+  }
 }
 
 export function createEmptyLiveVoiceUsage(): LiveVoiceUsageSummary {

@@ -58,7 +58,7 @@ const TASK_REFERENCE = {
 const OWNER = "cognia-live-voice"
 
 const START = "start_task"
-const CHECK = "check_tasks"
+export const CHECK_TASKS = "check_tasks"
 const TELL = "tell_task"
 const STOP = "stop_task"
 
@@ -89,7 +89,7 @@ export const VOICE_TASK_TOOLS: readonly PluginToolEntry[] = [
     },
   },
   {
-    name: CHECK,
+    name: CHECK_TASKS,
     pluginId: OWNER,
     access: "read",
     description:
@@ -575,7 +575,7 @@ export async function runVoiceTaskTool(
   switch (request.name) {
     case START:
       return acted(await start(call, request))
-    case CHECK:
+    case CHECK_TASKS:
       return { result: await check(call, reference) }
     case TELL:
       return acted(await tell(call, reference, text(request.args.message)))

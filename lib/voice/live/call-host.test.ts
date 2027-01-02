@@ -384,6 +384,53 @@ it("passes on the phase, the usage and the call's own events", async () => {
   expect(onPhase).toHaveBeenLastCalledWith("listening")
 })
 
+it("still records what a call cost that has just ended, and only that one", async () => {
+  const host = newHost()
+  await host.prepare("call-1", conversation)
+  await host.openSession("call-1", { deploymentId: "d1", reconnect: false })
+  await host.end("call-1", { turns, tools: [] })
+  const usage = { kind: "usage", operationKey: "session:1", usage: { seconds: 42 } } as const
+  host.report("call-1", usage)
+  expect(recordUsage).toHaveBeenCalledWith(
+    expect.objectContaining({ callId: "call-1", sessionId: "s1", usage: { seconds: 42 } })
+  )
+
+  await host.prepare("call-2", conversation)
+  host.report("call-1", usage)
+  expect(recordUsage).toHaveBeenCalledTimes(2)
+  host.report("call-0", usage)
+  expect(recordUsage).toHaveBeenCalledTimes(2)
+})
+
+describe("a hand-over", () => {
+  const request = { conversation: "User: how is it going", done: [] }
+
+  it("is worked out here, for the call that runs", async () => {
+    const decideHandOver = jest.fn(async () => ({ say: "Two run." }))
+    buildBindings.mockResolvedValue({
+      tools: [],
+      droppedTools: [],
+      historyUnavailable: false,
+      toolsUnavailable: false,
+      decideHandOver,
+    })
+    const host = newHost()
+    await host.prepare("call-1", conversation)
+
+    await expect(host.decideHandOver("call-1", request)).resolves.toEqual({ say: "Two run." })
+    expect(decideHandOver).toHaveBeenCalledWith(request)
+    await expect(host.decideHandOver("call-0", request)).rejects.toMatchObject({
+      code: "conversation-changed",
+    })
+  })
+
+  it("comes to nothing where the call has no tools", async () => {
+    const host = newHost()
+    await host.prepare("call-1", conversation)
+    await expect(host.decideHandOver("call-1", request)).resolves.toEqual({ calls: [] })
+  })
+})
+
 describe("the desk for the call's tasks", () => {
   const listening = async () => {
     const host = newHost()

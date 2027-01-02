@@ -65,6 +65,16 @@ describe("LiveVoiceControlsPanel", () => {
     expect(props.onEndSession).toHaveBeenCalledTimes(1)
   })
 
+  it("offers no way to interrupt where the model itself decides that", () => {
+    render(
+      <TooltipProvider>
+        <LiveVoiceControlsPanel {...baseProps()} continuous supportsPushToTalk={false} />
+      </TooltipProvider>
+    )
+    expect(screen.getByText("turnControl.continuous")).toBeInTheDocument()
+    expect(screen.queryByTestId("live-voice-interruption-mode")).not.toBeInTheDocument()
+  })
+
   it("disables Push-to-Talk when the active provider does not support it", () => {
     const props = { ...baseProps(), supportsPushToTalk: false }
     render(

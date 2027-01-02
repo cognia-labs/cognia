@@ -1,7 +1,10 @@
 /** @jest-environment jsdom */
+import { estimateTokens } from "@cognia/primitives/token-estimate"
+
 import {
   buildLiveVoiceContext,
   buildLiveVoiceContextEvent,
+  fitLiveVoiceContext,
   type LiveVoiceContextMessage,
 } from "./context"
 
@@ -153,6 +156,50 @@ describe("buildLiveVoiceContextEvent", () => {
     expect(buildLiveVoiceContextEvent("User: hi")).toEqual({
       type: "conversation-item-create",
       item: { type: "text-message", role: "user", text: "User: hi" },
+    })
+  })
+})
+
+describe("fitLiveVoiceContext", () => {
+  const chat = buildLiveVoiceContext(
+    Array.from({ length: 12 }, (_, index) => message("user", `line ${index} of the chat`)),
+    LIMITS
+  )!
+  const [header] = chat.split("\n\n", 1)
+  const total = (transcripts: string[]) =>
+    transcripts.reduce((sum, transcript) => sum + estimateTokens(transcript), 0)
+
+  it("leaves alone what fits", () => {
+    expect(fitLiveVoiceContext([chat, "User: hi"], 5_000)).toEqual({
+      transcripts: [chat, "User: hi"],
+      truncated: false,
+    })
+  })
+
+  it("gives up the oldest lines first, and keeps what says that it is history", () => {
+    const { transcripts, truncated } = fitLiveVoiceContext([chat, "User: hi"], 90)
+
+    expect(truncated).toBe(true)
+    expect(transcripts).toHaveLength(2)
+    expect(transcripts[0].startsWith(header)).toBe(true)
+    expect(transcripts[0]).toContain("line 11")
+    expect(transcripts[0]).not.toContain("line 0 ")
+    expect(transcripts[1]).toBe("User: hi")
+    expect(total(transcripts)).toBeLessThanOrEqual(91)
+  })
+
+  it("cuts a single line that is too long", () => {
+    const { transcripts, truncated } = fitLiveVoiceContext(["User: hi", "字".repeat(4_000)], 100)
+
+    expect(truncated).toBe(true)
+    expect(transcripts.at(-1)).toMatch(/^字+$/)
+    expect(total(transcripts)).toBeLessThanOrEqual(100)
+  })
+
+  it("drops what has no room at all", () => {
+    expect(fitLiveVoiceContext([chat, "User: hi"], estimateTokens("User: hi"))).toEqual({
+      transcripts: ["User: hi"],
+      truncated: true,
     })
   })
 })

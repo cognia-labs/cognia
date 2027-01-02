@@ -46,6 +46,19 @@ describe("LiveVoiceTransparencyBar", () => {
     expect(bar).toHaveTextContent("transparency.toolsCapable")
   })
 
+  it("tells a model that hands work over from one that only talks", () => {
+    const without = { ...BASE_TRANSPARENCY, supportsTools: false }
+    const { rerender } = render(
+      <LiveVoiceTransparencyBar t={t} transparency={{ ...without, handsOver: true }} />
+    )
+    const bar = screen.getByTestId("live-voice-transparency")
+    expect(bar).toHaveTextContent("transparency.handsOver")
+    expect(bar).not.toHaveTextContent("transparency.conversationOnly")
+
+    rerender(<LiveVoiceTransparencyBar t={t} transparency={without} />)
+    expect(bar).toHaveTextContent("transparency.conversationOnly")
+  })
+
   it("renders latency, interruption, reconnect, and token usage pills", () => {
     const metrics: LiveVoiceMetrics = {
       connectDurationMs: 120,

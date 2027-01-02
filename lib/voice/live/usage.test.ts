@@ -1,4 +1,10 @@
-import { applyLiveVoiceUsage, createEmptyLiveVoiceUsage, recordLiveVoiceUsageLedger } from "./usage"
+import { LIVE_VOICE_CAPABILITIES, OPENAI_LIVE_CAPABILITIES } from "./adapter-registry"
+import {
+  applyLiveVoiceUsage,
+  createEmptyLiveVoiceUsage,
+  describeLiveVoice,
+  recordLiveVoiceUsageLedger,
+} from "./usage"
 
 describe("applyLiveVoiceUsage (PG4)", () => {
   it("sums incremental per-response usage across turns", () => {
@@ -118,5 +124,34 @@ describe("recordLiveVoiceUsageLedger (PG4)", () => {
         recordSurfaceUsage,
       })
     ).resolves.toBeUndefined()
+  })
+})
+
+describe("describeLiveVoice", () => {
+  const where = { provider: "openai", modelOrResource: "m", region: "global" } as const
+
+  it("takes for given what a table does not deny", () => {
+    expect(describeLiveVoice({ ...where, capabilities: LIVE_VOICE_CAPABILITIES.openai })).toEqual({
+      ...where,
+      transport: "browser",
+      supportsTools: true,
+      handsOver: false,
+      continuous: false,
+      supportsContextSeed: true,
+      supportsTextInput: true,
+      supportsPushToTalk: true,
+      supportsNonInterruptingVad: true,
+    })
+  })
+
+  it("tells what a model without tools does instead", () => {
+    expect(describeLiveVoice({ ...where, capabilities: OPENAI_LIVE_CAPABILITIES })).toMatchObject({
+      transport: "native",
+      supportsTools: false,
+      handsOver: true,
+      continuous: true,
+      supportsPushToTalk: false,
+      supportsNonInterruptingVad: false,
+    })
   })
 })

@@ -5,7 +5,10 @@ import {
   createLiveAdapter,
   getLiveVoiceCapabilities,
   isLiveVoiceProviderImplemented,
+  isOpenAILiveModel,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  OPENAI_LIVE_CAPABILITIES,
+  OPENAI_LIVE_MODELS,
   resolveDefaultLiveModel,
   resolveDefaultLiveVoice,
   wrapGoogleRealtimeAdapter,
@@ -67,8 +70,30 @@ describe("LIVE_VOICE_CAPABILITIES", () => {
 })
 
 describe("getLiveVoiceCapabilities", () => {
-  it("returns the table entry for a provider", () => {
-    expect(getLiveVoiceCapabilities("openai")).toBe(LIVE_VOICE_CAPABILITIES.openai)
+  it.each(LIVE_VOICE_PROVIDER_IDS)("returns the table entry for %s", (provider) => {
+    expect(getLiveVoiceCapabilities(provider, MODELS[provider])).toBe(
+      LIVE_VOICE_CAPABILITIES[provider]
+    )
+  })
+
+  it("knows that GPT-Live can do other things than the realtime models of the same account", () => {
+    for (const model of ["gpt-live-1", ...OPENAI_LIVE_MODELS]) {
+      expect(getLiveVoiceCapabilities("openai", model)).toBe(OPENAI_LIVE_CAPABILITIES)
+    }
+    expect(OPENAI_LIVE_CAPABILITIES).toMatchObject({
+      supportsTools: false,
+      handsOver: true,
+      supportsPushToTalk: false,
+      supportsMidCallSessionUpdate: false,
+      transport: "native",
+    })
+    // The name of a model means nothing at another provider.
+    expect(getLiveVoiceCapabilities("xai", "gpt-live-1.2")).toBe(LIVE_VOICE_CAPABILITIES.xai)
+  })
+
+  it("does not take the transcription model for a voice", () => {
+    expect(isOpenAILiveModel("gpt-live-transcribe")).toBe(false)
+    expect(isOpenAILiveModel("gpt-realtime-2.1")).toBe(false)
   })
 })
 

@@ -17,6 +17,7 @@ import type { LiveVoiceState } from "@/lib/voice/live/reducer"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 
 const startMock = jest.fn()
+const settleTurnsMock = jest.fn()
 const stopMock = jest.fn()
 const muteMock = jest.fn()
 const setDeviceMock = jest.fn()
@@ -116,6 +117,7 @@ jest.mock("@/lib/voice/live/controller", () => ({
     subscribeInputLevel: () => () => {},
     getInputLevelSnapshot: () => 0.4,
     getToolRecords: () => currentToolRecords,
+    settleTurns: settleTurnsMock,
     start: startMock,
     waitUntilReady: waitUntilReadyMock,
     waitUntilFirstAudioFrame: waitUntilFirstAudioFrameMock,
@@ -262,6 +264,12 @@ jest.mock("@/lib/tts/tts-orchestrator", () => ({
   ttsOrchestrator: { stop: (...args: unknown[]) => stopTTSMock(...args) },
 }))
 
+const recordUsageMock = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/voice/live/usage", () => ({
+  ...jest.requireActual("@/lib/voice/live/usage"),
+  recordLiveVoiceUsageLedger: (...args: unknown[]) => recordUsageMock(...args),
+}))
+
 jest.mock("@/lib/voice/live/runtime-bindings", () => ({
   buildLiveVoiceRuntimeBindings: (...args: unknown[]) => buildBindingsMock(...args),
 }))
@@ -361,6 +369,7 @@ jest.mock("@/components/ai-elements/persona", () => ({
 
 import { LiveVoiceUnavailableError } from "@/lib/voice/live/session"
 import { useWindowQuestion } from "@/lib/automation/window-choice"
+import { OPENAI_LIVE_CAPABILITIES } from "@/lib/voice/live/adapter-registry"
 import { useDesktopChoice } from "@/lib/voice/live/desktop-choice"
 import { VoiceTaskRefusedError } from "@/lib/voice/live/task-refusal"
 
@@ -375,7 +384,7 @@ const RESOLVED = {
     modelOrResource: "gpt-realtime-2.1",
     token: "ek",
     url: "wss://api.openai.com/v1/realtime",
-    capabilities: { inputSampleRate: 24_000, outputSampleRate: 24_000 },
+    capabilities: { supportsTools: true, inputSampleRate: 24_000, outputSampleRate: 24_000 },
   },
   adapter: { specificationVersion: "v4" },
   sessionConfig: { instructions: "be brief", turnDetection: { type: "semantic-vad" } },
@@ -1112,7 +1121,7 @@ describe("LiveVoiceDialog — tools and context", () => {
     expect(buildBindingsMock).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: "chat-1",
-        supportsTools: true,
+        usesTools: true,
         limits: { turnLimit: 12, characterLimit: 16_000 },
       })
     )
@@ -1160,12 +1169,47 @@ describe("LiveVoiceDialog — tools and context", () => {
 
     await user.click(screen.getByLabelText("startLive"))
 
-    expect(buildBindingsMock.mock.calls[0][0].supportsTools).toBe(true)
+    expect(buildBindingsMock.mock.calls[0][0].usesTools).toBe(true)
     expect(resolveSessionMock.mock.calls[0][0].tools).toBeUndefined()
     expect(resolveSessionMock.mock.calls[1][0].tools).toBe(tools)
     expect(createLiveVoiceController).toHaveBeenLastCalledWith(
       expect.objectContaining({ tools, toolExecution })
     )
+  })
+
+  it("gives a model that hands over the tools and somebody who reads what it means", async () => {
+    const capabilities = { ...OPENAI_LIVE_CAPABILITIES }
+    candidatesOverride = [
+      {
+        deployment: { id: "d1", provider: "openai", region: "global", enabled: true },
+        modelOrResource: "gpt-live-1.2",
+        capabilities,
+      },
+    ]
+    resolveSessionMock.mockResolvedValue({
+      ...RESOLVED,
+      session: { ...RESOLVED.session, modelOrResource: "gpt-live-1.2", capabilities },
+    })
+    const tools = [{ type: "function", name: "start_task", parameters: {} }]
+    const toolExecution = { sessionId: "chat-1", policy: {}, execute: jest.fn() }
+    const decideHandOver = jest.fn()
+    buildBindingsMock.mockResolvedValue({
+      tools,
+      toolExecution,
+      decideHandOver,
+      droppedTools: [],
+      historyUnavailable: false,
+      toolsUnavailable: false,
+    })
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+
+    expect(buildBindingsMock.mock.calls[0][0].usesTools).toBe(true)
+    expect(controllerOptions()).toMatchObject({ tools, toolExecution, decideHandOver })
+    expect(screen.getByText("transparency.handsOver")).toBeInTheDocument()
+    expect(screen.getByText("turnControl.continuous")).toBeInTheDocument()
+    expect(screen.queryByTestId("live-voice-interruption-mode")).not.toBeInTheDocument()
   })
 
   it("tells the user what the call started without", async () => {
@@ -1411,6 +1455,35 @@ describe("LiveVoiceDialog — archiving the conversation", () => {
 
     expect(persistFlushMock).toHaveBeenCalledWith([TURNS[0]], [])
     await waitFor(() => expect(screen.queryByText("errors.saveFailed")).not.toBeInTheDocument())
+  })
+
+  it("saves what was only complete when the call ended", async () => {
+    settleTurnsMock.mockImplementationOnce(() => {
+      currentState = { ...currentState, turns: TURNS as never }
+    })
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    await user.click(screen.getByLabelText("end"))
+
+    expect(persistFlushMock.mock.calls.at(-1)?.[0]).toEqual(TURNS)
+  })
+
+  it("books what the call cost to its chat, also when that comes after the end", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    const { onUsage } = controllerOptions()
+    await user.click(screen.getByLabelText("end"))
+    onUsage({ operationKey: "session:1", usage: { seconds: 42 }, mode: "snapshot" })
+
+    expect(recordUsageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationKey: "session:1",
+        sessionId: "chat-1",
+        usage: { seconds: 42 },
+      })
+    )
   })
 
   it("keys the archive by a per-call id that differs between calls", async () => {

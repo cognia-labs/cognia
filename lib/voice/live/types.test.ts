@@ -1,4 +1,4 @@
-import { LIVE_VOICE_PROVIDER_IDS, isLiveVoiceProviderId } from "./types"
+import { LIVE_VOICE_PROVIDER_IDS, isLiveVoiceProviderId, usesCallTools } from "./types"
 
 describe("LIVE_VOICE_PROVIDER_IDS", () => {
   it("covers the six first-wave providers", () => {
@@ -42,4 +42,10 @@ describe("isLiveVoiceProviderId", () => {
     expect(isLiveVoiceProviderId("length")).toBe(false)
     expect(isLiveVoiceProviderId("includes")).toBe(false)
   })
+})
+
+it("uses the tools of a call for a model that takes them, and for one that hands over", () => {
+  expect(usesCallTools({ supportsTools: true })).toBe(true)
+  expect(usesCallTools({ supportsTools: false, handsOver: true })).toBe(true)
+  expect(usesCallTools({ supportsTools: false })).toBe(false)
 })

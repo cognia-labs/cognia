@@ -7,12 +7,7 @@
  */
 
 import { expect, test, type Page, type WebSocketRoute } from "@/tests/e2e/fixtures/test"
-import {
-  readDexieRows,
-  resetCogniaDb,
-  setCogniaSettings,
-  waitForTestGlobals,
-} from "../helpers/db-reset"
+import { readDexieRows, ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
 
 type Provider = "openai" | "google"
 
@@ -144,8 +139,6 @@ async function installBrowserAudio(page: Page, manualFrames: boolean): Promise<v
       webkitAudioContext: MockAudioContext,
       AudioWorkletNode: MockAudioWorkletNode,
     })
-    URL.createObjectURL = () => "blob:cognia-e2e-audio-worklet"
-    URL.revokeObjectURL = () => undefined
   }, manualFrames)
 }
 
@@ -174,11 +167,7 @@ async function configureLiveVoice(
   manualFrames = false
 ): Promise<void> {
   await installBrowserAudio(page, manualFrames)
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await waitForTestGlobals(page, 30_000)
+  await ensureAppMounted(page, { entry: "/", onboarding: "completed" })
   await setCogniaSettings(page, { liveVoice: liveVoiceSettings(providers) })
 
   // Save through the real web keyring UI. Use the in-app route so the unlocked
@@ -292,6 +281,8 @@ async function mockGoogle(page: Page): Promise<{ sockets: WebSocketRoute[] }> {
   return { sockets }
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("web — live voice closed loop", () => {
   test.describe.configure({ timeout: 120_000 })
 
@@ -392,6 +383,94 @@ test.describe("web — live voice closed loop", () => {
     expect(provider.sockets).toHaveLength(2)
   })
 
+  test("answers a task lookup once and rejects denied and unknown tools in one batch", async ({
+    page,
+  }) => {
+    await mockOpenAIToken(page)
+    const provider = await mockOpenAISocket(page)
+    await configureLiveVoice(page, ["openai"])
+    await setCogniaSettings(page, { agentPermissions: { toolRules: { stop_task: "deny" } } })
+    await page.evaluate(() =>
+      window.__cogniaSeedConversation!({ title: "Voice lookups", turns: 1 })
+    )
+    await page.getByText("Voice lookups", { exact: true }).click()
+    await page.getByRole("button", { name: "Start live voice" }).click()
+    const call = page.getByRole("dialog", { name: "Live voice" })
+    await expect(call.getByText("Listening…", { exact: true })).toBeVisible()
+    await expect
+      .poll(() => provider.messages.map((message) => message.type))
+      .toContain("input_audio_buffer.append")
+    expect(provider.messages.find((message) => message.type === "session.update")).toMatchObject({
+      session: {
+        tools: expect.arrayContaining([
+          expect.objectContaining({ name: "check_tasks" }),
+          expect.objectContaining({ name: "stop_task" }),
+        ]),
+      },
+    })
+
+    const socket = provider.sockets[0]
+    const request = (id: string, name: string) =>
+      socket.send(
+        JSON.stringify({
+          type: "response.function_call_arguments.done",
+          response_id: "batch",
+          item_id: `item-${id}`,
+          call_id: id,
+          name,
+          arguments: "{}",
+        })
+      )
+    socket.send(JSON.stringify({ type: "response.created", response: { id: "batch" } }))
+    request("status", "check_tasks")
+    request("status", "check_tasks")
+    request("stop", "stop_task")
+    request("unknown", "unavailable_lookup")
+
+    const outputs = () =>
+      provider.messages.flatMap(({ item }) => {
+        const value = item as { type?: string; call_id: string; output: string } | undefined
+        return value?.type === "function_call_output"
+          ? [{ id: value.call_id, ...JSON.parse(value.output) }]
+          : []
+      })
+    const replies = () => provider.messages.filter((message) => message.type === "response.create")
+    await expect.poll(outputs).toHaveLength(3)
+    expect(outputs()).toEqual(
+      expect.arrayContaining([
+        { id: "status", result: "tasks: []" },
+        { id: "stop", error: "denied by user" },
+        { id: "unknown", error: expect.stringContaining("not available in this session") },
+      ])
+    )
+    await call.getByRole("button", { name: "Minimize to conversation" }).press("Enter")
+    await expect(call).toBeHidden()
+    await page.getByRole("button", { name: "Expand live voice" }).click()
+    await expect(call).toBeVisible()
+    expect(replies()).toHaveLength(0)
+    socket.send(
+      JSON.stringify({ type: "response.done", response: { id: "batch", status: "completed" } })
+    )
+    await expect.poll(replies).toHaveLength(1)
+    socket.send(JSON.stringify({ type: "response.created", response: { id: "answer" } }))
+    socket.send(
+      JSON.stringify({
+        type: "response.output_audio_transcript.done",
+        response_id: "answer",
+        item_id: "answer-item",
+        transcript: "No tasks yet.",
+      })
+    )
+    socket.send(
+      JSON.stringify({ type: "response.done", response: { id: "answer", status: "completed" } })
+    )
+    await expect(call.getByText("No tasks yet.", { exact: true })).toBeVisible()
+    await call.getByRole("button", { name: "End live voice" }).click()
+    await expect(call).toBeHidden()
+    expect(outputs()).toHaveLength(3)
+    expect(replies()).toHaveLength(1)
+  })
+
   test("falls back when the ready provider drops before the first audio frame", async ({
     page,
   }) => {
@@ -401,7 +480,8 @@ test.describe("web — live voice closed loop", () => {
     await configureLiveVoice(page, ["openai", "google"], true)
     await openNewChat(page)
 
-    await page.getByRole("button", { name: "Start live voice" }).click()
+    await page.getByRole("button", { name: "Start live voice" }).press("Enter")
+    await expect(page.getByRole("dialog", { name: "Live voice" })).toBeVisible()
     await expect.poll(() => google.sockets.length).toBe(1)
     // The first provider must fail before ANY microphone frame. Release one
     // only after the fallback capture graph is ready, independent of CPU load.

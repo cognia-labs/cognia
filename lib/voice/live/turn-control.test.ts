@@ -8,7 +8,7 @@ import {
   resolveEffectiveTurnMode,
   withLiveVoiceTurnControlPrefs,
 } from "./turn-control"
-import { getLiveVoiceCapabilities } from "./adapter-registry"
+import { LIVE_VOICE_CAPABILITIES } from "./adapter-registry"
 
 describe("isBackchannelUtterance (PG3)", () => {
   it.each([
@@ -76,7 +76,7 @@ describe("provider-aware turnDetection & interruption options (PG3)", () => {
     expect(
       buildLiveVoiceTurnDetection({
         provider: "openai",
-        capabilities: getLiveVoiceCapabilities("openai"),
+        capabilities: LIVE_VOICE_CAPABILITIES.openai,
         turnMode: "push-to-talk",
       })
     ).toEqual({ type: "disabled" })
@@ -84,18 +84,18 @@ describe("provider-aware turnDetection & interruption options (PG3)", () => {
     expect(
       buildLiveVoiceTurnDetection({
         provider: "xai",
-        capabilities: getLiveVoiceCapabilities("xai"),
+        capabilities: LIVE_VOICE_CAPABILITIES.xai,
         turnMode: "push-to-talk",
       })
     ).toEqual({ type: "disabled" })
 
     // Doubao & Google do not support push-to-talk commit — clamp honestly to VAD.
-    expect(resolveEffectiveTurnMode("push-to-talk", getLiveVoiceCapabilities("doubao"))).toBe("vad")
-    expect(resolveEffectiveTurnMode("push-to-talk", getLiveVoiceCapabilities("google"))).toBe("vad")
+    expect(resolveEffectiveTurnMode("push-to-talk", LIVE_VOICE_CAPABILITIES.doubao)).toBe("vad")
+    expect(resolveEffectiveTurnMode("push-to-talk", LIVE_VOICE_CAPABILITIES.google)).toBe("vad")
     expect(
       buildLiveVoiceTurnDetection({
         provider: "google",
-        capabilities: getLiveVoiceCapabilities("google"),
+        capabilities: LIVE_VOICE_CAPABILITIES.google,
         turnMode: "push-to-talk",
       })
     ).toEqual({ type: "server-vad" })
@@ -105,7 +105,7 @@ describe("provider-aware turnDetection & interruption options (PG3)", () => {
     expect(
       buildLiveVoiceTurnProviderOptions({
         provider: "openai",
-        capabilities: getLiveVoiceCapabilities("openai"),
+        capabilities: LIVE_VOICE_CAPABILITIES.openai,
         turnMode: "vad",
         interruptionMode: "confirm",
       })
@@ -114,7 +114,7 @@ describe("provider-aware turnDetection & interruption options (PG3)", () => {
     expect(
       buildLiveVoiceTurnProviderOptions({
         provider: "baidu",
-        capabilities: getLiveVoiceCapabilities("baidu"),
+        capabilities: LIVE_VOICE_CAPABILITIES.baidu,
         turnMode: "vad",
         interruptionMode: "off",
       })
@@ -123,7 +123,7 @@ describe("provider-aware turnDetection & interruption options (PG3)", () => {
     expect(
       buildLiveVoiceTurnProviderOptions({
         provider: "google",
-        capabilities: getLiveVoiceCapabilities("google"),
+        capabilities: LIVE_VOICE_CAPABILITIES.google,
         turnMode: "vad",
         interruptionMode: "off",
       })
@@ -132,7 +132,7 @@ describe("provider-aware turnDetection & interruption options (PG3)", () => {
     expect(
       buildLiveVoiceTurnProviderOptions({
         provider: "openai",
-        capabilities: getLiveVoiceCapabilities("openai"),
+        capabilities: LIVE_VOICE_CAPABILITIES.openai,
         turnMode: "vad",
         interruptionMode: "immediate",
       })

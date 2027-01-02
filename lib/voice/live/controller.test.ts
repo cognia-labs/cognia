@@ -6,6 +6,9 @@ import type {
 
 import type { MicCapture } from "./capture"
 import { createLiveVoiceController, type LiveVoiceControllerOptions } from "./controller"
+import type { HandOverDecision } from "./hand-over"
+import { liveStartEvent } from "./openai-live-adapter"
+import { decodeDownlinkAudio, encodeUplinkAudio } from "./pcm-codec"
 import { liveVoiceTurnId } from "./reducer"
 import type { LiveVoiceTransport, LiveVoiceTransportOptions } from "./transport"
 import type {
@@ -3275,5 +3278,390 @@ describe("what the app says and hears by itself (ADR-0290)", () => {
     h.reply("r1")
     expect(h.playback.active).toBe(true)
     expect(h.onHeard).toHaveBeenCalledWith({ text: "停掉第二个", overVoice: false })
+  })
+})
+
+describe("with a model for a continuous conversation", () => {
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => jest.useRealTimers())
+
+  const CONTINUOUS: LiveVoiceCapabilities = {
+    ...CAPABILITIES,
+    supportsTools: false,
+    handsOver: true,
+    continuous: true,
+    contextSeedTokens: 5_000,
+    supportsPushToTalk: false,
+    supportsMidCallSessionUpdate: false,
+    supportsNonInterruptingVad: false,
+    repliesOnRequest: false,
+  }
+  const continuous = (over: Partial<PreparedEphemeralRealtimeSession> = {}) =>
+    session({ modelOrResource: "gpt-live-1.2", capabilities: CONTINUOUS, ...over })
+
+  const SOUND = encodeUplinkAudio(new Float32Array(2_400).fill(0.2))
+  const TOOLS = [{ type: "function" as const, name: "start_task", parameters: {} }]
+
+  async function calling(overrides: Partial<LiveVoiceControllerOptions> = {}) {
+    const onHeard = jest.fn()
+    const execute = jest.fn(async (_request: { name: string; args: unknown }) => ({
+      result: "Task 1 runs",
+      effect: { done: true, what: "started" as const, task: 1 },
+    }))
+    const decideHandOver = jest.fn<
+      Promise<HandOverDecision>,
+      [Parameters<NonNullable<LiveVoiceControllerOptions["decideHandOver"]>>[0]]
+    >()
+    const h = harness({
+      session: continuous(),
+      sessionConfig: { tools: TOOLS },
+      onHeard,
+      decideHandOver,
+      toolExecution: {
+        sessionId: "chat-1",
+        policy: { toolRules: { start_task: "allow" } },
+        execute,
+      },
+      ...overrides,
+    })
+    const connect = async () => {
+      h.hooks.onOpen?.()
+      h.emitServer({ type: "session-started" })
+      await jest.advanceTimersByTimeAsync(0)
+      h.getCapture()?.emit([0.1], 0.1)
+    }
+    await h.controller.start()
+    await connect()
+    let at = 0
+    const words = (speaker: "user" | "assistant", delta: string) => {
+      h.emitServer({ type: "transcript-fragment", speaker, delta, startMs: at, endMs: at + 300 })
+      at += 300
+    }
+    return {
+      ...h,
+      onHeard,
+      execute,
+      decideHandOver,
+      connect,
+      pass: (ms: number) => jest.advanceTimersByTimeAsync(ms),
+      voice(text: string) {
+        h.emitServer({ type: "audio-chunk", delta: SOUND })
+        words("assistant", text)
+      },
+      person: (text: string) => words("user", text),
+      /** What was said to the model, and how. */
+      told: () =>
+        h.transport.sent.flatMap((sent) =>
+          sent.type === "context-append"
+            ? [
+                {
+                  how: (sent.providerOptions?.openai as { channel: string }).channel,
+                  text: sent.content,
+                  to: sent.delegationId,
+                },
+              ]
+            : []
+        ),
+      turns: () => h.controller.getSnapshot().turns.map(({ role, text }) => `${role}: ${text}`),
+    }
+  }
+
+  it("tells it everything at the start, and listens once that is acknowledged", async () => {
+    const h = harness({
+      session: continuous(),
+      sessionConfig: { instructions: "Be brief." },
+      contextTranscript: "Earlier: hello",
+    })
+    await h.controller.start()
+    h.hooks.onOpen?.()
+    await jest.advanceTimersByTimeAsync(0)
+
+    expect(h.transport.sent).toEqual([
+      liveStartEvent({ instructions: "Be brief." }, ["Earlier: hello"]),
+    ])
+    expect(h.getCapture()).toBeNull()
+
+    h.emitServer({ type: "session-started" })
+    await jest.advanceTimersByTimeAsync(0)
+    expect(h.getCapture()?.started).toBe(true)
+    expect(h.controller.getSnapshot().phase).toBe("listening")
+  })
+
+  it("shortens the history to what it takes, and says so", async () => {
+    const h = harness({
+      session: continuous({ capabilities: { ...CONTINUOUS, contextSeedTokens: 10 } }),
+      contextTranscript: `${"old line\n".repeat(50)}the last line`,
+    })
+    await h.controller.start()
+    h.hooks.onOpen?.()
+    await jest.advanceTimersByTimeAsync(0)
+
+    const sent = JSON.stringify(h.transport.sent[0])
+    expect(sent).toContain("the last line")
+    expect(sent.match(/old line/g)?.length ?? 0).toBeLessThan(10)
+    expect(h.controller.getSnapshot().contextTruncated).toBe(true)
+  })
+
+  it("makes turns of what both sides say", async () => {
+    const h = await calling()
+    h.person("fix the login")
+    expect(h.controller.getSnapshot().userDraft).toBe("fix the login")
+    await h.pass(900)
+    h.voice("Sure.")
+    await h.pass(1_300)
+    h.playback.drain()
+    await h.pass(900)
+
+    expect(h.turns()).toEqual(["user: fix the login", "assistant: Sure."])
+    expect(h.playback.queued).toEqual([SOUND])
+    expect(h.controller.getSnapshot().phase).toBe("listening")
+    expect(h.onHeard).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "fix the login", overVoice: false })
+    )
+    // It has no turns to ask for, end or cut.
+    const types = new Set(h.transport.sent.map(({ type }) => type))
+    expect([...types].sort()).toEqual(["input-audio-append", "session-start"])
+  })
+
+  it("keeps sending sound while the microphone is shut", async () => {
+    const h = await calling()
+    h.controller.setMuted(true)
+    const sent = () => h.transport.eventsOfType("input-audio-append")
+    const before = sent().length
+    await h.pass(1_000)
+
+    const silence = sent().slice(before)
+    expect(silence.length).toBeGreaterThan(2)
+    const seconds = silence.reduce(
+      (sum, sent) =>
+        sum + decodeDownlinkAudio((sent as unknown as { audio: string }).audio).length / 24_000,
+      0
+    )
+    expect(seconds).toBeGreaterThan(0.75)
+    expect(seconds).toBeLessThan(1.05)
+
+    await h.controller.stop()
+    const after = sent().length
+    await h.pass(1_000)
+    expect(sent()).toHaveLength(after)
+  })
+
+  it("passes typed words on, and says what the app has to say", async () => {
+    const h = await calling()
+    expect(h.controller.sendTextMessage('use "main"')).toBe(true)
+    expect(h.told()).toEqual([
+      {
+        how: "thinking",
+        text: String.raw`The user typed "use \"main\"". Reply aloud now.`,
+        to: null,
+      },
+    ])
+    h.voice("All right.")
+    await h.pass(1_300)
+    h.playback.drain()
+
+    const end = h.controller.announce("a", "Task 1 is finished")
+    await h.pass(1_600)
+    expect(h.told().at(-1)).toEqual({ how: "instructions", text: "Task 1 is finished", to: null })
+    h.voice("Task one is finished.")
+    await h.pass(1_300)
+    h.playback.drain()
+    await expect(end).resolves.toMatchObject({ end: "told", said: "Task one is finished." })
+  })
+
+  it("does not take an answer to the person for its announcement", async () => {
+    const h = await calling()
+    const end = h.controller.announce("a", "Task 1 is finished")
+    await h.pass(1_600)
+    h.person("wait")
+
+    await expect(end).resolves.toMatchObject({ end: "unsaid" })
+  })
+
+  it("is told to be quiet, and stays so until somebody speaks", async () => {
+    const h = await calling()
+    h.voice("First I will")
+    h.controller.silence()
+    await h.pass(400)
+    expect(h.playback.interrupts).toBeGreaterThan(0)
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(1)
+
+    const heard = h.playback.queued.length
+    h.voice(" and then")
+    await h.pass(400)
+    h.voice(" and also")
+    expect(h.playback.queued).toHaveLength(heard)
+
+    await h.pass(1_000)
+    h.person("go on")
+    h.voice("Very well.")
+    expect(h.playback.queued.length).toBeGreaterThan(heard)
+  })
+
+  describe("handing over", () => {
+    it("has it worked out, does it, and tells the model what came of it", async () => {
+      const h = await calling()
+      h.decideHandOver
+        .mockResolvedValueOnce({
+          calls: [{ tool: "start_task", arguments: { title: "Login" } }],
+        })
+        .mockResolvedValueOnce({ say: "Task one has started." })
+      h.person("fix the login")
+      h.emitServer({ type: "delegation-created", delegationId: "item_1", offsetMs: 300 })
+      await h.pass(1_000)
+
+      expect(h.execute).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "start_task", args: { title: "Login" } })
+      )
+      expect(h.decideHandOver.mock.calls[0][0].conversation).toContain("User: fix the login")
+      expect(h.decideHandOver.mock.calls[1][0].done[0].output).toContain("Task 1 runs")
+      expect(h.told()).toEqual([{ how: "commentary", text: "Task one has started.", to: "item_1" }])
+      expect(h.controller.getToolRecords()).toEqual([
+        expect.objectContaining({ name: "start_task", status: "completed" }),
+      ])
+      // The result goes to the small model. This one cannot take it.
+      expect(h.transport.eventsOfType("conversation-item-create")).toEqual([])
+    })
+
+    it("lets it be known, and not said, after a stop", async () => {
+      const h = await calling()
+      h.decideHandOver.mockResolvedValueOnce({ say: "Two tasks run." })
+      h.person("how is it going")
+      h.emitServer({ type: "delegation-created", delegationId: "item_1", offsetMs: 300 })
+      h.controller.silence()
+      await h.pass(1_000)
+
+      expect(h.told().at(-1)).toEqual({ how: "thinking", text: "Two tasks run.", to: "item_1" })
+    })
+
+    it("does not act on what the app took care of itself", async () => {
+      const h = await calling()
+      h.person("stop")
+      await h.pass(1_700)
+      h.emitServer({ type: "delegation-created", delegationId: "item_1", offsetMs: 300 })
+      await h.pass(3_000)
+
+      expect(h.onHeard).toHaveBeenCalledWith(expect.objectContaining({ command: "stop" }))
+      expect(h.decideHandOver).not.toHaveBeenCalled()
+    })
+
+    it("says so when nothing can be handed over", async () => {
+      const h = await calling({ toolExecution: undefined })
+      h.emitServer({ type: "delegation-created", delegationId: "item_1", offsetMs: 300 })
+
+      expect(h.told()).toEqual([
+        expect.objectContaining({
+          how: "commentary",
+          to: "item_1",
+          text: expect.stringMatching(/only talk/),
+        }),
+      ])
+    })
+  })
+
+  it("stays in the call when a command was refused", async () => {
+    const h = await calling()
+    h.emitServer({ type: "error", message: "content is too long", code: "invalid_request" })
+
+    expect(h.errors).toEqual([])
+    expect(h.controller.getSnapshot().phase).toBe("listening")
+  })
+
+  it("ends for good when the content rules ended it", async () => {
+    const reconnectSession = jest.fn()
+    const h = await calling({ reconnectSession })
+    h.emitServer({ type: "session-closed", reason: "content", usage: { seconds: 5 } })
+    await h.pass(5_000)
+
+    expect(h.errors).toHaveLength(1)
+    expect(h.controller.getSnapshot().phase).toBe("error")
+    expect(reconnectSession).not.toHaveBeenCalled()
+  })
+
+  it("goes on in a new session, told what was said, and adds up what both cost", async () => {
+    const onUsage = jest.fn()
+    const h = await calling({
+      onUsage,
+      sleep: async () => undefined,
+      reconnectSession: jest.fn(async () => ({
+        session: continuous(),
+        adapter: adapter(),
+        sessionConfig: { tools: TOOLS },
+      })),
+    })
+    h.voice("Task one runs.")
+    await h.pass(400)
+    h.person("and the")
+    h.emitServer({ type: "session-usage", usage: { seconds: 60 } })
+    h.emitServer({ type: "session-closed", reason: "expired", usage: { seconds: 90 } })
+    h.transport.closed = null
+    await h.pass(100)
+    await h.connect()
+
+    const starts = h.transport.eventsOfType("session-start")
+    expect(starts).toHaveLength(2)
+    expect(JSON.stringify(starts[1])).toContain("Task one runs.")
+    expect(JSON.stringify(starts[1])).toContain("and the")
+
+    h.emitServer({ type: "session-usage", usage: { seconds: 30 } })
+    expect(h.controller.getSnapshot().usage?.seconds).toBe(120)
+    expect(onUsage).toHaveBeenCalledWith({
+      operationKey: "session:1",
+      usage: { seconds: 90 },
+      mode: "snapshot",
+    })
+    expect(onUsage).toHaveBeenLastCalledWith({
+      operationKey: "session:2",
+      usage: { seconds: 30 },
+      mode: "snapshot",
+    })
+  })
+
+  describe("hanging up", () => {
+    it("waits a moment for what the call cost", async () => {
+      const onUsage = jest.fn()
+      const h = await calling({ onUsage })
+      await h.controller.stop()
+      expect(h.transport.sent.at(-1)).toEqual({ type: "session-close" })
+      expect(h.transport.closed).toBeNull()
+      expect(h.controller.getSnapshot().phase).toBe("idle")
+
+      h.emitServer({ type: "session-closed", reason: "close_requested", usage: { seconds: 42 } })
+      expect(onUsage).toHaveBeenCalledWith({
+        operationKey: "session:1",
+        usage: { seconds: 42 },
+        mode: "snapshot",
+      })
+      expect(h.transport.closed).toMatchObject({ code: 1000 })
+    })
+
+    it("does not wait for ever", async () => {
+      const h = await calling()
+      await h.controller.stop()
+      await h.pass(5_000)
+
+      expect(h.transport.closed).toMatchObject({ code: 1000 })
+    })
+
+    it("keeps what was said last", async () => {
+      const h = await calling()
+      h.voice("Goodbye.")
+      await h.pass(400)
+      h.person("bye")
+      h.controller.settleTurns()
+
+      expect(h.turns()).toEqual(["assistant: Goodbye.", "user: bye"])
+    })
+
+    it("keeps an answer that came right behind the question behind it", async () => {
+      const h = await calling()
+      h.person("bye")
+      await h.pass(100)
+      h.voice("Goodbye.")
+      await h.pass(400)
+      h.controller.settleTurns()
+
+      expect(h.turns()).toEqual(["user: bye", "assistant: Goodbye."])
+    })
   })
 })

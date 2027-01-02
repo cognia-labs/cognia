@@ -5,7 +5,7 @@ description: "A live voice model looks things up by itself and hands everything 
 
 # ADR 0290 — A call talks, and tasks do the work
 
-**Status:** Accepted. Calls, their tasks and the work on the desktop are built (§1 to §10, and the pet card in §11). Providers without tools (§11) follow. `docs/plans/2026-12-31-live-voice-agent.md` is the plan.
+**Status:** Accepted. Built: calls, their tasks, the work on the desktop, and handing over from a provider without tools. `docs/plans/2026-12-31-live-voice-agent.md` is the plan.
 **Date:** 2026-12-31
 **Amends:** [ADR-0288](./0288-a-person-accepts-the-attempt-they-saw) (§11 and §13, what counts as a person's start)
 **Related:** [ADR-0075](./0075-voice-tts-subsystem) (voice), [ADR-0204](./0204-a-project-coordinator-runs-threads-in-the-background) (where a thread runs), [ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings) (unattended runs), [ADR-0273](./0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation) (§11, a call from the pet card)
@@ -58,6 +58,8 @@ One model could also do all of it in one conversation. In a public benchmark of 
 9. **Hanging up stops no task.** A task that a restart of the app cut off is marked as interrupted and is never sent again by itself.
 10. **There is one way out to the provider.** The result of a tool, the state of a task and an error all pass the same check. It reads the output as a whole, with the names of its fields, because a secret may be spread over several values. It redacts personal data and secrets or withholds the text, leaves out images and other bytes, and cuts what is too long. What the person typed and the check refused is reported to them. Nothing else is sent in its place.
 11. **What a provider cannot do is filled in, not pretended.** A provider that takes no tools can still hand over work: a small model reads the transcript and tells a question, a new task, an addition and a stop apart. A call from the pet card has the same abilities with a smaller view.
+    - The small model names the tools and the app runs them, with the same checks as for a voice model that calls them itself. When it is not clear what is wanted, it asks, and nothing is started. One hand-over starts, changes or stops something once. What the ones before it did stands in the transcript, so that nothing said once is done twice.
+    - GPT-Live is the first such provider. It also hears and speaks at once and has no turns, so the app finds the turns itself, from the pauses. It cannot be held to talk, and how to interrupt it is no setting.
 
 ## Considered options
 

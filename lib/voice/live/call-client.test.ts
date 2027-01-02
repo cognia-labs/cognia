@@ -34,6 +34,7 @@ function setup(candidates: LiveVoiceCallCandidate[], failing: Record<number, Err
     decideTool: jest.fn(async () => ({ approved: true })),
     runTool: jest.fn(async () => ({ result: 1 })),
     cancelTool: jest.fn(),
+    decideHandOver: jest.fn(async () => ({ say: "Which one?" })),
     report: jest.fn(),
     onPrompt: jest.fn((listener: (id: string) => void) => {
       prompts.add(listener)
@@ -229,6 +230,19 @@ describe("the running controller", () => {
     expect(call.link.runTool).toHaveBeenCalledWith("tc1")
     toolExecution!.approvals!.cancel("tc1")
     expect(call.link.cancelTool).toHaveBeenCalledWith("tc1")
+  })
+
+  it("has what is handed over worked out in the main window", async () => {
+    const handsOver = { capabilities: { supportsTools: false, handsOver: true } }
+    const call = setup([candidate("d1", handsOver)])
+    const connected = await call.connect()
+    expect(connected.missing).toMatchObject({ tools: true, droppedTools: 2 })
+
+    const { decideHandOver, toolExecution } = call.controllers[0].options
+    expect(toolExecution).toBeDefined()
+    const request = { conversation: "User: stop it", done: [] }
+    await expect(decideHandOver!(request)).resolves.toEqual({ say: "Which one?" })
+    expect(call.link.decideHandOver).toHaveBeenCalledWith(request)
   })
 
   it("restores the same deployment, and reports usage and events", async () => {

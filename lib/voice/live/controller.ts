@@ -66,7 +66,20 @@ import {
   type MediaStreamLike,
   type MicCaptureOptions,
 } from "./capture"
-import { buildLiveVoiceContextEvent, type LiveVoiceContextLimits } from "./context"
+import {
+  buildLiveVoiceContextEvent,
+  fitLiveVoiceContext,
+  type LiveVoiceContextLimits,
+} from "./context"
+import { ContinuousTurns } from "./continuous-turns"
+import {
+  HandOvers,
+  splitLiveText,
+  type HandOverCall,
+  type HandOverDecision,
+  type HandOverRequest,
+} from "./hand-over"
+import { liveContextEvent, liveStartEvent } from "./openai-live-adapter"
 import { createStreamingResampler, encodeUplinkAudio, type StreamingResampler } from "./pcm-codec"
 import {
   LiveVoicePlayback,
@@ -107,8 +120,9 @@ import {
   type LiveVoiceInterruptionMode,
   type LiveVoiceTurnMode,
 } from "./turn-control"
-import type { PreparedRealtimeSession } from "./types"
+import { usesCallTools, type PreparedRealtimeSession } from "./types"
 import { applyLiveVoiceUsage, createEmptyLiveVoiceMetrics } from "./usage"
+import { loggers } from "@cognia/logging"
 import type { TelemetryEventName } from "@/lib/telemetry/events/catalog"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 
@@ -136,6 +150,16 @@ const WORDS_SETTLED_MS = 800
 const GIVEN_UP_AFTER_MS = 10_000
 /** After a "stop" the app says nothing by itself for a while. */
 const SILENCE_AFTER_STOP_MS = 10_000
+/** A continuous model stands still without sound, so a gap as long as this is filled. */
+const UPLINK_GAP_MS = 200
+const UPLINK_CHECK_MS = 100
+/** A computer that slept does not send all it missed. */
+const UPLINK_FILL_MAX_MS = 1_000
+/** How long a hung-up session is waited for, which tells last what it cost. */
+const FAREWELL_MS = 5_000
+
+const NOTHING_TO_HAND_TO =
+  "Nothing can be started, stopped or looked up in this call. It can only talk."
 
 /**
  * How an announcement ended: `told` to its end, `interrupted` before that,
@@ -237,6 +261,8 @@ export interface LiveVoiceControllerOptions {
     allowedToolNames?: ReadonlySet<string>
     execute(request: RealtimeToolExecutionRequest): Promise<RealtimeToolExecutionResult>
   }
+  /** Say what a hand-over is about, for a model that hands over instead of using tools. */
+  decideHandOver?(request: HandOverRequest): Promise<HandOverDecision>
   /**
    * Rendered transcript of the conversation so far, injected once the socket
    * opens and before the microphone does. Already screened by the caller.
@@ -399,12 +425,26 @@ export class LiveVoiceController {
     onSuspensionChange: () => this.applyMicrophoneMute(),
     cancelResponse: () => {
       if (!this.assistantResponseActive) return
+      // Its reply holds no call that a result could go on with.
+      if (this.turns) return this.bargeIn()
       this.heldResponseId = this.assistantResponseId
       this.transport?.send({ type: "response-cancel" })
     },
     interruptPlayback: () => this.interruptPlayback(),
   })
   private toolRuntime: RealtimeToolRuntime | null = null
+  /** Finds the turns for a model that has none. */
+  private turns: ContinuousTurns | null = null
+  private handOvers: HandOvers | null = null
+  /** What the tools of a hand-over answered, by call. */
+  private readonly handedOver = new Map<string, { output: string; acted: boolean }>()
+  private uplinkTimer: ReturnType<typeof setInterval> | null = null
+  /** When audio was last sent. */
+  private uplinkAt = 0
+  /** Seconds the connections before this one were billed for. */
+  private secondsBefore = 0
+  /** Hung up, and waited for to tell what they cost. */
+  private readonly farewells = new Map<LiveVoiceTransport, (usage?: { seconds: number }) => void>()
   private readonly track: LiveVoiceTrack
 
   constructor(private readonly options: LiveVoiceControllerOptions) {
@@ -504,6 +544,17 @@ export class LiveVoiceController {
           gate: this.gate,
           send: (event) => {
             if (!this.transportReadyForUplink) return
+            if (
+              this.handOvers &&
+              event.type === "conversation-item-create" &&
+              event.item.type === "function-call-output"
+            ) {
+              const { callId, output } = event.item
+              // The runtime writes its record of a call right before it sends the output.
+              const acted = this.getToolRecords().at(-1)?.effect !== undefined
+              this.handedOver.set(callId, { output, acted })
+              return
+            }
             if (event.type === "response-create") this.askForReply("results")
             else this.transport?.send(event)
           },
@@ -520,8 +571,39 @@ export class LiveVoiceController {
         })
       : null
 
+    const { continuous, handsOver, outputSampleRate } = this.activeSession.capabilities
+    this.turns = continuous
+      ? new ContinuousTurns({
+          sampleRate: outputSampleRate,
+          emit: (event) => this.handleServerEvent(event),
+          onSpeech: (overVoice) => {
+            // It waits until the person has spoken, and may be said to them then or not.
+            if (this.telling?.responseId === null) this.endTelling("interrupted")
+            this.noteSpeech(overVoice)
+          },
+          now: this.options.now,
+        })
+      : null
+    this.uplinkTimer = continuous ? setInterval(() => this.fillUplinkGap(), UPLINK_CHECK_MS) : null
+    const { decideHandOver, contextTranscript } = this.options
+    this.handOvers =
+      handsOver && this.toolRuntime && decideHandOver
+        ? new HandOvers({
+            turns: () => this.state.turns,
+            earlier: contextTranscript,
+            draft: () => this.state.assistantDraft,
+            personSpeaks: () => this.turns?.personSpeaks ?? false,
+            settleWords: () => this.turns?.settleWords(),
+            screen: screenLiveVoiceText,
+            decide: decideHandOver,
+            run: (callId, call) => this.runHandedOver(callId, call),
+            reply: (id, text, how) => this.answerHandOver(id, text, how),
+            now: this.options.now,
+          })
+        : null
+
     this.playback = createPlayback({
-      sampleRate: this.activeSession.capabilities.outputSampleRate,
+      sampleRate: outputSampleRate,
       outputDeviceId: this.options.outputDeviceId,
       onError: (error) => this.fail(error),
       onEnded: () => this.handlePlaybackEnded(),
@@ -703,12 +785,31 @@ export class LiveVoiceController {
       turns: [...this.state.turns, { id: turnId, role: "user", text: screened }],
     })
 
-    this.transport.send({
-      type: "conversation-item-create",
-      item: { type: "text-message", role: "user", text: screened },
-    })
+    this.sendText(screened, "person")
     this.askForReply("turn")
     return true
+  }
+
+  private sendText(text: string, from: "person" | "app"): void {
+    if (!this.activeSession.capabilities.continuous) {
+      this.transport?.send({
+        type: "conversation-item-create",
+        item: { type: "text-message", role: "user", text },
+      })
+      return
+    }
+    const pieces = splitLiveText(text)
+    for (const [index, piece] of pieces.entries()) {
+      const more = index < pieces.length - 1
+      this.transport?.send(
+        from === "app"
+          ? liveContextEvent("instructions", piece)
+          : liveContextEvent(
+              "thinking",
+              `The user typed ${JSON.stringify(piece)}${more ? " and goes on." : ". Reply aloud now."}`
+            )
+      )
+    }
   }
 
   /**
@@ -738,7 +839,7 @@ export class LiveVoiceController {
   silence(): void {
     if (!this.started) return
     this.silentUntil = (this.options.now ?? Date.now)() + SILENCE_AFTER_STOP_MS
-    this.skipReply()
+    this.dropReply()
   }
 
   /**
@@ -747,9 +848,24 @@ export class LiveVoiceController {
    */
   skipReply(): void {
     if (!this.started) return
+    this.handOvers?.dealtWithByApp()
+    this.dropReply()
+  }
+
+  /** The call is about to end: take what was said last into its turns. */
+  settleTurns(): void {
+    if (!this.turns) return
+    this.turns.settleWords()
+    this.turns.settleReply()
+    this.commitPendingAssistantFinal()
+  }
+
+  private dropReply(): void {
     this.clearPendingSoftInterruption()
     this.replyOwed = null
     this.dropNextReply =
+      // It speaks when it wants to, so one can come at any time.
+      this.activeSession.capabilities.continuous === true ||
       this.replyAsked !== null ||
       this.heardTurn !== null ||
       (this.activeSession.capabilities.repliesOnRequest === false &&
@@ -896,6 +1012,7 @@ export class LiveVoiceController {
     for (const entry of this.announcements.splice(0)) entry.settle({ end: "unsaid", said: "" })
     this.clearStallTimer()
     this.takeWords()
+    this.endContinuous()
     // Invalidate before tearing anything down: a tool still running must not be
     // able to send its result into whatever session replaces this one, and its
     // gate release must not unmute that session's microphone.
@@ -917,7 +1034,7 @@ export class LiveVoiceController {
     this.playback = null
     const transport = this.transport
     this.transport = null
-    transport?.close(1000, "client ended session")
+    if (transport) this.sayFarewell(transport)
     this.reconnecting = null
     this.setInputLevel(0)
     this.setState(createInitialLiveVoiceState())
@@ -926,9 +1043,73 @@ export class LiveVoiceController {
 
   // ── Internals ───────────────────────────────────────────────────────
 
+  /** A session that is billed by the second tells what it cost when it is closed. */
+  private sayFarewell(transport: LiveVoiceTransport): void {
+    const close = () => transport.close(1000, "client ended session")
+    if (!this.activeSession.capabilities.continuous || !transport.isOpen) return close()
+    const operationKey = `session:${this.connectionCount}`
+    const end = (usage?: { seconds: number }) => {
+      if (!this.farewells.delete(transport)) return
+      clearTimeout(timer)
+      if (usage) this.options.onUsage?.({ operationKey, usage, mode: "snapshot" })
+      close()
+    }
+    const timer = setTimeout(end, FAREWELL_MS)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    this.farewells.set(transport, end)
+    transport.send({ type: "session-close" })
+  }
+
+  private endContinuous(): void {
+    if (this.uplinkTimer !== null) clearInterval(this.uplinkTimer)
+    this.uplinkTimer = null
+    this.turns?.reset()
+    this.turns = null
+    this.handOvers?.reset()
+    this.handOvers = null
+    this.handedOver.clear()
+  }
+
+  /** Send silence for the time the microphone sent nothing: muted, held or gone. */
+  private fillUplinkGap(): void {
+    if (!this.transport?.isOpen || !this.transportReadyForUplink) return
+    const now = (this.options.now ?? Date.now)()
+    const gapMs = now - this.uplinkAt
+    if (gapMs < UPLINK_GAP_MS) return
+    this.uplinkAt = now
+    const { inputSampleRate } = this.activeSession.capabilities
+    const samples = Math.round((Math.min(gapMs, UPLINK_FILL_MAX_MS) / 1000) * inputSampleRate)
+    this.transport.send({
+      type: "input-audio-append",
+      audio: encodeUplinkAudio(new Float32Array(samples)),
+    })
+  }
+
+  /** Undefined when the call was cut off, and nobody waits for the answer. */
+  private async runHandedOver(
+    callId: string,
+    { tool, arguments: args }: HandOverCall
+  ): Promise<{ output: string; acted: boolean } | undefined> {
+    await this.toolRuntime?.handleToolCall({
+      callId,
+      name: tool,
+      arguments: JSON.stringify(args),
+    })
+    const answer = this.handedOver.get(callId)
+    this.handedOver.delete(callId)
+    return answer
+  }
+
+  private answerHandOver(id: string, text: string, how: "aloud" | "silent"): void {
+    // After a "stop" it is only to be known, for when the person asks.
+    const aloud = how === "aloud" && (this.options.now ?? Date.now)() >= this.silentUntil
+    if (aloud) this.dropNextReply = false
+    this.transport?.send(liveContextEvent(aloud ? "commentary" : "thinking", text, id))
+  }
+
   /** Bind execution strictly to the active connection's advertised tool list (AV11). */
   private resolveAdvertisedToolNames(): ReadonlySet<string> | undefined {
-    if (!this.activeSession.capabilities.supportsTools) return new Set<string>()
+    if (!usesCallTools(this.activeSession.capabilities)) return new Set<string>()
     if (this.activeSessionConfig?.tools !== undefined) {
       return new Set(this.activeSessionConfig.tools.map((tool) => tool.name))
     }
@@ -1004,17 +1185,38 @@ export class LiveVoiceController {
   private async handleOpen(): Promise<void> {
     const config = this.activeSessionConfig ?? this.buildSessionUpdateConfig()
     assertLiveVoicePayloadPiiSafe(config)
-    this.transport?.send({ type: "session-update", config })
+    this.transport?.send(
+      this.activeSession.capabilities.continuous
+        ? liveStartEvent(config, this.contextSeeds())
+        : { type: "session-update", config }
+    )
   }
 
-  private seedProviderContext(): void {
-    // Seed the conversation before the microphone opens, so the model is
-    // already oriented on the user's first word rather than a sentence later.
-    if (this.activeSession.capabilities.supportsContextSeed === false) return
+  /**
+   * What the provider is told of the conversation so far, before the microphone
+   * opens, so the model is already oriented on the user's first word rather
+   * than a sentence later.
+   */
+  private contextSeeds(): string[] {
+    const { supportsContextSeed, contextSeedTokens } = this.activeSession.capabilities
+    if (supportsContextSeed === false) return []
+    let { seeds, truncated } = this.collectContextSeeds()
+    if (contextSeedTokens !== undefined) {
+      const fitted = fitLiveVoiceContext(seeds, contextSeedTokens)
+      seeds = fitted.transcripts
+      truncated ||= fitted.truncated
+    }
+    if (truncated && !this.state.contextTruncated) {
+      this.setState({ ...this.state, contextTruncated: true })
+    }
+    return seeds
+  }
+
+  private collectContextSeeds(): { seeds: string[]; truncated: boolean } {
     const { contextTranscript } = this.options
+    const seeds: string[] = []
     if (this.connectionCount === 1) {
-      if (contextTranscript) this.transport?.send(buildLiveVoiceContextEvent(contextTranscript))
-      return
+      return { seeds: contextTranscript ? [contextTranscript] : [], truncated: false }
     }
 
     // A Gemini connection that resumed a checkpoint by handle already holds the
@@ -1067,10 +1269,10 @@ export class LiveVoiceController {
       if (remainingChars <= 0) {
         truncated = true
       } else if (contextTranscript.length > remainingChars) {
-        this.transport?.send(buildLiveVoiceContextEvent(contextTranscript.slice(0, remainingChars)))
+        seeds.push(contextTranscript.slice(0, remainingChars))
         truncated = true
       } else {
-        this.transport?.send(buildLiveVoiceContextEvent(contextTranscript))
+        seeds.push(contextTranscript)
       }
     }
 
@@ -1078,12 +1280,9 @@ export class LiveVoiceController {
       // RealtimeModelV4 only accepts user-authored client text. Send one
       // explicitly labelled transcript rather than forging assistant items;
       // drafts and pending tool state never enter `state.turns`.
-      this.transport?.send(buildLiveVoiceContextEvent(completedTranscript))
+      seeds.push(completedTranscript)
     }
-
-    if (truncated && !this.state.contextTruncated) {
-      this.setState({ ...this.state, contextTruncated: true })
-    }
+    return { seeds, truncated }
   }
 
   private async finishProviderReadiness(expectedTransport: LiveVoiceTransport): Promise<void> {
@@ -1100,7 +1299,11 @@ export class LiveVoiceController {
         readiness.reject(cancelled())
         return
       }
-      this.seedProviderContext()
+      if (!this.activeSession.capabilities.continuous) {
+        for (const seed of this.contextSeeds()) {
+          this.transport?.send(buildLiveVoiceContextEvent(seed))
+        }
+      }
       if (!this.capture) {
         await this.openMicrophone(expectedTransport)
         // Hung up or disconnected while the microphone was starting (AV02):
@@ -1347,10 +1550,7 @@ export class LiveVoiceController {
     const { id, text, settle } = this.announcements.shift()!
     this.telling = { id, settle, responseId: null, audible: false, said: "" }
     this.dropNextReply = false
-    this.transport?.send({
-      type: "conversation-item-create",
-      item: { type: "text-message", role: "user", text },
-    })
+    this.sendText(text, "app")
     this.askForReply("turn")
     this.setState({ ...this.state, phase: "thinking" })
   }
@@ -1382,12 +1582,15 @@ export class LiveVoiceController {
     return this.playback?.state === "playing" || this.playback?.state === "paused"
   }
 
+  /** The voice is to be heard, or was within this time. */
+  private wasVoiceAudible(withinMs: number): boolean {
+    return this.isVoiceAudible() || (this.options.now ?? Date.now)() - this.voiceEndedAt < withinMs
+  }
+
   /** The person begins to speak, or the first words of it arrive. */
-  private noteSpeech(tailMs: number): void {
+  private noteSpeech(overVoice: boolean): void {
     this.dropNextReply = false
     this.unanswered = true
-    const overVoice =
-      this.isVoiceAudible() || (this.options.now ?? Date.now)() - this.voiceEndedAt < tailMs
     // Speech whose words never came may have been the app's own, so it stays in doubt.
     this.utterance = this.newUtterance(overVoice || this.utterance?.overVoice === true)
   }
@@ -1411,13 +1614,16 @@ export class LiveVoiceController {
   }
 
   private hear(transcript: string): void {
-    if (!this.utterance) this.noteSpeech(VOICE_TAIL_BEFORE_WORDS_MS)
+    if (!this.utterance) this.noteSpeech(this.wasVoiceAudible(VOICE_TAIL_BEFORE_WORDS_MS))
     const began = this.utterance!
     this.utterance = null
     const text = screenLiveVoiceText(transcript)
     if (!text) return
     const command = spokenCommand(text)
-    if (command === "stop" || command === "quiet") this.silence()
+    if (command === "stop" || command === "quiet") {
+      this.silence()
+      this.handOvers?.dealtWithByApp()
+    }
     this.options.onHeard?.({ text, ...began, ...(command ? { command } : {}) })
   }
 
@@ -1456,12 +1662,14 @@ export class LiveVoiceController {
       { type: "input-audio-append", audio: encodeUplinkAudio(payload) },
       { keep: this.pushToTalkActive }
     )
+    this.uplinkAt = (this.options.now ?? Date.now)()
     this.resolveFirstAudioFrame()
   }
 
+  /** `expectedTransport` is absent for what {@link ContinuousTurns} makes of the events. */
   private handleServerEvent(
     event: RealtimeServerEvent,
-    expectedTransport: LiveVoiceTransport
+    expectedTransport?: LiveVoiceTransport
   ): void {
     // Permanently ignore late/out-of-order events for responses cancelled on
     // this connection even after a newer response has started (AV04).
@@ -1483,6 +1691,11 @@ export class LiveVoiceController {
         this.dropNextReply = false
         this.bargeIn()
         this.settleReply()
+        if (this.turns) {
+          // It may start over. Only the person, the app or time ends the silence.
+          this.dropNextReply = true
+          this.watchForStall()
+        }
         return
       }
     } else if (this.suppressAssistantOutput && this.isAssistantOutputEvent(event)) {
@@ -1500,10 +1713,16 @@ export class LiveVoiceController {
       }
     }
 
-    const providerReady =
-      (this.activeSession.provider === "google" && event.type === "session-created") ||
-      (this.activeSession.provider !== "google" && event.type === "session-updated")
-    if (providerReady) void this.finishProviderReadiness(expectedTransport)
+    const readyEvent = this.activeSession.capabilities.continuous
+      ? "session-started"
+      : this.activeSession.provider === "google"
+        ? "session-created"
+        : "session-updated"
+    const providerReady = event.type === readyEvent
+    if (providerReady && expectedTransport) {
+      this.uplinkAt = (this.options.now ?? Date.now)()
+      void this.finishProviderReadiness(expectedTransport)
+    }
 
     // Never jump to "listening" before provider config ACK and microphone
     // capture have actually completed (AV02).
@@ -1540,7 +1759,7 @@ export class LiveVoiceController {
         this.playback?.endTurn()
         break
       case "speech-started": {
-        this.noteSpeech(VOICE_TAIL_MS)
+        this.noteSpeech(this.wasVoiceAudible(VOICE_TAIL_MS))
         // What was asked for before would begin over the person, who gets a reply to this.
         if (
           this.replyAsked !== null &&
@@ -1613,6 +1832,8 @@ export class LiveVoiceController {
           this.pendingAudibleEouAt = this.lastEndOfUtteranceAt
         }
         if (!unfinished) {
+          // A reply that ended before these words did stands before them, played to its end or not.
+          if (this.turns) this.commitPendingAssistantFinal()
           this.setState(
             reduceLiveVoiceServerEvent(this.state, event, { turnScope: this.turnScope() })
           )
@@ -1622,8 +1843,15 @@ export class LiveVoiceController {
             return
           }
         }
-        if (!this.utterance) this.noteSpeech(VOICE_TAIL_BEFORE_WORDS_MS)
-        if (!this.assistantResponseActive) this.watchForStall()
+        if (!this.utterance) this.noteSpeech(this.wasVoiceAudible(VOICE_TAIL_BEFORE_WORDS_MS))
+        if (!this.assistantResponseActive) {
+          this.watchForStall()
+          if (this.turns) {
+            // The last word that came is the nearest to an end of speech there is.
+            this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
+            this.pendingAudibleEouAt = this.lastEndOfUtteranceAt
+          }
+        }
         if (!unfinished) return
         break
       }
@@ -1684,6 +1912,16 @@ export class LiveVoiceController {
         if (isBenignCancelNotActiveError(event) && this.transport?.isOpen) {
           return
         }
+        if (this.turns && this.transportReadyForUplink) {
+          // It refuses a command and goes on. When it cannot go on, it closes.
+          const { code } = classifyLiveVoiceError(new Error(event.message), { stage: "provider" })
+          loggers.chat.warn("live-voice.command-refused", {
+            code: event.code,
+            message: event.message,
+          })
+          this.track("voice.error", { provider: this.activeSession.provider, code })
+          return
+        }
         const asked = this.replyAsked
         this.replyAsked = null
         // The reply that was to be dropped is not made at all.
@@ -1704,12 +1942,32 @@ export class LiveVoiceController {
         }
         return
       }
+      case "audio-chunk":
+        this.turns?.hearVoice(event)
+        return
+      case "transcript-fragment":
+        this.turns?.readWords(event)
+        return
+      case "delegation-created":
+        if (this.handOvers) this.handOvers.begin(event.delegationId)
+        else this.answerHandOver(event.delegationId, NOTHING_TO_HAND_TO, "aloud")
+        return
       case "session-usage":
-        this.recordUsage(`session:${this.connectionCount}`, event.usage, "snapshot")
-        break
-      case "session-closed":
-        this.recordUsage(`session:${this.connectionCount}`, event.usage, "snapshot")
-        break
+        this.recordSessionUsage(event.usage)
+        return
+      case "session-closed": {
+        this.recordSessionUsage(event.usage)
+        if (event.reason === "content") {
+          this.fail(
+            new Error("The provider ended the call because of its content rules"),
+            "provider"
+          )
+          return
+        }
+        this.transport?.close(1000, "provider ended session")
+        this.handleClose()
+        return
+      }
       case "custom":
         this.handleCustomEvent(event)
         break
@@ -1768,6 +2026,8 @@ export class LiveVoiceController {
    */
   private bargeIn(): void {
     this.clearPendingSoftInterruption()
+    // One that only its end was missing from was heard, and stays in the history.
+    this.turns?.settleReply()
     const playback = this.playback
     if (!playback) return
 
@@ -1793,6 +2053,7 @@ export class LiveVoiceController {
     // response.cancel causes providers like Qwen to return an error (BV24).
     if (wasResponseActive) {
       this.transport?.send({ type: "response-cancel" })
+      this.turns?.cut()
     }
 
     // Read before interrupting — `interrupt()` rewinds the played clock.
@@ -1842,6 +2103,10 @@ export class LiveVoiceController {
    * whenever a socket closes or is replaced (AV03, AV06).
    */
   private resetConnectionState(): void {
+    // The next connection is told what was said, up to the last word.
+    this.settleTurns()
+    this.turns?.reset()
+    this.handOvers?.reset()
     this.transportReadyForUplink = false
     this.clearPendingSoftInterruption()
     this.cancelPushToTalk()
@@ -1970,10 +2235,12 @@ export class LiveVoiceController {
       adapter: this.activeAdapter,
       onServerEvent: (event) => {
         if (this.transport === transport) this.handleServerEvent(event, transport)
+        else if (event.type === "session-closed") this.farewells.get(transport)?.(event.usage)
       },
       onOpen: () => {
         if (this.transport !== transport) return
         this.connectionCount++
+        this.secondsBefore = this.state.usage?.seconds ?? 0
         void this.handleOpen().catch((cause) => {
           const error = cause instanceof Error ? cause : new Error(String(cause))
           this.started = false
@@ -1985,6 +2252,7 @@ export class LiveVoiceController {
       },
       onClose: () => {
         if (this.transport === transport) this.handleClose()
+        else this.farewells.get(transport)?.()
       },
       onError: (error) => {
         if (this.transport === transport) this.fail(error, "provider")
@@ -2278,6 +2546,18 @@ export class LiveVoiceController {
     if (!nextUsage || nextUsage === this.state.usage) return
     this.setState({ ...this.state, usage: nextUsage })
     this.options.onUsage?.({ operationKey, usage, mode })
+  }
+
+  /** Each connection counts its seconds from zero. */
+  private recordSessionUsage(usage: { seconds: number }): void {
+    const total = { seconds: this.secondsBefore + usage.seconds }
+    const next = applyLiveVoiceUsage(this.state.usage, total, "snapshot")
+    if (next) this.setState({ ...this.state, usage: next })
+    this.options.onUsage?.({
+      operationKey: `session:${this.connectionCount}`,
+      usage,
+      mode: "snapshot",
+    })
   }
 
   private updateMetrics(patch: Partial<NonNullable<LiveVoiceState["metrics"]>>): void {

@@ -27,6 +27,8 @@ import {
   requestRealtimeToolApproval,
 } from "./approval"
 import type {
+  LiveVoiceCallHandOver,
+  LiveVoiceCallHandOverDecision,
   LiveVoiceCallOrder,
   LiveVoiceCallPlan,
   LiveVoiceCallReport,
@@ -51,6 +53,7 @@ import {
 import { tasksOfCall, type NumberedTask } from "./tasks"
 import type { RealtimeToolExecutionResult } from "./tool-runtime"
 import { resolveEffectiveTurnMode, type LiveVoiceTurnMode } from "./turn-control"
+import { usesCallTools } from "./types"
 import { recordLiveVoiceUsageLedger } from "./usage"
 
 export interface LiveVoiceCallHostDeps {
@@ -79,6 +82,11 @@ export interface LiveVoiceCallHost {
   /** Run a call this host approved, with the arguments it approved. */
   runTool(callId: string, toolCallId: string): Promise<RealtimeToolExecutionResult>
   cancelTool(callId: string, toolCallId: string): void
+  /** Find out what the voice model handed over. It runs nothing. */
+  decideHandOver(
+    callId: string,
+    request: LiveVoiceCallHandOver
+  ): Promise<LiveVoiceCallHandOverDecision>
   save(callId: string, transcript: LiveVoiceCallTranscript): Promise<void>
   report(callId: string, report: LiveVoiceCallReport): void
   /** Hang up and save. Rejects when saving failed; calling again retries it. */
@@ -169,6 +177,8 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
   let current: Call | null = null
   /** Bumped when a call begins or ends, so a slow preparation knows it is stale. */
   let generation = 0
+  /** The call that ended last: what it cost may be told after that. */
+  let ended: Pick<Call, "id" | "sessionId" | "provider"> | null = null
   /** Transcripts of ended calls that could not be saved yet. */
   const unsaved = new Map<string, LiveVoiceTurnPersister>()
 
@@ -186,6 +196,7 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
   const release = (call: Call) => {
     generation += 1
     if (current === call) current = null
+    ended = { id: call.id, sessionId: call.sessionId, provider: call.provider }
     for (const toolCallId of [...call.toolCalls.keys()]) cancelToolCall(call, toolCallId)
     call.releaseFocus()
     call.leaveDesktop()
@@ -276,7 +287,7 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
         const permissionMode = deps.permissionMode(sessionId)
         const bindings = await buildLiveVoiceRuntimeBindings({
           sessionId,
-          supportsTools: candidates.some((candidate) => candidate.capabilities.supportsTools),
+          usesTools: candidates.some(({ capabilities }) => usesCallTools(capabilities)),
           policy: {
             toolRules: settings?.agentPermissions?.toolRules,
             alwaysAllowTools: settings?.alwaysAllowTools,
@@ -317,7 +328,7 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
             region: deployment.region,
             capabilities,
             turnMode: resolveEffectiveTurnMode(prefs.turnMode, capabilities),
-            tools: capabilities.supportsTools ? (bindings.tools ?? []) : [],
+            tools: usesCallTools(capabilities) ? (bindings.tools ?? []) : [],
           })),
           ...(bindings.contextTranscript ? { contextTranscript: bindings.contextTranscript } : {}),
           contextLimits: limits,
@@ -354,7 +365,7 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
             deployments: [candidate.deployment],
           },
           instructions: call.instructions,
-          tools: candidate.capabilities.supportsTools ? call.bindings.tools : undefined,
+          tools: usesCallTools(candidate.capabilities) ? call.bindings.tools : undefined,
           apiKeys: speechProviderKeys(),
           ...(resumptionHandle ? { resumptionHandle } : {}),
           turnMode: resolveEffectiveTurnMode(call.turnMode, candidate.capabilities),
@@ -452,11 +463,29 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
       if (current?.id === callId) cancelToolCall(current, toolCallId)
     },
 
+    async decideHandOver(callId, request) {
+      const { bindings } = callOf(callId)
+      if (!bindings.decideHandOver) return { calls: [] }
+      return bindings.decideHandOver(request)
+    },
+
     async save(callId, { turns, tools }) {
       await callOf(callId).persister?.append(turns, tools)
     },
 
     report(callId, report) {
+      if (report.kind === "usage") {
+        const billed = current?.id === callId ? current : ended
+        if (billed?.id !== callId || !billed.provider) return
+        void recordLiveVoiceUsageLedger({
+          callId,
+          operationKey: report.operationKey,
+          sessionId: billed.sessionId,
+          ...billed.provider,
+          usage: report.usage,
+        })
+        return
+      }
       const call = current
       if (call?.id !== callId) return
       switch (report.kind) {
@@ -473,16 +502,6 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
           return
         case "stop":
           call.desk?.stop()
-          return
-        case "usage":
-          if (!call.provider) return
-          void recordLiveVoiceUsageLedger({
-            callId,
-            operationKey: report.operationKey,
-            sessionId: call.sessionId,
-            ...call.provider,
-            usage: report.usage,
-          })
           return
         case "event":
           if (isVoiceEvent(report.name)) void trackEvent(report.name, report.attributes as never)

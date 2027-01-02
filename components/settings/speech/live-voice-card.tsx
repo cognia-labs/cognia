@@ -21,7 +21,9 @@ import { speechSettingsView, useSpeechSettingsView } from "@/lib/speech/settings
 import { DEFAULT_LIVE_VOICE_SETTINGS, type LiveVoiceSettings } from "@cognia/agent-config-types"
 import {
   IMPLEMENTED_LIVE_VOICE_PROVIDERS,
+  isOpenAILiveModel,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  OPENAI_LIVE_MODELS,
   resolveDefaultLiveModel,
   resolveDefaultLiveVoice,
 } from "@/lib/voice/live/adapter-registry"
@@ -177,6 +179,7 @@ export function LiveVoiceCard() {
           available.map((provider) => {
             const deployment = deploymentFor(provider)
             const descriptor = LIVE_VOICE_PROVIDER_DESCRIPTORS[provider]
+            const liveModels = provider === "openai" && isTauri()
             return (
               <Surface
                 className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
@@ -258,9 +261,19 @@ export function LiveVoiceCard() {
                                 model: event.target.value.trim() ? event.target.value : undefined,
                               })
                             }
+                            list={liveModels ? `live-voice-${provider}-models` : undefined}
                             placeholder={resolveDefaultLiveModel(provider, deployment.voice)}
                             value={deployment.model ?? ""}
                           />
+                          {liveModels && (
+                            <datalist id={`live-voice-${provider}-models`}>
+                              {[resolveDefaultLiveModel(provider), ...OPENAI_LIVE_MODELS].map(
+                                (model) => (
+                                  <option key={model} value={model} />
+                                )
+                              )}
+                            </datalist>
+                          )}
                         </div>
                       )}
                       {descriptor.fields.includes("voice") && (
@@ -287,6 +300,10 @@ export function LiveVoiceCard() {
                         </div>
                       )}
                     </div>
+                    {provider === "openai" &&
+                      (liveModels || isOpenAILiveModel(deployment.model ?? "")) && (
+                        <p className="text-xs text-muted-foreground">{t("continuousHint")}</p>
+                      )}
                   </div>
                 )}
               </Surface>

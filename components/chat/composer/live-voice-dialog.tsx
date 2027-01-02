@@ -96,8 +96,12 @@ import {
 } from "@/lib/voice/live/turn-control"
 import { VoiceTaskRefusedError } from "@/lib/voice/live/task-refusal"
 import { startVoiceTask } from "@/lib/voice/live/task-start"
-import type { LiveVoiceProviderId } from "@/lib/voice/live/types"
-import { recordLiveVoiceUsageLedger, type LiveVoiceTransparencyInfo } from "@/lib/voice/live/usage"
+import { usesCallTools, type LiveVoiceProviderId } from "@/lib/voice/live/types"
+import {
+  describeLiveVoice,
+  recordLiveVoiceUsageLedger,
+  type LiveVoiceTransparencyInfo,
+} from "@/lib/voice/live/usage"
 import { DEFAULT_LIVE_VOICE_SETTINGS } from "@cognia/agent-config-types"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
@@ -462,6 +466,7 @@ export function LiveVoiceDialog() {
   )
 
   const endSession = useCallback(() => {
+    controllerRef.current?.settleTurns()
     startGenerationRef.current++
     startingRef.current = false
 
@@ -656,7 +661,7 @@ export function LiveVoiceDialog() {
         : newChat?.draft.permissionMode
       const bindings = await buildLiveVoiceRuntimeBindings({
         sessionId: boundCallSessionId ?? undefined,
-        supportsTools: candidates.some((candidate) => candidate.capabilities.supportsTools),
+        usesTools: candidates.some(({ capabilities }) => usesCallTools(capabilities)),
         policy: {
           toolRules: agentPermissions?.toolRules,
           alwaysAllowTools,
@@ -675,8 +680,8 @@ export function LiveVoiceDialog() {
       assertStartActive()
 
       let resolved: Awaited<ReturnType<typeof resolveLiveVoiceSession>> | null = null
-      let connectedCandidate: (typeof candidates)[number] | null = null
       let connectedToolCount = 0
+      let billedChatId = boundCallSessionId
       const skippedProviders: LiveVoiceProviderId[] = []
       const skippedReasons: string[] = []
       let lastError: unknown
@@ -685,10 +690,9 @@ export function LiveVoiceDialog() {
         let microphoneOpened = false
         let candidatePersister: LiveVoiceTurnPersister | null = null
         let candidateStage: "capture" | "provider" = "provider"
-        const candidateTools = candidate.capabilities.supportsTools ? bindings.tools : undefined
-        const candidateToolExecution = candidate.capabilities.supportsTools
-          ? bindings.toolExecution
-          : undefined
+        const withTools = usesCallTools(candidate.capabilities)
+        const candidateTools = withTools ? bindings.tools : undefined
+        const candidateToolExecution = withTools ? bindings.toolExecution : undefined
         const lockedSettings = liveVoiceSettings
           ? {
               ...liveVoiceSettings,
@@ -762,12 +766,15 @@ export function LiveVoiceDialog() {
             },
             tools: candidateTools,
             toolExecution: candidateToolExecution,
+            decideHandOver: bindings.decideHandOver,
             contextTranscript: bindings.contextTranscript,
             onUsage: ({ operationKey, usage }) => {
+              // The last figure of a call can come after it was hung up.
+              if (activeCallIdRef.current === callId) billedChatId = callSessionIdRef.current
               void recordLiveVoiceUsageLedger({
                 callId,
                 operationKey,
-                sessionId: callSessionIdRef.current ?? undefined,
+                sessionId: billedChatId ?? undefined,
                 provider: initial.session.provider,
                 model: initial.session.modelOrResource,
                 usage,
@@ -821,7 +828,6 @@ export function LiveVoiceDialog() {
             await controllerInstance.waitUntilFirstAudioFrame()
             assertStartActive()
           }
-          connectedCandidate = candidate
           connectedToolCount = candidateTools?.length ?? 0
           break
         } catch (error) {
@@ -857,7 +863,7 @@ export function LiveVoiceDialog() {
           }
         }
       }
-      if (!next || !resolved || !connectedCandidate) {
+      if (!next || !resolved) {
         failureStage = lastErrorStage
         throw lastError ?? new Error("No live voice provider connected")
       }
@@ -867,17 +873,9 @@ export function LiveVoiceDialog() {
       })
       if (boundCallSessionId) deskRef.current.at(boundCallSessionId)
 
+      const { provider, modelOrResource, region, capabilities } = resolved.session
       setTransparency({
-        provider: resolved.session.provider,
-        modelOrResource: resolved.session.modelOrResource,
-        region: resolved.session.region,
-        transport: resolved.session.capabilities.transport,
-        supportsTools: resolved.session.capabilities.supportsTools,
-        supportsContextSeed: resolved.session.capabilities.supportsContextSeed !== false,
-        supportsTextInput: resolved.session.capabilities.supportsTextInput !== false,
-        supportsPushToTalk: resolved.session.capabilities.supportsPushToTalk !== false,
-        supportsNonInterruptingVad:
-          resolved.session.capabilities.supportsNonInterruptingVad === true,
+        ...describeLiveVoice({ provider, modelOrResource, region, capabilities }),
         preCall: false,
         toolCount: connectedToolCount,
         ...(skippedProviders.length > 0
@@ -885,10 +883,9 @@ export function LiveVoiceDialog() {
           : {}),
       })
 
-      const toolsMatter = connectedCandidate.capabilities.supportsTools
+      const toolsMatter = usesCallTools(capabilities)
       const historyUnsupported =
-        connectedCandidate.capabilities.supportsContextSeed === false &&
-        Boolean(bindings.contextTranscript)
+        capabilities.supportsContextSeed === false && Boolean(bindings.contextTranscript)
       const missing: LiveVoiceDegradation = {
         history: bindings.historyUnavailable || historyUnsupported,
         tools: toolsMatter && bindings.toolsUnavailable,
@@ -1579,6 +1576,7 @@ export function LiveVoiceDialog() {
               outputDevices={outputDevices}
               pushToTalkActive={Boolean(state.pushToTalkActive)}
               supportsPushToTalk={supportsPushToTalk}
+              continuous={displayTransparency?.continuous === true}
               switchingMic={switchingMic}
               t={t}
             />

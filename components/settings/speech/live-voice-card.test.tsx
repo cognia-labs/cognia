@@ -310,6 +310,37 @@ describe("LiveVoiceCard — the model of a chosen voice", () => {
   })
 })
 
+describe("LiveVoiceCard — the models of OpenAI", () => {
+  const openai = (model?: string) => ({
+    enabled: true,
+    deployments: [{ ...enabledDeployment(), ...(model ? { model } : {}) }],
+  })
+  const offered = () =>
+    [...document.querySelectorAll("datalist option")].map((option) => option.getAttribute("value"))
+
+  it("offers GPT-Live on the desktop, and says what is different with it", () => {
+    mockIsTauri.mockReturnValue(true)
+    currentLiveVoice = openai()
+    render(<LiveVoiceCard />)
+
+    expect(offered()).toEqual(["gpt-realtime-2.1", "gpt-live-1.2", "gpt-live-1.1"])
+    const field = screen.getByLabelText("model")
+    expect(field.getAttribute("list")).toBe(document.querySelector("datalist")!.id)
+    expect(screen.getByText("continuousHint")).toBeInTheDocument()
+  })
+
+  it("does not offer it where it cannot run, but explains one that is set", () => {
+    currentLiveVoice = openai()
+    const { rerender } = render(<LiveVoiceCard />)
+    expect(offered()).toEqual([])
+    expect(screen.queryByText("continuousHint")).not.toBeInTheDocument()
+
+    currentLiveVoice = openai("gpt-live-1.2")
+    rerender(<LiveVoiceCard />)
+    expect(screen.getByText("continuousHint")).toBeInTheDocument()
+  })
+})
+
 describe("LiveVoiceCard — primary provider", () => {
   it("cannot be chosen before a provider is enabled", () => {
     render(<LiveVoiceCard />)
