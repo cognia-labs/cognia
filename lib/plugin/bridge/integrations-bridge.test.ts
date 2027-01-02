@@ -22,11 +22,15 @@ import {
   finishedIntegrationActionJob,
 } from "@/lib/integrations/action-runner"
 import { listServiceConnections } from "@/lib/db/external-services"
-import { getIntegrationAccount } from "@/lib/db/integrations"
+import {
+  findIntegrationActionJobByIdempotencyKey,
+  getIntegrationAccount,
+} from "@/lib/db/integrations"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import { authorizeExternalCapability } from "@/lib/external-services/grants"
 
 jest.mock("@/lib/db/integrations", () => ({
+  findIntegrationActionJobByIdempotencyKey: jest.fn(),
   getIntegrationAccount: jest.fn(async () => undefined),
   isIntegrationActionJobTerminal:
     jest.requireActual("@/lib/db/integrations").isIntegrationActionJobTerminal,
@@ -373,6 +377,40 @@ describe("Integration manifest bridge", () => {
         retryable: true,
         timeoutMs: 0,
       })
+    })
+
+    it("tells the workflow what its job did when the step has no result", async () => {
+      await register([integration("example", [action("send")])])
+      const find = (job?: Record<string, unknown>, params = { accountId: "acct-1" } as object) => {
+        jest
+          .mocked(findIntegrationActionJobByIdempotencyKey)
+          .mockResolvedValue(job && ({ id: "job-1", ...job } as never))
+        return getExecutor("example-delivery.action.send" as never, 1)!.findOutcome!({
+          params,
+          runId: "wr-1",
+          stepId: "send",
+          stepKey: "outer[1]/send",
+        } as never)
+      }
+      await expect(find({ status: "succeeded" })).resolves.toMatchObject({
+        state: "done",
+        result: { output: { id: "job-1" } },
+      })
+      expect(findIntegrationActionJobByIdempotencyKey).toHaveBeenLastCalledWith(
+        "acct-1",
+        "wr-1:outer[1]/send"
+      )
+      for (const [job, state] of [
+        [{ status: "deadlettered", remoteOutcome: "unknown" }, "unknown"],
+        [{ status: "cancelled", remoteOutcome: "unknown" }, "unknown"],
+        [{ status: "failed" }, "not-done"],
+        // After a restart the step joins these again instead of ending the run.
+        [{ status: "awaiting_approval" }, "not-done"],
+        [{ status: "retry_wait", remoteOutcome: "unknown" }, "not-done"],
+        [undefined, "not-done"],
+      ] as const)
+        await expect(find(job)).resolves.toEqual({ state })
+      await expect(find({ status: "succeeded" }, {})).resolves.toEqual({ state: "not-done" })
     })
 
     it("gives two integrations of one plugin their own node for the same action", async () => {

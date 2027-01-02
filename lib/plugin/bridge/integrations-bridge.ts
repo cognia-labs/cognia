@@ -10,6 +10,7 @@ import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin
 import type { PluginTool, PluginToolContext } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginNodeContext } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
+import type { WorkflowStepFinding } from "@cognia/plugin-contract/types/workflow/visual"
 import { createWorkflowAPI } from "@/lib/plugin/core/context"
 import {
   integrationToolName,
@@ -27,7 +28,11 @@ import {
   extractCapabilityResourceScopes,
 } from "@/lib/external-services/grants"
 import { listCapabilityGrants, listServiceConnections } from "@/lib/db/external-services"
-import { getIntegrationAccount, isIntegrationActionJobTerminal } from "@/lib/db/integrations"
+import {
+  findIntegrationActionJobByIdempotencyKey,
+  getIntegrationAccount,
+  isIntegrationActionJobTerminal,
+} from "@/lib/db/integrations"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 
@@ -205,6 +210,37 @@ function workflowNodeKinds(definitions: PluginIntegrationDef[]): Map<Integration
   return kinds
 }
 
+/** The key of a step's job. `stepKey` names one round of a loop, where `stepId` is shared. */
+function stepJobKey(
+  call: { idempotencyKey?: string },
+  context: Pick<PluginNodeContext, "runId" | "stepKey" | "stepId">
+): string {
+  return call.idempotencyKey ?? `${context.runId}:${context.stepKey ?? context.stepId}`
+}
+
+/**
+ * What a step that ended without a result left behind, going by its job. A job
+ * the service may have applied ends the run: no error setting of the step may
+ * turn that into a result before somebody has looked.
+ */
+async function findStepJob(
+  context: PluginNodeContext,
+  fields: HostFields
+): Promise<WorkflowStepFinding> {
+  // Without an account the step never had a job.
+  if (!context.params[fields.account]) return { state: "not-done" }
+  const call = readCall(context.params, fields, "workflow")
+  const job = await findIntegrationActionJobByIdempotencyKey(
+    call.accountId,
+    stepJobKey(call, context)
+  )
+  if (job?.status === "succeeded") return { state: "done", result: { output: job } }
+  // A step that runs again joins a job that is still open.
+  const unknown =
+    job && isIntegrationActionJobTerminal(job.status) && job.remoteOutcome === "unknown"
+  return { state: unknown ? "unknown" : "not-done" }
+}
+
 /**
  * Wait for a step's job to end and take its result. A job that a person has to
  * release keeps the step waiting, like an approval step does; anything but
@@ -379,6 +415,7 @@ export async function registerIntegrationsForPlugin(
           // the job it already has. The job limits its own attempts; a step
           // that waits for a person has no limit of its own.
           retryable: true,
+          findOutcome: (context) => findStepJob(context, fields),
           timeoutMs: 0,
           execute: async (context) => {
             const call = readCall(context.params, fields, "workflow")
@@ -403,9 +440,7 @@ export async function registerIntegrationsForPlugin(
                 accountId: call.accountId,
                 actionId: action.id,
                 input: call.input,
-                // `stepKey` names one round of a loop, where `stepId` is shared.
-                idempotencyKey:
-                  call.idempotencyKey ?? `${context.runId}:${context.stepKey ?? context.stepId}`,
+                idempotencyKey: stepJobKey(call, context),
                 source: "workflow",
               },
               { kind: "workflow", workflowId: context.workflowId, runId: context.runId, signal }
