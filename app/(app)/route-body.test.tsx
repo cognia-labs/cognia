@@ -1,30 +1,16 @@
 import { render, screen } from "@testing-library/react"
-import type { ReactElement } from "react"
+import type { ComponentType } from "react"
 
-type DynamicOptions = { ssr?: boolean; loading?: () => ReactElement }
-
-// Hold every shell chunk "still downloading": render only what `next/dynamic`
-// shows in the meantime, which is the `loading` option or nothing at all. The
-// options live on the mock module: the route modules call `dynamic()` while
-// they are imported, before this file's own bindings exist.
-jest.mock("next/dynamic", () => {
-  const calls: DynamicOptions[] = []
-  return {
-    __esModule: true,
-    calls,
-    default: (loader: unknown, options: DynamicOptions) => {
-      calls.push(options)
-      const shell = /AppShellMobile/.test(String(loader)) ? "compact" : "desktop"
-      return function PendingShell() {
-        return <div data-testid={`pending-${shell}`}>{options.loading?.()}</div>
-      }
-    },
-  }
-})
-
-function dynamicCalls(): DynamicOptions[] {
-  return jest.requireMock<{ calls: DynamicOptions[] }>("next/dynamic").calls
-}
+// Hold every shell chunk "still downloading": render only what the loader shows
+// in the meantime.
+jest.mock("@/components/shared/loaded-component", () => ({
+  loadedComponent: (load: unknown, Loading?: ComponentType) => {
+    const shell = /AppShellMobile/.test(String(load)) ? "compact" : "desktop"
+    return function PendingShell() {
+      return <div data-testid={`pending-${shell}`}>{Loading && <Loading />}</div>
+    }
+  },
+}))
 
 jest.mock("./route-body-loading", () => ({
   RouteBodyLoading: () => <div data-testid="route-body-loading" />,
@@ -44,15 +30,6 @@ import MobileRouteBody from "./route-body.mobile"
 beforeEach(() => mockPlatform.mockReturnValue("web"))
 
 describe("RouteBody", () => {
-  it("declares every platform shell client-only with a loading step", () => {
-    // Two shells in the shared build, one in the Capacitor variant.
-    expect(dynamicCalls()).toHaveLength(3)
-    for (const options of dynamicCalls()) {
-      expect(options.ssr).toBe(false)
-      expect(options.loading).toEqual(expect.any(Function))
-    }
-  })
-
   it.each([
     ["desktop", false],
     ["compact", true],

@@ -1,11 +1,12 @@
 "use client"
 
-import dynamic from "next/dynamic"
+import { loadedComponent } from "@/components/shared/loaded-component"
 import { RouteBodyLoading } from "./route-body-loading"
 
-const AppShellMobile = dynamic(
-  () => import("@/components/app-shell-mobile").then((module) => module.AppShellMobile),
-  { ssr: false, loading: () => <RouteBodyLoading /> }
+const AppShellMobile = loadedComponent(
+  typeof window !== "undefined" &&
+    (() => import("@/components/app-shell-mobile").then((module) => module.AppShellMobile)),
+  RouteBodyLoading
 )
 
 export default function RouteBody() {

@@ -46,10 +46,17 @@ jest.mock("@/hooks/chat/use-message-permalink", () => ({
   useMessagePermalink: (options: unknown) => mockUseMessagePermalink(options),
 }))
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  __resetStartupContentForTesting,
+  markStartupShellReady,
+  whenStartupContentShown,
+} from "@/lib/boot/startup-content"
+import { useProjectStore } from "@/stores/project/project-store"
 import Home from "./page"
 
 beforeEach(() => {
+  useProjectStore.setState({ loaded: true })
   mockSearch = ""
   mockReplace.mockClear()
   mockUseSessionLink.mockClear()
@@ -93,6 +100,57 @@ describe("Home", () => {
       expect(mockUseMessagePermalink).not.toHaveBeenCalled()
     }
   })
+
+  it("follows a link only once the workspaces are read", async () => {
+    useProjectStore.setState({ loaded: false })
+    mockSearch = "session=s1"
+    render(<Home />)
+    await screen.findByTestId("desktop-chat-workspace")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(mockUseSessionLink).not.toHaveBeenCalled()
+    act(() => useProjectStore.setState({ loaded: true }))
+    await waitFor(() => expect(mockUseSessionLink).toHaveBeenCalled())
+  })
+
+  it("holds background start-up work until the link is followed", async () => {
+    __resetStartupContentForTesting()
+    markStartupShellReady()
+    mockSearch = "session=s1"
+    const { rerender } = render(<Home />)
+    const shown = jest.fn()
+    void whenStartupContentShown().then(shown)
+    await waitFor(() => expect(mockUseSessionLink).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(shown).not.toHaveBeenCalled()
+    mockSearch = ""
+    rerender(<Home />)
+    await waitFor(() => expect(shown).toHaveBeenCalled())
+  })
+
+  it.each([
+    ["/?session=s1&message=m1", 1],
+    ["/", 0],
+  ])(
+    "fetches the link handler with the page only when it opens at a link (%s)",
+    async (url, times) => {
+      const load = jest.fn()
+      jest.resetModules()
+      jest.doMock("./page.session-links", () => {
+        load()
+        return {}
+      })
+      window.history.replaceState(null, "", url)
+      try {
+        await import("./page")
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(load).toHaveBeenCalledTimes(times)
+      } finally {
+        window.history.replaceState(null, "", "/")
+        jest.dontMock("./page.session-links")
+        jest.resetModules()
+      }
+    }
+  )
 
   it("does not load the invite dialog without an invite link", async () => {
     render(<Home />)
