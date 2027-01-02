@@ -91,6 +91,7 @@ function packages(
   const register = jest.fn(async (pluginId: string) => {
     events.push(`register:${pluginId}`)
     if (status[pluginId] === undefined) status[pluginId] = "installed"
+    return "0.2.0"
   })
   return { manager, register, status, events }
 }
@@ -114,7 +115,11 @@ function deps(
       }
     }),
     recordOrigin: jest.fn(async () => undefined),
-    packages: { manager: host.manager, register: host.register },
+    packages: {
+      manager: host.manager,
+      register: host.register,
+      assertReadsData: jest.fn(async () => undefined),
+    },
     host,
     ...overrides,
   } as never
@@ -123,6 +128,24 @@ function deps(
 beforeEach(() => __resetAnsweredTransfersForTests())
 
 describe("installTransferredCogpack", () => {
+  it("never writes a member older than the data it has here, and says which (L01)", async () => {
+    const exported = await exportCogpack({ ...input(), signer: await signer() })
+    const host = packages({ "acme-notes": "enabled" })
+    const d = deps({}, host)
+    ;(d.packages.assertReadsData as jest.Mock).mockRejectedValue(new Error("data is at v3"))
+    d.installStaged.mockResolvedValue({ fingerprint: "f", installed: [], failed: [] })
+    const result = await installTransferredCogpack(
+      { uploadId: UPLOAD, operationId: OP, manifest: exported.manifest },
+      d
+    )
+    expect(d.installStaged).toHaveBeenCalledWith(expect.objectContaining({ members: [] }))
+    expect(result).toMatchObject({
+      installed: [],
+      failed: [{ pluginId: "acme-notes", message: "data is at v3" }],
+    })
+    expect(host.status["acme-notes"]).toBe("enabled")
+  })
+
   it("installs the verified members, anchored on the manifest the archive carries", async () => {
     const exported = await exportCogpack({ ...input(), signer: await signer() })
     const d = deps()

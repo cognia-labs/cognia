@@ -23,14 +23,20 @@
  * it names; a GitHub install is staged first so the plugin it turns out to be
  * is known, and stopped, before it lands.
  *
+ * A package this Host could not run is refused before it replaces one it can:
+ * a manifest discovery would refuse, or a version older than the plugin's
+ * data. What can only be seen on disk (a signature, a backup's version, a
+ * record that cannot be saved) is checked right after the commit, and the
+ * previous package and records are put back.
+ *
  * A successful answer means applied: the package is on disk and the plugin is
- * back in its state. A failure after the commit answers
+ * back in its state. A package this Host accepted but could not start answers
  * `plugin_restart_required:` with the new package kept and the plugin stopped.
- * A GitHub install keeps its package that way only once its transaction is
- * confirmed (`plugin_finalize_staged_update`); one that cannot be confirmed
- * is rolled back, and one that can be neither confirmed nor rolled back
- * answers `plugin_restart_required:` with the plugin stopped, because the
- * Host's next start restores the previous package.
+ * A GitHub install is confirmed (`plugin_finalize_staged_update`) before that
+ * start; one that cannot be confirmed is rolled back. A change that can be
+ * neither accepted nor rolled back answers `plugin_restart_required:` with the
+ * plugin stopped; for a staged package the Host's next start restores the
+ * previous one.
  *
  * The caller may name a replacement with `execution: { id }` and cancel it by
  * sending the same command again with `execution: { id, cancel: true }`, the
@@ -46,6 +52,8 @@ import { z } from "zod"
 
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type { LocalInstallVia } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
+import { loggers } from "@cognia/logging"
 
 import { runsRendererCode } from "../core/plugins-policy-storage"
 import type { recordGithubInstall } from "../origin/github-install-record"
@@ -141,6 +149,8 @@ export class HostPackageChangeError extends Error {
 
 /** The plugin manager, as far as these commands use it. `PluginManager` satisfies it. */
 export type HostPackageManager = Parameters<typeof packageOwnerOf>[0] & {
+  /** Throws for a manifest this host's discovery would refuse. */
+  assertPackageAccepted(manifest: PluginManifest, context: string): void
   isFrontendTrusted(pluginId: string): boolean
   setFrontendTrust(pluginId: string, next: boolean): Promise<void>
 }
@@ -149,8 +159,15 @@ export interface HostPackageChangeDeps {
   manager: HostPackageManager
   /** Run the native command as this Host. */
   native: <T>(command: string, args: Record<string, unknown>) => Promise<T>
-  /** Make the manager hold the manifest now on disk for `pluginId`. */
-  register: (pluginId: string) => Promise<void>
+  /**
+   * Make the manager and the saved row hold the manifest now on disk for
+   * `pluginId`, and answer its version. Throws when either does not.
+   */
+  register: (pluginId: string) => Promise<string>
+  /** Remember the plugin's row and runtime entry; the answer puts them back. */
+  rememberRecords: (pluginId: string) => Promise<() => Promise<void>>
+  /** Throws when `version` of the plugin cannot read the data it has here. */
+  assertReadsData: (pluginId: string, version: string) => Promise<void>
   /**
    * Uninstall through the one host uninstall path (`uninstallPluginForHost`),
    * which removes the row, origin and scheduled tasks and records the sync
@@ -164,6 +181,8 @@ export interface HostPackageChangeDeps {
   ) => Promise<void>
   /** Write down where a committed GitHub install came from, so it can be updated. */
   recordGithubInstall?: typeof recordGithubInstall
+  /** Write down that a package did not come from a source it can be updated from. */
+  recordLocalOrigin?: (pluginId: string, version: string, via: LocalInstallVia) => Promise<void>
   /**
    * Tell the headless Node backend's reconciler that the `plugin://runtime-changed`
    * event this change publishes is already applied. Returns a cancel for a
@@ -267,14 +286,14 @@ export function __resetPackageChangeCancelsForTests(): void {
 
 // ── Registration on a headless Host ─────────────────────────────────────────
 
-let headlessRegistration: ((pluginId: string) => Promise<void>) | undefined
+let headlessRegistration: ((pluginId: string) => Promise<string>) | undefined
 
 /**
  * The headless Node backend discovers disk plugins in Node (`cli/src/plugin/host.ts`),
  * which this module cannot import; its plugin runtime provides the lookup.
  */
 export function provideHeadlessPackageRegistration(
-  register: (pluginId: string) => Promise<void>
+  register: (pluginId: string) => Promise<string>
 ): () => void {
   headlessRegistration = register
   return () => {
@@ -304,32 +323,64 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
       ...(purgeData ? { cascade: true } : {}),
     })
   }
+  const records: Pick<
+    HostPackageChangeDeps,
+    "rememberRecords" | "assertReadsData" | "recordGithubInstall" | "recordLocalOrigin"
+  > = {
+    rememberRecords: async (pluginId) => {
+      const { deletePlugin, getPlugin, upsertPlugin } = await import("@/lib/db/plugins")
+      const entry = manager.getPlugin(pluginId)
+      const row = await getPlugin(pluginId)
+      return async () => {
+        if (row) await upsertPlugin(row)
+        else await deletePlugin(pluginId)
+        await manager.restorePluginEntry(pluginId, entry)
+      }
+    },
+    assertReadsData: async (pluginId, version) => {
+      const [{ assertPackageReadsPluginData }, { getDb }] = await Promise.all([
+        import("../dexie/data-rollback"),
+        import("@/lib/db/schema"),
+      ])
+      await assertPackageReadsPluginData(() => getDb(), pluginId, version)
+    },
+    recordGithubInstall: recordInstall,
+    recordLocalOrigin: async (pluginId, version, via) => {
+      const { recordInstallOrigin } = await import("../origin/install-origin")
+      await recordInstallOrigin({ pluginId, version, origin: { kind: "local", via } })
+    },
+  }
   if (isTauri()) {
     const { invoke } = await import("@tauri-apps/api/core")
     return {
+      ...records,
       manager,
       native: (command, args) => invoke(command, args),
       register: async (pluginId) => {
         const discovered = await manager.scanPlugins()
-        if (!discovered.some((entry) => entry.manifest.id === pluginId)) {
+        const found = discovered.find((entry) => entry.manifest.id === pluginId)
+        if (!found) {
           throw new Error(`plugin_not_discovered: ${pluginId} is on disk but discovery refused it`)
         }
+        await manager.assertPluginRecorded(pluginId, found.manifest.version)
+        return found.manifest.version
       },
       uninstall,
-      recordGithubInstall: recordInstall,
     }
   }
   if (isHeadlessHost()) {
     const { transport } = await import("@/lib/tauri")
     return {
+      ...records,
       manager,
       native: (command, args) => transport.call(command, args),
       register: async (pluginId) => {
         if (!headlessRegistration) throw new Error("headless plugin runtime has not started")
-        await headlessRegistration(pluginId)
+        const version = await headlessRegistration(pluginId)
+        await manager.assertPluginRecorded(pluginId, version)
+        return version
       },
       uninstall,
-      recordGithubInstall: recordInstall,
       expectRuntimeEvent,
     }
   }
@@ -368,56 +419,129 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/**
- * Commit natively with the runtime stopped, then bring the plugin back.
- *
- * `commit` calls `landed` once its native change is on disk (and its
- * runtime-changed event published) even if a later step of the commit fails;
- * a commit that resolves has landed.
- */
+/** One package change, as {@link replace} runs it. */
+interface PackageChange<T> {
+  /** Names it in messages: `the install of 2.0.0`. */
+  label: string
+  /** The version about to land, when it is known before it does. */
+  version?: string
+  /** Put the package on disk, natively. */
+  commit: () => Promise<T>
+  /**
+   * How a package this Host does not accept is undone. Without it, the package
+   * stays and the plugin is stopped.
+   */
+  undo?: {
+    /** Put the previous package back. */
+    run: () => Promise<void>
+    /** Whether a commit that failed needs it too. */
+    afterFailedCommit: boolean
+    /** Where the previous package is when that fails as well. */
+    recovery: () => string
+  }
+  /** Make an accepted package durable, before it starts. */
+  confirm?: () => Promise<void>
+  /**
+   * Write down where an accepted package came from. Runs whether or not it
+   * starts afterwards, because it is what is installed.
+   */
+  record?: (result: T, version: string) => Promise<void>
+  /**
+   * The state of a plugin that is new here. A device installing one on its
+   * Host means it to run, as the headless reconcile always did; a disabled
+   * intent still wins.
+   */
+  whenNew?: RuntimeResumeState
+}
+
+/** Commit natively with the runtime stopped, then bring the plugin back. */
 async function replace<T>(
   owner: PackageReplacementOwner,
   deps: HostPackageChangeDeps,
   pluginId: string,
-  commit: (landed: () => void) => Promise<T>,
-  signal: AbortSignal | undefined,
-  // A device installing a plugin on its Host means it to run, as the
-  // headless reconcile always did; a disabled intent still wins.
-  whenNew: RuntimeResumeState = "enabled"
-): Promise<{ result: T; runtime: RuntimeResumeState }> {
-  let cancelExpectation: (() => void) | undefined
-  let committed = false
+  change: PackageChange<T>,
+  signal: AbortSignal | undefined
+): Promise<T> {
+  const { label, version, undo } = change
+  /** Set once the package on disk is the one this change keeps. */
+  let kept = false
+  /** The version this Host accepted; set before {@link kept} for a change it can undo. */
+  let accepted: string | undefined
+  const accept = async () => {
+    const registered = await deps.register(pluginId)
+    await deps.assertReadsData(pluginId, registered)
+    accepted = registered
+  }
+  const commit = async (): Promise<T> => {
+    throwIfInstallCancelled(signal)
+    if (version) await deps.assertReadsData(pluginId, version)
+    const restoreRecords = undo && (await deps.rememberRecords(pluginId))
+    const cancelExpectation = deps.expectRuntimeEvent?.(pluginId)
+    /**
+     * Put back what was replaced before the runtime is restored over it. When
+     * even that fails the package on disk is unknown, and the plugin stays
+     * stopped.
+     */
+    const rollBack = async (failure: string, error: unknown): Promise<unknown> => {
+      try {
+        await undo!.run()
+        await restoreRecords!()
+      } catch (undoError) {
+        return new PluginPackageUnsettledError(
+          pluginId,
+          `${pluginId}: ${failure}: ${messageOf(error)}; rolling it back also failed: ${messageOf(undoError)}. The plugin stays stopped; ${undo!.recovery()}`,
+          { cause: error }
+        )
+      }
+      return error
+    }
+    let result: T
+    try {
+      result = await change.commit()
+    } catch (error) {
+      // Nothing landed, so no event was published for this Host to skip.
+      cancelExpectation?.()
+      if (!undo?.afterFailedCommit) throw error
+      throw await rollBack(`${label} was not committed`, error)
+    }
+    if (undo) {
+      let step = "accepted"
+      try {
+        await accept()
+        step = "confirmed"
+        await change.confirm?.()
+      } catch (error) {
+        const settled = await rollBack(`${label} could not be ${step}`, error)
+        if (settled !== error) throw settled
+        throw new Error(
+          `${pluginId}: ${label} could not be ${step}, so it was rolled back: ${messageOf(error)}`,
+          { cause: error }
+        )
+      }
+    }
+    kept = true
+    return result
+  }
   throwIfInstallCancelled(signal)
   try {
-    return await replacePluginPackage(owner, {
+    const { result } = await replacePluginPackage(owner, {
       pluginId,
-      commit: async () => {
-        throwIfInstallCancelled(signal)
-        cancelExpectation = deps.expectRuntimeEvent?.(pluginId)
-        let landed = false
-        try {
-          const result = await commit(() => {
-            landed = true
-          })
-          committed = true
-          return result
-        } catch (error) {
-          // A change that landed published its event: this Host still
-          // applies it, so the reconciler must not apply it a second time.
-          if (!landed) cancelExpectation?.()
-          throw error
-        }
+      commit,
+      register: async (result) => {
+        // A change that can be undone was accepted before it was confirmed.
+        if (accepted === undefined) await accept()
+        await change.record?.(result, accepted!)
       },
-      register: () => deps.register(pluginId),
-      whenNew,
+      whenNew: change.whenNew ?? "enabled",
       reason: REASON,
     })
+    return result
   } catch (error) {
     // The runtime was left stopped; a restart settles the package.
     if (error instanceof PluginPackageUnsettledError) {
       throw new HostPackageChangeError("plugin_restart_required", error.message, { cause: error })
     }
-    if (!committed) throw error
+    if (!kept) throw error
     // The new package stays; the replacement left its runtime stopped.
     throw new HostPackageChangeError(
       "plugin_restart_required",
@@ -469,29 +593,14 @@ async function installFromGithub(
     throw new Error("plugin_install_from_github: the Host returned an invalid staged install")
   }
   const transaction = { pluginId, transactionId }
-  /**
-   * Put back what the transaction replaced before the runtime is restored
-   * over it. When even that fails, the package on disk is unknown: the
-   * plugin stays stopped and the Host's next start rolls the transaction back.
-   */
-  const rollBack = async (failure: string, error: unknown): Promise<unknown> => {
-    try {
-      await deps.native("plugin_discard_staged_update", transaction)
-    } catch (discardError) {
-      return new PluginPackageUnsettledError(
-        pluginId,
-        `${pluginId}: ${failure}: ${messageOf(error)}; rolling it back also failed: ${messageOf(discardError)}. The plugin stays stopped; the Host's next start restores its previous package`,
-        { cause: error }
-      )
-    }
-    return error
+  const discard = async () => {
+    await deps.native("plugin_discard_staged_update", transaction)
   }
-  // Whatever ends this install before its commit runs (a stop that failed, a
-  // graph another operation holds, a runtime that stayed dirty) leaves only
-  // the staged files, and nobody else knows of them. From the commit on,
-  // `rollBack` settles the transaction.
+  // Whatever ends this install before its commit runs (a package this Host
+  // cannot run, a stop that failed, a graph another operation holds, a runtime
+  // that stayed dirty) leaves only the staged files, and nobody else knows of
+  // them. From the commit on, the change settles the transaction.
   let commitReached = false
-  let confirmed = false
   const needsTrust =
     runsRendererCode(staged.manifest.type) && !deps.manager.isFrontendTrusted(pluginId)
   try {
@@ -499,44 +608,46 @@ async function installFromGithub(
     if (!version) {
       throw new Error("plugin_install_from_github: the staged manifest has no version")
     }
-    const commit = async (landed: () => void) => {
-      commitReached = true
-      try {
-        await deps.native("plugin_commit_staged_update", {
-          ...transaction,
-          expectedVersion: version,
-        })
-      } catch (error) {
-        throw await rollBack(`the install of ${version} was not committed`, error)
-      }
-      landed()
-      // Confirmed now, with the runtime stopped: a Host change keeps its new
-      // package even when it cannot start, and left unconfirmed the Host's next
-      // start would quietly restore the previous one behind that answer.
-      try {
-        await deps.native("plugin_finalize_staged_update", transaction)
-      } catch (error) {
-        const rolledBack = await rollBack(`the install of ${version} could not be confirmed`, error)
-        if (rolledBack !== error) throw rolledBack
-        throw new Error(
-          `plugin_install_from_github: ${pluginId}@${version} could not be confirmed, so the install was rolled back: ${messageOf(error)}`,
-          { cause: error }
-        )
-      }
-      confirmed = true
-      // Before the runtime starts: the manager refuses untrusted renderer code.
-      if (needsTrust && trustFrontend) await deps.manager.setFrontendTrust(pluginId, true)
-    }
-    // Starting it untrusted could only fail, and a restart would not help.
-    const whenNew = needsTrust && !trustFrontend ? "stopped" : "enabled"
-    await replace(owner, deps, pluginId, commit, signal, whenNew)
-    await deps.recordGithubInstall?.(staged, { subdir: request.subdir })
+    deps.manager.assertPackageAccepted(staged.manifest, "host-install")
+    await replace(
+      owner,
+      deps,
+      pluginId,
+      {
+        label: `the install of ${version}`,
+        version,
+        commit: async () => {
+          commitReached = true
+          await deps.native("plugin_commit_staged_update", {
+            ...transaction,
+            expectedVersion: version,
+          })
+        },
+        undo: {
+          run: discard,
+          afterFailedCommit: true,
+          recovery: () => "the Host's next start restores its previous package",
+        },
+        // Confirmed now, with the runtime stopped: a Host change keeps its new
+        // package even when it cannot start, and left unconfirmed the Host's next
+        // start would quietly restore the previous one behind that answer.
+        confirm: async () => {
+          await deps.native("plugin_finalize_staged_update", transaction)
+        },
+        record: async () => {
+          await deps.recordGithubInstall?.(staged, { subdir: request.subdir })
+          // Before the runtime starts: the manager refuses untrusted renderer code.
+          if (needsTrust && trustFrontend) await deps.manager.setFrontendTrust(pluginId, true)
+        },
+        // Starting it untrusted could only fail, and a restart would not help.
+        whenNew: needsTrust && !trustFrontend ? "stopped" : "enabled",
+      },
+      signal
+    )
   } catch (error) {
-    // A confirmed package that could not start is still what is installed.
-    if (confirmed) await deps.recordGithubInstall?.(staged, { subdir: request.subdir })
     if (commitReached) throw error
     try {
-      await deps.native("plugin_discard_staged_update", transaction)
+      await discard()
     } catch (discardError) {
       throw new AggregateError(
         [error, discardError],
@@ -547,6 +658,76 @@ async function installFromGithub(
     throw error
   }
   return { ...staged, transactionId: null }
+}
+
+/**
+ * Restore a backup the caller names by id alone. Nothing here says which
+ * version it holds or what should become of data that version cannot read, so
+ * such a backup is refused and the package it replaced put back: the Host's
+ * own rollback asks those questions (`rollback.ts`).
+ */
+async function restoreBackup(
+  owner: PackageReplacementOwner,
+  deps: HostPackageChangeDeps,
+  request: { pluginId: string; backupId: string },
+  signal: AbortSignal | undefined
+): Promise<unknown> {
+  const { pluginId } = request
+  const installed = deps.manager.getPlugin(pluginId) !== undefined
+  /** A backup of the package being replaced, for as long as it may be needed. */
+  let safety: string | undefined
+  let needed = false
+  const restore = (backupId: string) => deps.native("plugin_backup_restore", { pluginId, backupId })
+  try {
+    return await replace(
+      owner,
+      deps,
+      pluginId,
+      {
+        label: `the restore of ${request.backupId}`,
+        commit: async () => {
+          if (installed) {
+            const current = await deps.native<{ backupId: string }>("plugin_backup_create", {
+              pluginId,
+              label: "before-restore",
+            })
+            safety = current.backupId
+          }
+          return restore(request.backupId)
+        },
+        undo: installed
+          ? {
+              run: async () => {
+                needed = true
+                const cancelExpectation = deps.expectRuntimeEvent?.(pluginId)
+                try {
+                  await restore(safety!)
+                } catch (error) {
+                  cancelExpectation?.()
+                  throw error
+                }
+                needed = false
+              },
+              // The native restore swaps the package in one step or not at all.
+              afterFailedCommit: false,
+              recovery: () => `its previous package is in backup ${safety}`,
+            }
+          : undefined,
+        record: async (_result, version) => deps.recordLocalOrigin?.(pluginId, version, "restored"),
+      },
+      signal
+    )
+  } finally {
+    if (safety && !needed) {
+      await deps
+        .native("plugin_backup_delete", { pluginId, backupId: safety })
+        .catch((error: unknown) =>
+          loggers.plugin.warn(`[plugin:${pluginId}] could not delete backup ${safety}`, {
+            error: messageOf(error),
+          })
+        )
+    }
+  }
 }
 
 /** The `desktop-write-source` command handler for every {@link HOST_PACKAGE_COMMANDS} command. */
@@ -610,17 +791,40 @@ async function changePackage(
           `the manifest names ${String(manifest.id)}, not ${request.pluginId}`
         )
       }
-      const commit = () => d.native(command, request)
-      return (await replace(owner, d, request.pluginId, commit, signal)).result
+      d.manager.assertPackageAccepted(manifest as PluginManifest, "host-install")
+      const change: PackageChange<unknown> = {
+        label: `the install of ${String(manifest.version)}`,
+        ...(typeof manifest.version === "string" ? { version: manifest.version } : {}),
+        commit: () => d.native(command, request),
+        record: async (_result, version) =>
+          d.recordLocalOrigin?.(request.pluginId, version, "manifest-import"),
+      }
+      return replace(owner, d, request.pluginId, change, signal)
     }
     case "plugin_install_from_github":
       return installFromGithub(owner, d, nativeRequest(parse(command, raw)), signal)
-    case "plugin_commit_staged_update":
-    case "plugin_backup_restore": {
+    case "plugin_commit_staged_update": {
       const request = nativeRequest(parse(command, raw))
-      const commit = () => d.native(command, request)
-      return (await replace(owner, d, request.pluginId, commit, signal)).result
+      const { pluginId, transactionId, expectedVersion: version } = request
+      const change: PackageChange<unknown> = {
+        label: `the update to ${version}`,
+        version,
+        commit: () => d.native(command, request),
+        undo: {
+          run: async () => {
+            await d.native("plugin_discard_staged_update", { pluginId, transactionId })
+          },
+          // The caller staged it and may commit it again.
+          afterFailedCommit: false,
+          recovery: () => "the Host's next start restores its previous package",
+        },
+        // The caller staged these files; nothing here says where they came from.
+        record: async (_result, accepted) => d.recordLocalOrigin?.(pluginId, accepted, "unpinned"),
+      }
+      return replace(owner, d, pluginId, change, signal)
     }
+    case "plugin_backup_restore":
+      return restoreBackup(owner, d, nativeRequest(parse(command, raw)), signal)
     case "plugin_uninstall": {
       const request = parse(command, raw)
       // The uninstall every surface runs: the manager unloads the runtime

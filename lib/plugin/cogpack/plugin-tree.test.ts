@@ -20,6 +20,10 @@ const mockDispatchPluginError = jest.fn()
 jest.mock("@/lib/plugin/error-bus", () => ({
   dispatchPluginError: (...args: unknown[]) => mockDispatchPluginError(...args),
 }))
+const mockReadsData = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/plugin/dexie/data-rollback", () => ({
+  assertPackageReadsPluginData: (...args: unknown[]) => mockReadsData(...args),
+}))
 const mockRecordInstallOrigin = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/plugin/origin/install-origin", () => ({
   recordInstallOrigin: (...args: unknown[]) => mockRecordInstallOrigin(...args),
@@ -65,6 +69,7 @@ const mockManager = {
   reservePluginRuntimeGraph: jest.fn((pluginId: string) => ({ pluginId })),
   releasePluginRuntimeGraph: jest.fn(),
   withPluginPackageMutation: jest.fn((_id: string, run: () => Promise<unknown>) => run()),
+  assertPluginRecorded: jest.fn(async (_id: string, _version: string) => undefined),
   scanPlugins: jest.fn(async () => {
     world.calls.push("scan")
     if (!world.discoveryRefuses) {
@@ -375,6 +380,36 @@ describe("installEmbeddedPlugins, several plugins (P06)", () => {
     ).toEqual(["a", "c", "d"])
     expect(h.scanPlugins).toHaveBeenCalledTimes(1)
     expect(mockDispatchPluginError).toHaveBeenCalledTimes(1)
+  })
+
+  // L01: a stopped plugin keeps its data too, and the older package could not open it.
+  it("writes no package that cannot read the plugin's data, and installs the others", async () => {
+    mockReadsData.mockImplementation(async (_db, pluginId) => {
+      if (pluginId === "b") throw new Error("data is newer")
+    })
+    const h = host({ installed: { a: {}, b: { status: "installed" } } })
+    const outcomes = await installEmbeddedPlugins(["a", "b"].map(plugin), provenance)
+    mockReadsData.mockImplementation(async () => undefined)
+    expect(outcomes).toEqual([
+      { pluginId: "a", warnings: [] },
+      { pluginId: "b", error: expect.objectContaining({ message: "data is newer" }) },
+    ])
+    expect(mockReadsData).toHaveBeenCalledWith(expect.any(Function), "b", "2.0.0")
+    expect(h.calls).not.toContain("write:b")
+    expect(h.plugins.get("b")).toMatchObject({ status: "installed", version: "1.0.0" })
+  })
+
+  // L02: what discovery found has to be saved as well, or the next start runs the old row.
+  it("reports the one whose new version was not saved", async () => {
+    const h = host({ installed: { a: {}, b: {} } })
+    mockManager.assertPluginRecorded.mockImplementation(async (pluginId) => {
+      if (pluginId === "b") throw new Error("row not saved")
+    })
+    const [a, b] = await installEmbeddedPlugins(["a", "b"].map(plugin), provenance)
+    mockManager.assertPluginRecorded.mockImplementation(async () => undefined)
+    expect(a).toEqual({ pluginId: "a", warnings: [] })
+    expect((b as { error: Error }).error.message).toMatch(/^plugin_restart_required: installed b@2/)
+    expect(h.plugins.get("a")!.status).toBe("enabled")
   })
 
   it("asks for a restart for the one discovery refuses, and only that one", async () => {

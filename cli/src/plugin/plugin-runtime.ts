@@ -426,6 +426,8 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
         const { usePluginStore } = await import("@/stores/plugin-runtime")
         const { makeHostManager } = await import("./host-manager")
         const { registerDiskPlugins, defaultDiscoverDiskPlugins } = await import("./host")
+        const { recoverInterruptedInstalls } = await import("./install-swap")
+        const notify = (message: string) => console.warn(`[plugin-runtime] ${message}`)
         const manager = makeHostManager({
           manager: getPluginManager() as never,
           getPlugins: () =>
@@ -440,9 +442,12 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
         })
         await registerDiskPlugins({
           manager,
-          discover: () => defaultDiscoverDiskPlugins(roots),
+          discover: async () => {
+            await recoverInterruptedInstalls(home, notify)
+            return defaultDiscoverDiskPlugins(roots)
+          },
           disabled,
-          notify: (message) => console.warn(`[plugin-runtime] ${message}`),
+          notify,
         })
       })
     try {

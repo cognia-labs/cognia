@@ -146,6 +146,7 @@ describe("plugin runtime (real bootstrap)", () => {
       const adapter = createNodePluginRuntimeAdapter({
         manager: async () => ({
           registerDiskPlugin: async () => {},
+          assertPluginRecorded: async () => {},
           getPlugin: () => undefined,
           getPluginLifecycleState: async () => ({ intent: "auto" }),
           setRestartRequired: async () => {},

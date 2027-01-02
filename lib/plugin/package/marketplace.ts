@@ -878,6 +878,8 @@ export class PluginMarketplace {
       config?: Record<string, unknown>
       /** Stops the install before its commit; a committed install is not undone. */
       signal?: AbortSignal
+      /** The caller puts the plugin's data back to what this version reads (a rollback). */
+      restoresData?: boolean
     } = {}
   ): Promise<PluginInstallResult> {
     const operation = options.operation || "install"
@@ -1014,7 +1016,7 @@ export class PluginMarketplace {
       const installed = await getPluginManager().installPluginFromRegistry(
         () => this.stagePluginUpdate(pluginId, targetVersion),
         options.config,
-        { signal: options.signal }
+        { signal: options.signal, restoresData: options.restoresData }
       )
       const descriptor =
         installed.descriptor ||

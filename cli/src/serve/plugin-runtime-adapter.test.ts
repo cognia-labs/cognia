@@ -55,6 +55,9 @@ function fakeManager(
       state.registered = registered.version
       if (state.status === undefined) state.status = "installed"
     }),
+    assertPluginRecorded: jest.fn(async (_id: string, version: string) => {
+      if (state.registered !== version) throw new Error(`${version} is not registered`)
+    }),
     getPlugin: jest.fn((_id: string) =>
       state.status === undefined ? undefined : { status: state.status }
     ),

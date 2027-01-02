@@ -42,6 +42,7 @@ const mockManager = {
   hasUnresolvedActivationResources: jest.fn(),
   getPluginLifecycleState: jest.fn(),
   withPluginPackageMutation: jest.fn(),
+  assertPluginRecorded: jest.fn(),
 }
 
 jest.mock("../core/manager", () => ({ getPluginManager: () => mockManager }))
@@ -164,6 +165,10 @@ describe("PluginRollbackManager", () => {
     mockManager.hasUnresolvedActivationResources.mockReturnValue(false)
     mockManager.getPluginLifecycleState.mockResolvedValue({ actual: "inactive" })
     mockManager.withPluginPackageMutation.mockImplementation((_id, operation) => operation())
+    mockManager.assertPluginRecorded.mockImplementation(async (id: string, version: string) => {
+      const registered = storeState.plugins[id].manifest.version
+      if (registered !== version) throw new Error(`${id}@${version} is not registered`)
+    })
     mockManager.scanPlugins.mockImplementation(async () => {
       storeState.plugins["plugin-a"].manifest.version = "1.0.0"
     })
@@ -614,6 +619,21 @@ describe("PluginRollbackManager", () => {
       mockManager.scanPlugins.mockImplementation(async () => {
         storeState.plugins["plugin-a"].manifest.version = safetyRestored ? "2.0.0" : "1.0.0"
       })
+    })
+
+    it("goes back when the restored version could not be recorded (L02)", async () => {
+      mockGetBackups.mockReturnValue([{ id: "b1", pluginId: "plugin-a", version: "1.0.0" }])
+      mockManager.assertPluginRecorded.mockRejectedValueOnce(
+        new Error("The record of plugin-a@1.0.0 was not saved: QuotaExceededError")
+      )
+      expect(await manager.rollback("plugin-a", "1.0.0")).toMatchObject({
+        success: false,
+        error: expect.stringContaining("was not saved: QuotaExceededError"),
+        rollback: { attempted: true, succeeded: true },
+      })
+      expect(safetyRestored).toBe(true)
+      expect(mockManager.enablePlugin).not.toHaveBeenCalled()
+      expect(storeState.plugins["plugin-a"].manifest.version).toBe("2.0.0")
     })
 
     it("restarts the untouched old runtime when the safety snapshot fails", async () => {

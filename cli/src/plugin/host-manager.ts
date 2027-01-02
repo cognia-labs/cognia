@@ -14,6 +14,7 @@ import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 /** The lifecycle slice of `PluginManager` the host needs. */
 export interface ManagerLike extends RuntimeStateOwner {
   registerDiskPlugin: (manifest: PluginManifest, dir: string) => Promise<void>
+  assertPluginRecorded: HostManager["assertPluginRecorded"]
   setPluginIntent: (id: string, intent: "enabled" | "disabled", reason?: string) => Promise<void>
   uninstallPlugin?: (id: string, options?: { purgeData?: boolean }) => Promise<void>
   reloadPlugin: (id: string, reason?: string) => Promise<void>
@@ -42,6 +43,7 @@ export interface HostManagerDeps {
 export function makeHostManager(deps: HostManagerDeps): HostManager {
   return {
     registerDiskPlugin: (m, dir) => deps.manager.registerDiskPlugin(m, dir),
+    assertPluginRecorded: (...args) => deps.manager.assertPluginRecorded(...args),
     getPluginLifecycleState: deps.manager.getPluginLifecycleState?.bind(deps.manager),
     loadPlugin: (...args) => deps.manager.loadPlugin(...args),
     enablePlugin: (...args) => deps.manager.enablePlugin(...args),

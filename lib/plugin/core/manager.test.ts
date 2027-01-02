@@ -290,6 +290,7 @@ jest.mock("@/lib/plugin/dexie/bridge", () => ({
 // real database in `lib/plugin/dexie/data-rollback.test.ts`.
 jest.mock("@/lib/plugin/dexie/data-rollback", () => ({
   restoreDataTakenSince: jest.fn(async () => "not-needed"),
+  assertPackageReadsPluginData: jest.fn(async () => undefined),
 }))
 
 // The Dexie-backed plugin row CRUD has no IndexedDB in this unit env; stub it so
@@ -2380,6 +2381,76 @@ describe("PluginManager", () => {
         "directory unavailable"
       )
       expect(stage).not.toHaveBeenCalled()
+    })
+
+    it("refuses a package older than the plugin's data before committing it (L01)", async () => {
+      const { manager, old } = setup(true)
+      const { assertPackageReadsPluginData } = jest.requireMock(
+        "@/lib/plugin/dexie/data-rollback"
+      ) as { assertPackageReadsPluginData: jest.Mock }
+      const stage = async () => ({
+        pluginId: old.manifest.id,
+        version: "1.0.0",
+        manifest: { ...createManifest(old.manifest.id), version: "1.0.0" },
+        stagedPath: "/staging/old",
+        transactionId: "older",
+        sizeBytes: 10,
+      })
+      assertPackageReadsPluginData.mockRejectedValueOnce(new Error("data is at v2"))
+      await expect(manager.installPluginFromRegistry(stage)).rejects.toThrow("data is at v2")
+      expect(assertPackageReadsPluginData).toHaveBeenCalledWith(
+        expect.any(Function),
+        old.manifest.id,
+        "1.0.0"
+      )
+      expect(mockInvoke).not.toHaveBeenCalledWith("plugin_commit_staged_update", expect.anything())
+
+      // A rollback that puts the data back itself is the one that may go back.
+      assertPackageReadsPluginData.mockClear()
+      await manager.installPluginFromRegistry(stage, undefined, { restoresData: true })
+      expect(assertPackageReadsPluginData).not.toHaveBeenCalled()
+      expect(mockInvoke).toHaveBeenCalledWith("plugin_commit_staged_update", expect.anything())
+    })
+
+    it("says a version is not recorded when its row could not be saved (L02)", async () => {
+      const { store, manager } = setup()
+      const { upsertPlugin } = await import("@/lib/db/plugins")
+      const disk = { ...createManifest("disk-demo"), version: "2.0.0" }
+      await expect(manager.assertPluginRecorded(disk.id, "2.0.0")).rejects.toThrow(
+        "Discovery did not register disk-demo@2.0.0 (it holds none)"
+      )
+      // Discovery itself goes on without the row.
+      ;(upsertPlugin as jest.Mock).mockRejectedValueOnce(new Error("QuotaExceededError"))
+      await manager.registerDiskPlugin(disk, "/plugins/disk-demo")
+      expect(store.plugins[disk.id]?.manifest.version).toBe("2.0.0")
+      ;(getPlugin as jest.Mock).mockResolvedValueOnce({ id: disk.id, version: "1.0.0" })
+      await expect(manager.assertPluginRecorded(disk.id, "2.0.0")).rejects.toThrow(
+        "The record of disk-demo@2.0.0 was not saved: QuotaExceededError"
+      )
+
+      await manager.registerDiskPlugin(disk, "/plugins/disk-demo")
+      ;(getPlugin as jest.Mock).mockResolvedValueOnce({ id: disk.id, version: "2.0.0" })
+      await expect(manager.assertPluginRecorded(disk.id, "2.0.0")).resolves.toBeUndefined()
+    })
+
+    it("refuses a manifest this host cannot run without touching anything (L03)", async () => {
+      const manager = new PluginManager({
+        pluginDirectory: "/plugins",
+        compatibilityMode: "block",
+        hostVersion: "1.0.0",
+      })
+      const good = createManifest("demo")
+      expect(() => manager.assertPackageAccepted(good, "host-install")).not.toThrow()
+      expect(() =>
+        manager.assertPackageAccepted({ ...good, version: "" } as never, "host-install")
+      ).toThrow("Invalid plugin manifest")
+      expect(() =>
+        manager.assertPackageAccepted(
+          { ...good, engines: { cognia: ">=999.0.0" } } as never,
+          "host-install"
+        )
+      ).toThrow("incompatible with this host")
+      expect(mockInvoke).not.toHaveBeenCalled()
     })
 
     it("registers a frontend registry package and persists its row before finalizing", async () => {
@@ -5565,15 +5636,77 @@ describe("PluginManager", () => {
       expect(removePluginTables.mock.calls[0][0]).toEqual(expect.any(Function))
     })
 
-    it("purges the native data of a plugin it has no record of, whatever its type", async () => {
+    it.each([true, false])(
+      "removes the package and leftovers of a plugin it has no record of (purge: %s) (L04)",
+      async (purgeData) => {
+        const { removePluginTables } = jest.requireMock("@/lib/plugin/dexie/bridge") as {
+          removePluginTables: jest.Mock
+        }
+        removePluginTables.mockClear()
+        mockInvoke.mockClear()
+        mockInvoke.mockResolvedValue(undefined)
+        const access = jest.spyOn(getConnectionManager(), "uninstallProviderConnections")
+        const removed: string[] = []
+        __setPluginConfigReferenceBackendsForTesting({
+          secrets: {
+            read: async () => null,
+            write: async () => undefined,
+            remove: async (ref) => void removed.push(`${ref.pluginId}/${ref.field}`),
+          },
+        })
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        const manifest = {
+          ...createManifest("gone"),
+          configSchema: {
+            type: "object" as const,
+            properties: { apiKey: { type: "string" as const, secret: true } },
+          },
+        }
+        try {
+          // Every step can run again: an interrupted uninstall is retried from the row.
+          for (let attempt = 0; attempt < 2; attempt++) {
+            mockInvoke.mockClear()
+            await manager.uninstallUnregisteredPlugin("gone", { manifest, purgeData })
+            const removals = mockInvoke.mock.calls.filter(([command]) =>
+              String(command).endsWith("uninstall")
+            )
+            expect(removals).toEqual([
+              ["plugin_vscode_uninstall", { pluginId: "gone", purgeData }],
+              ["plugin_uninstall", { pluginId: "gone", purgeData }],
+            ])
+          }
+          expect(access).toHaveBeenCalledWith("gone")
+          expect(removed).toEqual(["gone/apiKey", "gone/apiKey"])
+          expect(removePluginTables).toHaveBeenLastCalledWith(
+            expect.any(Function),
+            "gone",
+            purgeData ? "purge" : "keep"
+          )
+        } finally {
+          access.mockRestore()
+          __resetPluginConfigReferencesForTesting()
+        }
+      }
+    )
+
+    it("removes an unregistered package the way its Host says, before its leftovers", async () => {
+      const { removePluginTables } = jest.requireMock("@/lib/plugin/dexie/bridge") as {
+        removePluginTables: jest.Mock
+      }
+      removePluginTables.mockClear()
       mockInvoke.mockClear()
       mockInvoke.mockResolvedValue(undefined)
-      await new PluginManager({ pluginDirectory: "/plugins" }).purgeUnregisteredPlugin("gone")
-      const args = { pluginId: "gone", purgeData: true }
-      expect(mockInvoke.mock.calls).toEqual([
-        ["plugin_vscode_uninstall", args],
-        ["plugin_uninstall", args],
-      ])
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      await expect(
+        manager.uninstallUnregisteredPlugin("disk-only", {
+          purgeData: false,
+          removePackage: async () => {
+            throw new Error("EBUSY")
+          },
+        })
+      ).rejects.toThrow("EBUSY")
+      expect(removePluginTables).not.toHaveBeenCalled()
+      expect(mockInvoke).not.toHaveBeenCalledWith("plugin_uninstall", expect.anything())
     })
 
     it.each([

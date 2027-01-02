@@ -171,5 +171,9 @@ export function clearPluginStorageValues(pluginId: string): Promise<void> {
 /** Remove everything kept for a plugin, installed or not: "also delete its data". */
 export async function purgePluginStorage(pluginId: string): Promise<void> {
   const db = getDb()
-  await ownRows(db, pluginId).delete()
+  await db.transaction("rw", db.plugins, db.pluginStorage, async () => {
+    // Values still on the row would come back when the row is deleted.
+    await adoptRowStorage(db, pluginId)
+    await ownRows(db, pluginId).delete()
+  })
 }

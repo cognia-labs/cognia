@@ -119,19 +119,21 @@ jest.mock("@/hooks/plugins/use-plugin-registry-sync", () => ({
   usePluginRegistrySync: () => mockRegistrySync,
 }))
 
-// A cascade uninstall of a row with no runtime record purges the plugin's
-// native data and own Dexie tables first (a prior uninstall may have removed
-// the package).
+// The rows here have no runtime record, so the manager removes the package and
+// what the plugin left behind without one.
+const mockUninstallUnregistered = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/plugin/core/manager", () => ({
   ...jest.requireActual("@/lib/plugin/core/manager"),
-  getPluginManager: () => ({ purgeUnregisteredPlugin: async () => undefined }),
-}))
-const mockRemovePluginTables = jest.fn(async (..._args: unknown[]) => undefined)
-jest.mock("@/lib/plugin/dexie/bridge", () => ({
-  removePluginTables: (...args: unknown[]) => mockRemovePluginTables(...args),
+  getPluginManager: () => ({
+    uninstallUnregisteredPlugin: (...args: unknown[]) => mockUninstallUnregistered(...args),
+  }),
 }))
 
 const mockDeleteTelemetry = jest.fn(async (_pluginId: string) => undefined)
+jest.mock("@/lib/plugin/api/storage-api", () => ({
+  ...jest.requireActual("@/lib/plugin/api/storage-api"),
+  purgePluginStoredValues: jest.fn(async () => undefined),
+}))
 jest.mock("@/lib/plugin/telemetry/recorder", () => ({
   deletePluginTelemetryData: (pluginId: string) => mockDeleteTelemetry(pluginId),
 }))
@@ -285,7 +287,7 @@ beforeEach(() => {
   deleteAnalyticsMock.mockClear()
   mockDeleteTelemetry.mockClear()
   mockDeleteAuditLog.mockClear()
-  mockRemovePluginTables.mockClear()
+  mockUninstallUnregistered.mockClear()
   mockRegistrySync.syncing = false
   mockRegistrySync.sync.mockClear()
   getPluginMarketplaceMock.mockReturnValue({ checkForUpdates: jest.fn(async () => []) })
@@ -482,7 +484,7 @@ describe("PluginPanel (3-pane shell)", () => {
     expect(deleteAnalyticsMock).not.toHaveBeenCalled()
     expect(mockDeleteTelemetry).not.toHaveBeenCalled()
     expect(mockDeleteAuditLog).not.toHaveBeenCalled()
-    expect(mockRemovePluginTables).not.toHaveBeenCalled()
+    expect(mockUninstallUnregistered).not.toHaveBeenCalled()
   })
 
   it("removes real scheduler tasks before a direct uninstall", async () => {
@@ -584,7 +586,10 @@ describe("PluginPanel (3-pane shell)", () => {
     expect(deleteAnalyticsMock).toHaveBeenCalled()
     expect(mockDeleteTelemetry).toHaveBeenCalledWith("plugin_x")
     expect(mockDeleteAuditLog).toHaveBeenCalledWith("plugin_x")
-    expect(mockRemovePluginTables).toHaveBeenCalledWith(expect.any(Function), "plugin_x", "purge")
+    expect(mockUninstallUnregistered).toHaveBeenCalledWith(
+      "plugin_x",
+      expect.objectContaining({ purgeData: true })
+    )
   })
 
   it("plain uninstall leaves permissions, analytics, telemetry and audit rows in place", async () => {
@@ -600,7 +605,10 @@ describe("PluginPanel (3-pane shell)", () => {
     expect(deleteAnalyticsMock).not.toHaveBeenCalled()
     expect(mockDeleteTelemetry).not.toHaveBeenCalled()
     expect(mockDeleteAuditLog).not.toHaveBeenCalled()
-    expect(mockRemovePluginTables).not.toHaveBeenCalled()
+    expect(mockUninstallUnregistered).toHaveBeenCalledWith(
+      "plugin_x",
+      expect.objectContaining({ purgeData: false })
+    )
   })
 })
 

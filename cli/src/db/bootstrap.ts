@@ -1040,6 +1040,9 @@ export async function prepareBuiltinPluginSchema(
     }
   }
 
+  // A plugin whose package an interrupted update moved aside still owns tables here.
+  const { recoverInterruptedInstalls } = await import("../plugin/install-swap")
+  for (const root of diskRoots) await recoverInterruptedInstalls(root)
   for (const [id, dexie] of collectDiskPluginDexieManifests(diskRoots, directHomeRoots)) {
     // Built-in declarations keep precedence over disk duplicates of the same id.
     if (manifestDexie.has(id)) continue

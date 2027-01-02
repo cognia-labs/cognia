@@ -316,9 +316,6 @@ async fn uninstall_inner(
         anyhow::bail!("plugin_id is empty");
     }
     let plugin_state = state.app_handle.state::<PluginRuntimeState>();
-    let installed = plugin_state.plugins.read().contains_key(plugin_id);
-    let package_present =
-        installed || tokio::fs::try_exists(plugin_state.plugin_dir(plugin_id)).await?;
     // The renderer owns live JS, the dependency graph and Dexie. Removing
     // files first would strand them if the renderer were offline or refused.
     let result = state
@@ -327,7 +324,7 @@ async fn uninstall_inner(
         .dispatch(
             &state.app_handle,
             "plugin_cli_uninstall",
-            json!({"pluginId":plugin_id,"purgeData":purge_data,"packagePresent":package_present}),
+            json!({"pluginId":plugin_id,"purgeData":purge_data}),
             std::time::Duration::from_secs(25),
         )
         .await

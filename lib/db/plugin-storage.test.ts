@@ -12,6 +12,7 @@ import {
   putPluginStorageValue,
   withPluginStorage,
 } from "./plugin-storage"
+import { deletePlugin } from "./plugins"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -87,4 +88,11 @@ it("moves the values of an older build off the row, and exports either form", as
   await db.transaction("rw", db.plugins, db.pluginStorage, () => adoptRowStorage(db, "a"))
   expect(await db.plugins.get("a")).not.toHaveProperty("storage")
   expect(await exported()).toEqual([{ k: "1" }, undefined])
+})
+
+it("purges values still on the plugin row, so deleting the row cannot bring them back (L05)", async () => {
+  await getDb().plugins.put(plugin("a", { old: '"kept on the row"' }) as never)
+  await purgePluginStorage("a")
+  await deletePlugin("a")
+  expect(await getDb().pluginStorage.count()).toBe(0)
 })

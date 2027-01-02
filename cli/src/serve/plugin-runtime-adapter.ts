@@ -28,6 +28,7 @@ import {
 
 interface PluginManagerLifecycle extends RuntimeStateOwner {
   registerDiskPlugin(manifest: PluginManifest, dir: string): Promise<void>
+  assertPluginRecorded(id: string, version: string): Promise<void>
   getPlugin(id: string): { status: PluginStatus } | undefined
   getPluginLifecycleState(id: string): Promise<{ intent: PluginIntent }>
   setRestartRequired(id: string, message?: string): Promise<void>
@@ -130,9 +131,10 @@ export function createNodePluginRuntimeAdapter(
     return entry
   }
 
-  const register = async (pluginId: string): Promise<void> => {
+  const register = async (pluginId: string): Promise<string> => {
     const entry = await runnableEntry(pluginId)
     await (await getManager()).registerDiskPlugin(entry.manifest, entry.dir)
+    return entry.manifest.version
   }
 
   const reconcile = async (change: Parameters<HeadlessPluginRuntimeAdapter["reconcile"]>[0]) => {
@@ -163,7 +165,9 @@ export function createNodePluginRuntimeAdapter(
       commit: async () => undefined,
       // Inside the replacement: when the package on disk cannot be registered,
       // the runtime of the one it replaced must not keep running either.
-      register: () => register(change.pluginId),
+      register: async () => {
+        await manager.assertPluginRecorded(change.pluginId, await register(change.pluginId))
+      },
       whenNew: "enabled",
       reason: "headless-reconcile",
     })

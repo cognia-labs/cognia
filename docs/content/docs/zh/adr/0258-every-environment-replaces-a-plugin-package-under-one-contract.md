@@ -43,7 +43,7 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 1. **身份绑定。** 提交的包就是审核过的那个：插件 ID 相同、版本相同，来源有摘要时摘要也相同（VSIX 的 sha256、GitHub commit、随包目录的文件清单）。不匹配时，在动任何已安装内容之前拒绝。
 2. **取消。** 在提交（磁盘上的包发生变化的那一刻）之前响应取消。提交之后，操作把记录补完，并且不报告成功。
 3. **运行时状态恢复。** 运行时回到原来的状态，即 `enabled`、`suspended`、`loaded` 或 `stopped` 之一（`lib/plugin/lifecycle/runtime-state.ts`）。替换不是激活一个只是加载过的插件、唤醒一个挂起的插件、或启动一个已停止或已停用插件的理由。
-4. **对齐。** 完成后，磁盘上的包、运行时 store 条目、Dexie 行和安装来源描述的是同一个版本，插件数据也处在这个包能读取的数据版本上。数据版本就是包的主版本号。回滚越过一次数据迁移时，要在用户确认会丢弃的内容之后，用该次迁移之前拍下的快照把数据恢复回来；没有快照时，在动任何东西之前拒绝。
+4. **对齐。** 完成后，磁盘上的包、运行时 store 条目、Dexie 行和安装来源描述的是同一个版本，插件数据也处在这个包能读取的数据版本上。数据版本就是包的主版本号。已停止或已停用的插件同样要检查；插件行未能保存，算作提交后的失败。回滚越过一次数据迁移时，要在用户确认会丢弃的内容之后，用该次迁移之前拍下的快照把数据恢复回来；没有快照时，在动任何东西之前拒绝。
 5. **恢复验收。** 失败绝不报告为成功。提交前失败时，一切保持原样，包括运行时。提交后失败时，只允许两种恢复结果之一：
    - 旧包回来了，运行时要么回到原来的状态，要么已停止并要求重启；
    - 新包保留，记录描述的是新包，运行时已停止，并告知调用方必须重启。
@@ -89,7 +89,7 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 | CLI 更新（`plugin-controller.ts`） | 是 | 是 | 是 | 是 | 新包保留，运行时已停止，要求重启 | `plugin-lifecycle.integration.test.ts` |
 | VS Code 扩展安装 | 是 | 是：`signal`，最后一次检查在宿主解包之前；已暂存的下载不提交即丢弃 | 是 | 是 | 旧包、数据库行、条目和来源恢复，运行时回到原状态 | `install-vscode-extension.test.ts` |
 | 无头 Host 对齐（`plugin-runtime-adapter.ts`） | 不适用：变更包的命令已经检查过 | 不适用：事件到达之前包已变更 | 是；意图为停用的插件保持停止 | 是；Host 自己的处理已应用的变更，其事件会被跳过 | 新包保留，运行时已停止，记录 `restartRequired` | `plugin-runtime-adapter.test.ts` |
-| 设备请求 Host 做的包变更（`host-package-change.ts`） | 是：暂存的更新只按审核过的 `expectedVersion` 提交，替换之前在 Rust 中再查一次；manifest 安装只认它自己的 id；GitHub 安装先暂存 | 是：调用方用 `execution.id` 给变更编号，再用 `cancel: true` 重发同一命令；最后一次检查在原生提交之前，Host 暂存的内容会丢弃。卸载不支持取消 | 是 | 是 | 新包保留，运行时已停止，返回 `plugin_restart_required` | `host-package-change.test.ts` |
+| 设备请求 Host 做的包变更（`host-package-change.ts`） | 是：暂存的更新只按审核过的 `expectedVersion` 提交，替换之前在 Rust 中再查一次；manifest 安装只认它自己的 id；GitHub 安装先暂存 | 是：调用方用 `execution.id` 给变更编号，再用 `cancel: true` 重发同一命令；最后一次检查在原生提交之前，Host 暂存的内容会丢弃。卸载不支持取消 | 是 | 是：版本无法读取插件数据时，Host 在原生提交之前拒绝；暂存的包在发现登记之后才确认 | 发现拒绝的包会回滚；其他情况下新包保留，运行时已停止，返回 `plugin_restart_required` | `host-package-change.test.ts` |
 | 桌面端本地文件：加载未打包插件和 cogpack 内嵌成员（`replaceLocalPluginPackages`） | 是：宿主拒绝清单指向其他插件或审核后已变更的目录或文件树，也拒绝其他插件的回执 | 是：`signal`，每写入一个包之前检查一次；已写入的保留，其余的保留旧包和原运行时 | 是 | 是：运行时恢复之前，发现必须登记新版本 | 写入被拒时恢复原运行时；文件变更后失败则保留新文件，运行时已停止，返回 `plugin_restart_required` | `plugin-tree.test.ts`、`install-from-directory.test.ts` |
 | 迁移到 Host 的 cogpack（`transfer-install.ts`） | 是：manifest 哈希和成员清单，外加 Host 自己的签名与策略检查 | — | 是，包括 Host 上已在运行的成员 | 是 | 无法启动的成员报告为未安装 | `transfer-install.test.ts` |
 | 配对客户端：手机或网页（`paired-host-packages.ts`、`paired-host-updater.ts`、`plugin-transfer.ts`） | Host 安装审核过的那个提交，并用审核过的 id 核对它的回复 | 是：`signal`，转成 Host 自己的取消请求 | 由 Host 负责 | 开关在 Host 回复之前为“已排队”；包变更之后从 Host 读回插件行 | 由 Host 负责；设备上不能回滚 | `paired-host-packages.test.ts`、`paired-host-updater.test.ts`、`plugin-transfer.test.ts`、`mirrored-toggle-receipt.test.ts`、`uninstall-plugin.test.ts` |

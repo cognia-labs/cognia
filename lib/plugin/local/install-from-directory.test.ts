@@ -50,7 +50,12 @@ const mockManager = {
   releasePluginRuntimeGraph: jest.fn(),
   withPluginPackageMutation: jest.fn((_id: string, run: () => Promise<unknown>) => run()),
   scanPlugins: jest.fn(),
+  assertPluginRecorded: jest.fn(),
 }
+const mockReadsData = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/plugin/dexie/data-rollback", () => ({
+  assertPackageReadsPluginData: (...args: unknown[]) => mockReadsData(...args),
+}))
 jest.mock("@/lib/plugin/core/manager", () => ({ getPluginManager: () => mockManager }))
 
 const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
@@ -60,6 +65,12 @@ const mockDispatch = dispatchPluginError as jest.MockedFunction<typeof dispatchP
 beforeEach(() => {
   jest.clearAllMocks()
   mockManager.getPlugin.mockReset().mockReturnValue(undefined)
+  mockManager.assertPluginRecorded
+    .mockReset()
+    .mockImplementation(async (id: string, version: string) => {
+      if (mockManager.getPlugin(id)?.manifest.version !== version)
+        throw new Error(`Discovery did not register ${id}@${version}`)
+    })
   mockManager.scanPlugins.mockImplementation(async () => {
     const commit = mockInvoke.mock.calls.findLast(
       ([name]) => name === "plugin_install_from_directory"

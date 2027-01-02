@@ -43,6 +43,8 @@ function host(
     intent?: "auto" | "enabled" | "disabled"
     disk?: string
     staged?: string
+    /** The data version the plugin's rows were migrated to. */
+    data?: number
   } = {}
 ) {
   const world = {
@@ -50,6 +52,9 @@ function host(
     disk: options.disk ?? "1.0.0",
     recorded: options.status === undefined ? undefined : (options.disk ?? "1.0.0"),
     staged: options.staged ?? "2.0.0",
+    data: options.data,
+    backups: {} as Record<string, string>,
+    origin: undefined as string | undefined,
     events: [] as string[],
   }
   const native = jest.fn(
@@ -64,7 +69,15 @@ function host(
           }
           world.disk = world.staged
           return { pluginId: args.pluginId, version: world.disk }
+        case "plugin_backup_create":
+          world.backups["demo-safety"] = world.disk
+          return { backupId: "demo-safety" }
+        case "plugin_backup_delete":
+          delete world.backups[String(args.backupId)]
+          return null
         case "plugin_backup_restore":
+          world.disk = world.backups[String(args.backupId)] ?? world.staged
+          return null
         case "plugin_install":
           world.disk = world.staged
           return null
@@ -81,6 +94,7 @@ function host(
   )
   const manager = {
     getPlugin: jest.fn(() => (world.status === undefined ? undefined : { status: world.status })),
+    assertPackageAccepted: jest.fn((_manifest: unknown, _context: string) => undefined as void),
     getPluginLifecycleState: jest.fn(async () => ({ intent: options.intent ?? "auto" })),
     enablePlugin: jest.fn(async () => {
       world.events.push("enable")
@@ -115,7 +129,20 @@ function host(
     world.events.push("register")
     world.recorded = world.disk
     if (world.status === undefined) world.status = "installed"
+    return world.disk
   })
+  const rememberRecords = async () => {
+    const { recorded, status } = world
+    return async () => {
+      world.events.push("records")
+      world.recorded = recorded
+      world.status = status
+    }
+  }
+  const assertReadsData = async (_pluginId: string, version: string) => {
+    if (world.data !== undefined && Number.parseInt(version, 10) < world.data)
+      throw new Error(`the data is at v${world.data}, newer than v${version} can read`)
+  }
   // The one host uninstall path (`uninstall-plugin.test.ts` pins what it does).
   const uninstall = jest.fn(
     async (_pluginId: string, removePackage: () => Promise<void>, _purgeData: boolean) => {
@@ -129,6 +156,11 @@ function host(
     manager,
     native: native as HostPackageChangeDeps["native"],
     register,
+    rememberRecords,
+    assertReadsData,
+    recordLocalOrigin: async (_pluginId, version, via) => {
+      world.origin = `${via}@${version}`
+    },
     uninstall,
   }
   return { world, deps, native, manager, register, uninstall }
@@ -282,6 +314,110 @@ describe("plugin_install", () => {
   })
 })
 
+describe("a package the plugin's data cannot be read by (L01, L10)", () => {
+  it.each<Status>(["enabled", "disabled"])(
+    "is refused before it replaces a %s plugin's",
+    async (status) => {
+      const commands: [string, Record<string, unknown>][] = [
+        [
+          "plugin_commit_staged_update",
+          { pluginId: "demo", transactionId: TX, expectedVersion: "2.0.0" },
+        ],
+        [
+          "plugin_install",
+          {
+            pluginId: "demo",
+            source: "local",
+            payload: { manifestJson: '{"id":"demo","version":"2.0.0"}' },
+          },
+        ],
+      ]
+      for (const [command, args] of commands) {
+        const h = host({ status, data: 3, disk: "3.0.0" })
+        await expect(applyHostPackageChange(command as never, args, h.deps)).rejects.toThrow(
+          "the data is at v3, newer than v2.0.0 can read"
+        )
+        expect(h.world.events).not.toContain(`native:${command}`)
+        expect(h.world).toMatchObject({ disk: "3.0.0", recorded: "3.0.0" })
+        expect(runtimeResumeStateOf(h.world.status)).toBe(runtimeResumeStateOf(status))
+      }
+    }
+  )
+
+  const restore = { pluginId: "demo", backupId: "demo-old" }
+
+  it("is put back when only the restored backup shows its version", async () => {
+    const h = host({ status: "enabled", data: 3, disk: "3.0.0" })
+    h.world.backups["demo-old"] = "1.0.0"
+    await expect(applyHostPackageChange("plugin_backup_restore", restore, h.deps)).rejects.toThrow(
+      /the restore of demo-old could not be accepted, so it was rolled back: the data is at v3, newer than v1\.0\.0/
+    )
+    expect(h.world).toMatchObject({ disk: "3.0.0", recorded: "3.0.0", status: "enabled" })
+    expect(h.world.origin).toBeUndefined()
+    // The copy made for the way back is gone again; the caller's backup is not.
+    expect(h.world.backups).toEqual({ "demo-old": "1.0.0" })
+  })
+
+  it("names the copy of the working package when putting it back fails too", async () => {
+    const h = host({ status: "enabled", data: 3, disk: "3.0.0" })
+    h.world.backups["demo-old"] = "1.0.0"
+    const native = h.native.getMockImplementation()!
+    h.native.mockImplementation(async (command, args) => {
+      if (command === "plugin_backup_restore" && args.backupId === "demo-safety")
+        throw new Error("rename failed")
+      return native(command, args)
+    })
+    await expect(applyHostPackageChange("plugin_backup_restore", restore, h.deps)).rejects.toThrow(
+      /^plugin_restart_required: .*rename failed\. The plugin stays stopped; its previous package is in backup demo-safety/
+    )
+    expect(h.world.backups["demo-safety"]).toBe("3.0.0")
+    expect(runtimeResumeStateOf(h.world.status)).toBe("stopped")
+  })
+
+  it("restores a backup the data fits, and makes no way back for a plugin that is not here", async () => {
+    const readable = host({ status: "enabled", data: 1, disk: "3.0.0" })
+    readable.world.backups["demo-old"] = "1.0.0"
+    await applyHostPackageChange("plugin_backup_restore", restore, readable.deps)
+    expect(readable.world).toMatchObject({
+      disk: "1.0.0",
+      recorded: "1.0.0",
+      status: "enabled",
+      origin: "restored@1.0.0",
+      backups: { "demo-old": "1.0.0" },
+    })
+
+    const absent = host()
+    absent.world.backups["demo-old"] = "1.0.0"
+    await applyHostPackageChange("plugin_backup_restore", restore, absent.deps)
+    expect(absent.world.events).not.toContain("native:plugin_backup_create")
+    expect(absent.world.status).toBe("enabled")
+  })
+})
+
+describe("a package that did not come from GitHub (L08)", () => {
+  it("is recorded as such, so a device stops asking the old repository for updates", async () => {
+    const staged = host({ status: "enabled" })
+    await applyHostPackageChange(
+      "plugin_commit_staged_update",
+      { pluginId: "demo", transactionId: TX, expectedVersion: "2.0.0" },
+      staged.deps
+    )
+    expect(staged.world.origin).toBe("unpinned@2.0.0")
+
+    const manifestOnly = host({ status: "enabled" })
+    await applyHostPackageChange(
+      "plugin_install",
+      {
+        pluginId: "demo",
+        source: "local",
+        payload: { manifestJson: '{"id":"demo","version":"2.0.0"}' },
+      },
+      manifestOnly.deps
+    )
+    expect(manifestOnly.world.origin).toBe("manifest-import@2.0.0")
+  })
+})
+
 describe("plugin_install_from_github", () => {
   it("stages first, so the plugin it turns out to be is stopped before it lands", async () => {
     const { deps, world, native } = host({ status: "enabled" })
@@ -295,9 +431,10 @@ describe("plugin_install_from_github", () => {
       "disable",
       "unload",
       "native:plugin_commit_staged_update",
-      // Confirmed before the restart, so the package it keeps is durable.
-      "native:plugin_finalize_staged_update",
+      // Accepted before it is confirmed, and confirmed before the restart, so
+      // the package it keeps is one this Host can run and is durable.
       "register",
+      "native:plugin_finalize_staged_update",
       "enable",
     ])
     expect(native).toHaveBeenNthCalledWith(1, "plugin_install_from_github", {
@@ -369,7 +506,11 @@ describe("plugin_install_from_github", () => {
   it("discards what it staged before restoring the runtime when the commit is refused", async () => {
     const { install, world, afterHostRestart } = githubInstall({ fail: { commit: "disk full" } })
     await expect(install()).rejects.toThrow("disk full")
-    expect(world.events.slice(-2)).toEqual(["native:plugin_discard_staged_update", "enable"])
+    expect(world.events.slice(-3)).toEqual([
+      "native:plugin_discard_staged_update",
+      "records",
+      "enable",
+    ])
     expect(world.disk).toBe("1.0.0")
     expect(world.status).toBe("enabled")
     expect(afterHostRestart()).toBe("1.0.0")
@@ -390,16 +531,53 @@ describe("plugin_install_from_github", () => {
     expect(afterHostRestart()).toBe("2.0.0")
   })
 
-  it("keeps a confirmed package that cannot be registered", async () => {
-    const { install, world, register, afterHostRestart } = githubInstall()
-    register.mockImplementationOnce(async () => {
-      throw new Error("plugin_not_discovered: demo")
+  it.each<Status | null>(["enabled", "disabled", null])(
+    "puts the %s plugin back when discovery refuses the new package (L03)",
+    async (status) => {
+      const { install, world, register, deps, afterHostRestart } = githubInstall({ status })
+      const record = jest.fn(async () => {})
+      deps.recordGithubInstall = record
+      register.mockImplementationOnce(async () => {
+        // The entry is already the new one when its record cannot be saved.
+        world.recorded = world.disk
+        world.status = "installed"
+        throw new Error("plugin_not_discovered: demo")
+      })
+      const before = status === null ? undefined : "1.0.0"
+      const failure = String(await install().catch((error: unknown) => error))
+      expect(failure).toMatch(
+        /the install of 2\.0\.0 could not be accepted, so it was rolled back: plugin_not_discovered/
+      )
+      expect(failure).not.toContain("plugin_restart_required")
+      expect(world.events).not.toContain("native:plugin_finalize_staged_update")
+      expect(world.disk).toBe("1.0.0")
+      expect(world.recorded).toBe(before)
+      expect(world.status).toBe(status === "enabled" ? "enabled" : status ? "installed" : undefined)
+      expect(afterHostRestart()).toBe("1.0.0")
+      // The source of the package that stayed is still the recorded one.
+      expect(record).not.toHaveBeenCalled()
+    }
+  )
+
+  it("refuses a manifest this Host cannot run while only its staged files exist (L03)", async () => {
+    const { install, world, manager } = githubInstall()
+    manager.assertPackageAccepted.mockImplementationOnce(() => {
+      throw new Error("The plugin is incompatible with this host: host.version: needs 9.0.0")
     })
-    await expect(install()).rejects.toThrow(
-      /^plugin_restart_required: demo: .*plugin_not_discovered/
-    )
-    expect(runtimeResumeStateOf(world.status)).toBe("stopped")
-    expect(afterHostRestart()).toBe("2.0.0")
+    await expect(install()).rejects.toThrow("incompatible with this host")
+    expect(world.events).toEqual([
+      "native:plugin_install_from_github",
+      "native:plugin_discard_staged_update",
+    ])
+  })
+
+  it("refuses a version older than the plugin's data, leaving the plugin as it was (L01)", async () => {
+    const { install, world } = githubInstall()
+    world.data = 3
+    await expect(install()).rejects.toThrow("newer than v2.0.0 can read")
+    expect(world).toMatchObject({ disk: "1.0.0", recorded: "1.0.0", status: "enabled" })
+    expect(world.events).not.toContain("native:plugin_commit_staged_update")
+    expect(world.events).toContain("native:plugin_discard_staged_update")
   })
 
   it("rolls the install back and restores the old runtime when it cannot be confirmed", async () => {
@@ -408,15 +586,16 @@ describe("plugin_install_from_github", () => {
     })
     const failure = await install().catch((error: unknown) => error)
     expect(String(failure)).toMatch(
-      /demo@2\.0\.0 could not be confirmed, so the install was rolled back: marker write failed/
+      /demo: the install of 2\.0\.0 could not be confirmed, so it was rolled back: marker write failed/
     )
     expect(String(failure)).not.toMatch(/plugin_restart_required/)
-    expect(world.events.slice(-3)).toEqual([
+    expect(world.events.slice(-4)).toEqual([
       "native:plugin_finalize_staged_update",
       "native:plugin_discard_staged_update",
+      "records",
       "enable",
     ])
-    expect(register).not.toHaveBeenCalled()
+    expect(register).toHaveBeenCalledTimes(1)
     expect(world.disk).toBe("1.0.0")
     expect(world.recorded).toBe("1.0.0")
     expect(world.status).toBe("enabled")
@@ -425,9 +604,7 @@ describe("plugin_install_from_github", () => {
 
   it("leaves a fresh install absent when it cannot be confirmed", async () => {
     const h = githubInstall({ status: null, fail: { finalize: "marker write failed" } })
-    await expect(h.install()).rejects.toThrow(
-      /could not be confirmed, so the install was rolled back/
-    )
+    await expect(h.install()).rejects.toThrow(/could not be confirmed, so it was rolled back/)
     expect(h.world.status).toBeUndefined()
     expect(h.world.recorded).toBeUndefined()
     expect(h.manager.enablePlugin).not.toHaveBeenCalled()
@@ -573,7 +750,7 @@ describe("recording where a device's install came from", () => {
 
   it("records a kept package that could not start, and none that was not installed", async () => {
     const kept = host({ status: "enabled" })
-    kept.register.mockRejectedValue(new Error("discovery refused it"))
+    kept.manager.enablePlugin.mockRejectedValue(new Error("activation failed"))
     const record = jest.fn(async () => {})
     await expect(
       applyHostPackageChange("plugin_install_from_github", request, {

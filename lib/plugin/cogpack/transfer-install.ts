@@ -90,7 +90,10 @@ export interface TransferInstallDeps {
   }) => Promise<TransferInstallResult>
   recordOrigin: (member: TransferInstallMember, viaCogpack: CogpackProvenance) => Promise<void>
   /** This host's plugin manager and registration, for the replacement around the install. */
-  packages: Pick<HostPackageChangeDeps, "manager" | "register" | "expectRuntimeEvent">
+  packages: Pick<
+    HostPackageChangeDeps,
+    "manager" | "register" | "expectRuntimeEvent" | "assertReadsData"
+  >
 }
 
 /** Bounded memory of answered operations, for a device retrying a lost answer. */
@@ -211,16 +214,28 @@ export async function installTransferredCogpack(
   const replacement = await replacePluginPackages(packageOwnerOf(d.packages.manager), {
     pluginIds: memberIds,
     commit: async () => {
-      for (const pluginId of memberIds) {
-        const cancel = d.packages.expectRuntimeEvent?.(pluginId)
-        if (cancel) expected.set(pluginId, cancel)
+      const members: { id: string; version: string }[] = []
+      const refused: TransferInstallResult["failed"] = []
+      for (const { id, version } of manifest.members) {
+        try {
+          await d.packages.assertReadsData(id, version)
+          members.push({ id, version })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          refused.push({ pluginId: id, message })
+        }
+      }
+      for (const { id } of members) {
+        const cancel = d.packages.expectRuntimeEvent?.(id)
+        if (cancel) expected.set(id, cancel)
       }
       try {
-        const installed = await d.installStaged({
+        const answer = await d.installStaged({
           uploadId: request.uploadId,
           manifestSha256,
-          members: manifest.members.map((member) => ({ id: member.id, version: member.version })),
+          members,
         })
+        const installed = { ...answer, failed: [...refused, ...answer.failed] }
         // Only installed members publish an event.
         const landed = new Set(installed.installed.map((member) => member.pluginId))
         for (const [pluginId, cancel] of expected) if (!landed.has(pluginId)) cancel()
@@ -231,7 +246,9 @@ export async function installTransferredCogpack(
       }
     },
     replaced: (installed) => installed.installed.map((member) => member.pluginId),
-    register: (pluginId) => d.packages.register(pluginId),
+    register: async (pluginId) => {
+      await d.packages.register(pluginId)
+    },
     // A plugin carried here for an item is meant to run; a disabled one stays off.
     whenNew: "enabled",
     reason: "transfer",

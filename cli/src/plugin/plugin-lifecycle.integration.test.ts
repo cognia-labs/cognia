@@ -35,6 +35,12 @@ import type { HostManager } from "./host"
 import type { TuiAction } from "../tui/state/types"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
+// No database here: the data version check is pinned in `host.test.ts` and, against
+// a real one, in `lib/plugin/dexie/data-rollback.test.ts`.
+jest.mock("@/lib/plugin/dexie/data-rollback", () => ({
+  assertPackageReadsPluginData: jest.fn(async () => undefined),
+}))
+
 /** A live manager that holds `demo.plugin` at `status` and records calls. */
 function recordingHost(home: string, status: string) {
   const events: string[] = []
@@ -45,6 +51,7 @@ function recordingHost(home: string, status: string) {
   const host: HostManager & { pluginDir: (id: string) => string | undefined } = {
     registerDiskPlugin: async (manifest: PluginManifest) =>
       void events.push(`register:${manifest.id}@${manifest.version}`),
+    assertPluginRecorded: async () => undefined,
     loadPlugin: record("load"),
     enablePlugin: record("enable"),
     disablePlugin: record("disable"),
@@ -219,6 +226,7 @@ describe("lifecycle contract (ADR-0258)", () => {
       registerDiskPlugin: async () => {
         if (scenario.fault === "after-commit") throw new Error("the new manifest was rejected")
       },
+      assertPluginRecorded: async () => undefined,
       loadPlugin: become("loaded"),
       enablePlugin: become("enabled"),
       disablePlugin: become("disabled"),

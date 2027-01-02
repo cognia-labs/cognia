@@ -9,7 +9,7 @@
  * ## Staged, then swapped
  *
  * The tree is written into a private staging directory and only then swapped
- * in for the live one with two renames. Writing file by file into the live
+ * in for the live one with two renames (`install-swap.ts`). Writing file by file into the live
  * directory meant a failure halfway left a new `plugin.json` beside old code,
  * and a successful update kept every file the new version had dropped. The
  * staged tree is the whole installed tree, so its fingerprint describes what
@@ -27,6 +27,7 @@ import { isValidPluginId } from "@/lib/plugin/core/validation"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { createRuntimeHasher } from "../runtime/crypto-hasher"
+import { pathExists, pluginsRoot, stagingRoot, swapInstalledTree } from "./install-swap"
 
 export interface InstallFs {
   mkdir: (p: string, opts?: { recursive?: boolean }) => Promise<unknown>
@@ -73,15 +74,7 @@ const defaultFs: InstallFs = {
   mkdtemp: (prefix) => nodeFs.mkdtemp(prefix),
   rename: (from, to) => nodeFs.rename(from, to),
   rm: (p, o) => nodeFs.rm(p, o),
-  exists: async (p) => {
-    try {
-      await nodeFs.lstat(p)
-      return true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
-      throw error
-    }
-  },
+  exists: pathExists,
 }
 
 /** A plugin-relative path, refused if it would leave the plugin directory. */
@@ -98,15 +91,6 @@ function containedRel(rel: string, what: string): string {
     throw new Error(`${what} escapes the plugin directory: ${rel}`)
   }
   return normalized
-}
-
-function pluginsRoot(home: string): string {
-  return path.join(home, ".cognia", "plugins")
-}
-
-/** Staging lives beside, not inside, the plugins root: discovery never sees it. */
-function stagingRoot(home: string): string {
-  return path.join(home, ".cognia", "plugin-staging")
 }
 
 /**
@@ -175,20 +159,8 @@ export async function stageFromGithubRef(
     async commit() {
       if (state !== "staged") throw new Error(`staged install of ${manifest.id} is ${state}`)
       await fs.mkdir(pluginsRoot(deps.home), { recursive: true })
-      const previous = `${staging}.previous`
-      const hadPrevious = await fs.exists(destRoot)
-      // Last cancellable point, after host quiescence and asynchronous filesystem checks.
-      signal?.throwIfAborted()
-      if (hadPrevious) await fs.rename(destRoot, previous)
-      try {
-        await fs.rename(staging, destRoot)
-      } catch (error) {
-        if (hadPrevious) await fs.rename(previous, destRoot)
-        throw error
-      }
+      await swapInstalledTree(fs, { pluginId: manifest.id, staging, live: destRoot, signal })
       state = "committed"
-      // The new tree is live; a leftover copy of the old one is only garbage.
-      if (hadPrevious) await fs.rm(previous, { recursive: true, force: true }).catch(() => {})
     },
     async discard() {
       if (state !== "staged") return

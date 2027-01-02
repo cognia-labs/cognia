@@ -97,13 +97,12 @@ beforeEach(() => {
 
 describe("dispatchCommand", () => {
   it("acknowledges a CLI purge only after host uninstall, and propagates failed cleanup", async () => {
-    const request = { pluginId: "demo", purgeData: true, packagePresent: true }
+    const request = { pluginId: "demo", purgeData: true }
     uninstallMock.mockRejectedValueOnce(new Error("Dexie blocked"))
     await expect(dispatchCommand("plugin_cli_uninstall", request)).rejects.toThrow("Dexie blocked")
     expect(uninstallMock).toHaveBeenCalledWith("demo", {
       cascade: true,
       fromCli: true,
-      packagePresent: true,
     })
     await expect(dispatchCommand("plugin_cli_uninstall", request)).resolves.toEqual({
       pluginId: "demo",

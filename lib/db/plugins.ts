@@ -239,6 +239,22 @@ export async function updatePlugin(
   })
 }
 
+/** Take off the row what only the repository of a replaced package said about the plugin. */
+export async function clearPluginSourceDetails(id: string): Promise<void> {
+  await getDb()
+    .plugins.where("id")
+    .equals(id)
+    .modify((row) => {
+      if (row.sourceUrl === undefined && row.readme === undefined && row.licenseText === undefined)
+        return false
+      delete row.sourceUrl
+      delete row.readme
+      delete row.licenseText
+      row.updatedAt = Date.now()
+      return true
+    })
+}
+
 export interface PluginManifestProjectionPatch {
   updateAvailable?: boolean
   rating?: number

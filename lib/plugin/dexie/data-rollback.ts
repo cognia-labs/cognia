@@ -10,7 +10,10 @@
  * - a failed update undoes its own migration without asking, from a snapshot
  *   taken during that update ({@link restoreDataTakenSince});
  * - without a snapshot, nothing is restored and the older package still
- *   refuses the data (`PluginDataVersionError`).
+ *   refuses the data (`PluginDataVersionError`);
+ * - any other way of putting an older package in place is refused before the
+ *   package that can read the data is replaced
+ *   ({@link assertPackageReadsPluginData}).
  */
 import type Dexie from "dexie"
 import { listPluginDataSnapshots } from "@/lib/db/plugin-data-snapshots"
@@ -20,6 +23,7 @@ import {
   pluginDataVersionOf,
   selectRestoreSnapshot,
 } from "./data-snapshots"
+import { assertPluginDataVersion } from "./migration-runner"
 import { resolvePluginDataDb } from "./plugin-db-manager"
 
 type DexieSource = Dexie | (() => Dexie)
@@ -88,6 +92,24 @@ async function countRows(db: Dexie, tableNames: readonly string[]): Promise<numb
     }
   }
   return total
+}
+
+/**
+ * Refuse `packageVersion` of a plugin whose data is already newer, whether or
+ * not a snapshot could bring the data back: only a rollback asks the user
+ * about that ({@link describePluginDataRollback}). Throws `PluginDataVersionError`.
+ */
+export async function assertPackageReadsPluginData(
+  dbSource: DexieSource,
+  pluginId: string,
+  packageVersion: string
+): Promise<void> {
+  const { meta } = await resolvePluginDataDb(resolveDb(dbSource), pluginId)
+  assertPluginDataVersion(
+    pluginId,
+    pluginDataVersionOf(packageVersion),
+    meta?.appliedMigrationVersion
+  )
 }
 
 /** What moving `pluginId`'s package to `targetVersion` does to its data. */

@@ -33,25 +33,6 @@ export async function recordGithubInstall(
   options: { subdir?: string | null; viaCogpack?: CogpackProvenance } = {}
 ): Promise<void> {
   const { id, version } = answer.manifest
-  const [owner, repo] = answer.repo.split("/")
-  try {
-    await updatePlugin(id, {
-      readme: answer.readme ?? undefined,
-      licenseText: answer.licenseText ?? undefined,
-      // A paired client reads its updates' origin back from this: the row
-      // travels to it, the origin record below does not.
-      sourceUrl: githubRepoUrl({
-        owner,
-        repo,
-        ref: answer.gitRef ?? undefined,
-        subdir: options.subdir ?? undefined,
-      }),
-    })
-  } catch (error) {
-    loggers.plugin.warn(`[plugin:${id}] failed to persist GitHub source metadata`, {
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
   const origin = githubInstallOrigin({
     repo: answer.repo,
     gitRef: answer.gitRef,
@@ -64,4 +45,24 @@ export async function recordGithubInstall(
     origin: origin ?? { kind: "local", via: "directory" },
     viaCogpack: options.viaCogpack,
   })
+  // After the origin: recording one that is not GitHub's clears these.
+  const [owner, repo] = answer.repo.split("/")
+  try {
+    await updatePlugin(id, {
+      readme: answer.readme ?? undefined,
+      licenseText: answer.licenseText ?? undefined,
+      // A paired client reads its updates' origin back from this: the row
+      // travels to it, the origin record does not.
+      sourceUrl: githubRepoUrl({
+        owner,
+        repo,
+        ref: answer.gitRef ?? undefined,
+        subdir: options.subdir ?? undefined,
+      }),
+    })
+  } catch (error) {
+    loggers.plugin.warn(`[plugin:${id}] failed to persist GitHub source metadata`, {
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
 }

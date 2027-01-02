@@ -9,11 +9,16 @@
  * Recording never fails an install. A plugin that is installed but whose
  * origin could not be written still works; it simply exports as embedded,
  * which is safe. The failure is logged so it is not invisible.
+ *
+ * A paired client never sees this record. It looks a plugin's updates up under
+ * the GitHub address on its `plugins` row, so an install from anywhere else
+ * takes that address, and the repository's README and licence, off the row.
  */
 
 import { loggers } from "@cognia/logging"
 
 import { putInstallOrigin } from "@/lib/db/plugin-install-origins"
+import { clearPluginSourceDetails } from "@/lib/db/plugins"
 import { parseReproducibleOrigin } from "@/lib/plugin/cogpack/manifest"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import {
@@ -71,6 +76,8 @@ export interface RecordInstallOriginInput {
 
 export interface RecordInstallOriginDeps {
   put?: (record: PluginInstallOriginRecord) => Promise<void>
+  /** Takes the GitHub details of a replaced package off the plugin's row. */
+  forgetGithubDetails?: (pluginId: string) => Promise<void>
   now?: () => number
   /** Defaults to `isMirroredPluginClient`. */
   isMirror?: () => boolean
@@ -101,7 +108,11 @@ export async function recordInstallOrigin(
     // On a mirrored client the install ran on the host; its origin belongs
     // in the host's table, which is the one an export reads.
     if ((deps.isMirror ?? isMirroredPluginClient)()) await (deps.forward ?? forwardToHost)(record)
-    else await (deps.put ?? putInstallOrigin)(record)
+    else {
+      await (deps.put ?? putInstallOrigin)(record)
+      if (record.origin.kind !== "github")
+        await (deps.forgetGithubDetails ?? clearPluginSourceDetails)(record.pluginId)
+    }
   } catch (error) {
     if (deps.requireWrite) throw error
     loggers.plugin.warn(`[plugin:${input.pluginId}] failed to record install origin`, {

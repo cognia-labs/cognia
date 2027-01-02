@@ -73,7 +73,10 @@ import {
   assertPluginDataVersion,
   PluginDataVersionError,
 } from "@/lib/plugin/dexie/migration-runner"
-import { restoreDataTakenSince } from "@/lib/plugin/dexie/data-rollback"
+import {
+  assertPackageReadsPluginData,
+  restoreDataTakenSince,
+} from "@/lib/plugin/dexie/data-rollback"
 import { codeServerClient, type CodeServerProxyArtifact } from "@/lib/codeserver/client"
 import { stageManagedIdeProxy } from "../ide/proxy-manager"
 import {
@@ -202,7 +205,6 @@ export interface UpdaterConfig {
   checkIntervalMs: number
   maxConcurrentUpdates: number
   backupBeforeUpdate: boolean
-  verifyAfterUpdate: boolean
 }
 
 type ProgressHandler = (progress: UpdateProgress) => void
@@ -390,7 +392,6 @@ export class PluginUpdater {
       checkIntervalMs: 3600000, // 1 hour
       maxConcurrentUpdates: 3,
       backupBeforeUpdate: true,
-      verifyAfterUpdate: true,
       ...config,
     }
   }
@@ -1026,6 +1027,8 @@ export class PluginUpdater {
             `Plugin ${pluginId} still has live or unresolved runtime resources; a restart is required before updating`
           )
         }
+        // Stopped by now, so nothing can migrate the data after this check.
+        await assertPackageReadsPluginData(() => getDb(), pluginId, targetVersion)
         // Once recovery is armed, finish the transaction or roll it back.
         signal.throwIfAborted()
         getPluginBackupManager().beginUpdateRecovery(backupId!)
@@ -1036,19 +1039,13 @@ export class PluginUpdater {
       await this.refreshRuntimePlugins(owner)
 
       // Step 5: Verify the package projection before live activation.
-      if (this.config.verifyAfterUpdate) {
-        this.emitProgress({
-          pluginId,
-          stage: "verifying",
-          progress: 90,
-          message: "Verifying installation...",
-        })
-
-        const verified = await this.verifyInstallation(pluginId, targetVersion)
-        if (!verified) {
-          throw new Error("Update verification failed")
-        }
-      }
+      this.emitProgress({
+        pluginId,
+        stage: "verifying",
+        progress: 90,
+        message: "Verifying installation...",
+      })
+      await manager.assertPluginRecorded(pluginId, targetVersion)
 
       // Step 6: Return the plugin to the state it was in: an update is not a
       // reason to activate a plugin that was only loaded, or to wake one that
@@ -1239,6 +1236,7 @@ export class PluginUpdater {
             // graph. The package is restored, while desired intent remains in
             // the lifecycle record for an explicit retry/restart.
             requiresRestart = resumeState !== "stopped"
+            await manager.assertPluginRecorded(pluginId, currentVersion)
           }
         } catch (rollbackError) {
           if (
@@ -1404,10 +1402,6 @@ export class PluginUpdater {
     }
 
     return results
-  }
-
-  private async verifyInstallation(pluginId: string, expectedVersion: string): Promise<boolean> {
-    return this.getPluginVersion(pluginId) === expectedVersion
   }
 
   private async isRuntimeStopped(

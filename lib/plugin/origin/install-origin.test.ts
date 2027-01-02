@@ -1,10 +1,12 @@
 jest.mock("@/lib/db/plugin-install-origins", () => ({ putInstallOrigin: jest.fn() }))
+jest.mock("@/lib/db/plugins", () => ({ clearPluginSourceDetails: jest.fn() }))
 jest.mock("@cognia/logging", () => ({ loggers: { plugin: { warn: jest.fn() } } }))
 jest.mock("@/lib/plugin/core/mirrored-client", () => ({ isMirroredPluginClient: () => false }))
 
 import { loggers } from "@cognia/logging"
 
 import { putInstallOrigin } from "@/lib/db/plugin-install-origins"
+import { clearPluginSourceDetails } from "@/lib/db/plugins"
 
 import {
   githubInstallOrigin,
@@ -76,6 +78,23 @@ describe("install origins", () => {
     })
   })
 
+  it("takes the GitHub address off the row unless the package came from GitHub (L08)", async () => {
+    await recordInstallOrigin({
+      pluginId: "x",
+      version: "1.0.0",
+      origin: { kind: "local", via: "restored" },
+    })
+    expect(clearPluginSourceDetails).toHaveBeenCalledWith("x")
+
+    jest.mocked(clearPluginSourceDetails).mockClear()
+    await recordInstallOrigin({
+      pluginId: "x",
+      version: "1.0.0",
+      origin: { kind: "github", owner: "acme", repo: "tools", commit: SHA },
+    })
+    expect(clearPluginSourceDetails).not.toHaveBeenCalled()
+  })
+
   it("forwards the record to the host on a mirrored client", async () => {
     const forward = jest.fn(async () => undefined)
     await recordInstallOrigin(
@@ -89,6 +108,7 @@ describe("install origins", () => {
       recordedAt: 5,
     })
     expect(putInstallOrigin).not.toHaveBeenCalled()
+    expect(clearPluginSourceDetails).not.toHaveBeenCalled()
   })
 
   it("never fails the install when the write fails", async () => {

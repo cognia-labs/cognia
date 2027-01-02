@@ -3,6 +3,11 @@ import type { RuntimeStopOptions } from "@/lib/plugin/lifecycle/runtime-state"
 import { replaceDiskPlugin } from "./host"
 import { makeHostManager } from "./host-manager"
 
+// The data version check has its own tests, against a real database.
+jest.mock("@/lib/plugin/dexie/data-rollback", () => ({
+  assertPackageReadsPluginData: jest.fn(async () => undefined),
+}))
+
 function manifest(id: string, tools?: unknown[]): PluginManifest {
   return {
     id,
@@ -21,6 +26,7 @@ describe("makeHostManager", () => {
       manager: {
         getPluginLifecycleState: async (id) => ({ intent: id === "x" ? "disabled" : "enabled" }),
         registerDiskPlugin: async (m, dir) => void calls.push(`register:${m.id}@${dir}`),
+        assertPluginRecorded: async (id, version) => void calls.push(`recorded:${id}@${version}`),
         loadPlugin: async (id) => void calls.push(`load:${id}`),
         enablePlugin: async (id, reason) => void calls.push(`enable:${id}:${reason}`),
         disablePlugin: async (id, reason) => void calls.push(`disable:${id}:${reason}`),
@@ -45,6 +51,7 @@ describe("makeHostManager", () => {
     })
     await expect(hm.getPluginLifecycleState?.("x")).resolves.toMatchObject({ intent: "disabled" })
     await hm.registerDiskPlugin(manifest("x"), "/d/x")
+    await hm.assertPluginRecorded("x", "1.0.0")
     await hm.loadPlugin("x")
     await hm.enablePlugin("x", "r1")
     await hm.disablePlugin("x", "r2")
@@ -56,6 +63,7 @@ describe("makeHostManager", () => {
     hm.releasePluginRuntimeGraph(hm.reservePluginRuntimeGraph("x"))
     expect(calls).toEqual([
       "register:x@/d/x",
+      "recorded:x@1.0.0",
       "load:x",
       "enable:x:r1",
       "disable:x:r2",
@@ -73,6 +81,7 @@ describe("makeHostManager", () => {
     const hold = { managerId: "cli", pluginId: "demo", token: 7 }
     const manager = {
       registerDiskPlugin: jest.fn(),
+      assertPluginRecorded: jest.fn(),
       loadPlugin: jest.fn(),
       enablePlugin: jest.fn(),
       disablePlugin: jest.fn(

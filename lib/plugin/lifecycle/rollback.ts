@@ -88,7 +88,6 @@ export interface RollbackOptions {
 
 export interface RollbackConfig {
   createBackupBeforeRollback: boolean
-  verifyAfterRollback: boolean
 }
 
 const pluginDb = () => getDb()
@@ -112,7 +111,6 @@ export class PluginRollbackManager {
     this.recordOrigin = deps.recordOrigin ?? recordInstallOrigin
     this.config = {
       createBackupBeforeRollback: true,
-      verifyAfterRollback: true,
       ...config,
     }
   }
@@ -347,6 +345,7 @@ export class PluginRollbackManager {
         const installResult = await getPluginMarketplace().installPlugin(pluginId, targetVersion, {
           installDependencies: false,
           ...(signal ? { signal } : {}),
+          ...(data.kind === "restore" ? { restoresData: true } : {}),
         })
         if (!installResult.success) {
           throw new Error(installResult.error || "Marketplace install failed")
@@ -355,9 +354,7 @@ export class PluginRollbackManager {
       }
 
       await this.refreshRuntimePlugins()
-      if (!(await this.verifyRollback(pluginId, targetVersion))) {
-        throw new Error("Rollback restored an unexpected plugin version")
-      }
+      await lifecycle.assertPluginRecorded(pluginId, targetVersion)
 
       // Step 4: Put the data back where the restored package can read it,
       // before anything activates it.
@@ -370,14 +367,6 @@ export class PluginRollbackManager {
       // normal enable. A disabled package must not acquire running code.
       await restoreRuntimeState(lifecycle, pluginId, resumeState, "rollback")
       if (initialStatus === "disabled") this.markDisabled(pluginId)
-
-      // Step 6: Verify
-      if (this.config.verifyAfterRollback) {
-        const verified = await this.verifyRollback(pluginId, targetVersion)
-        if (!verified) {
-          throw new Error("Rollback verification failed")
-        }
-      }
 
       if (backupId && this.config.createBackupBeforeRollback) {
         await getPluginBackupManager().cleanupOldBackups(pluginId)
@@ -514,9 +503,7 @@ export class PluginRollbackManager {
         failures.push(`restore safety snapshot: ${restored.error ?? "unknown error"}`)
       } else {
         await this.refreshRuntimePlugins()
-        if (!(await this.verifyRollback(pluginId, input.fromVersion))) {
-          failures.push(`safety snapshot did not restore ${pluginId}@${input.fromVersion}`)
-        }
+        await lifecycle.assertPluginRecorded(pluginId, input.fromVersion)
       }
     } catch (error) {
       failures.push(`restore safety snapshot: ${describe(error)}`)
@@ -555,10 +542,6 @@ export class PluginRollbackManager {
         [pluginId]: { ...state.plugins[pluginId], status: "disabled" },
       },
     }))
-  }
-
-  private async verifyRollback(pluginId: string, expectedVersion: string): Promise<boolean> {
-    return this.getPluginVersion(pluginId) === expectedVersion
   }
 
   private async checkRequiresRestart(pluginId: string): Promise<boolean> {

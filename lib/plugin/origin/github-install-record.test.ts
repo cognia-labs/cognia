@@ -42,6 +42,17 @@ it("records the commit and folder, and shows the same place as the source", asyn
   })
 })
 
+it("writes the page details after the origin, whose record clears them for a branch (L08)", async () => {
+  await recordGithubInstall({ ...answer, gitRef: "main" })
+  expect(mockRecord.mock.invocationCallOrder[0]).toBeLessThan(
+    mockUpdate.mock.invocationCallOrder[0]!
+  )
+  expect(mockUpdate).toHaveBeenCalledWith(
+    "demo",
+    expect.objectContaining({ readme: "# Demo", sourceUrl: expect.stringContaining("acme/store") })
+  )
+})
+
 it("pins nothing for a branch, and still records when the page details fail", async () => {
   mockUpdate.mockRejectedValueOnce(new Error("database closed"))
   await recordGithubInstall({ ...answer, gitRef: "main" })

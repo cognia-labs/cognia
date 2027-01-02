@@ -7,6 +7,7 @@ import { pluginDatabaseName } from "@/lib/runtime/plugin-database-name"
 import { applyPluginTables, restorePluginDataSnapshot } from "./bridge"
 import { runPluginMigrations } from "./migration-runner"
 import {
+  assertPackageReadsPluginData,
   assertPluginDataRollbackReady,
   describePluginDataRollback,
   restoreDataTakenSince,
@@ -57,6 +58,20 @@ describe("plugin data rollback", () => {
     db.close()
     await Dexie.delete(db.name)
     await Dexie.delete(pName)
+  })
+
+  describe("assertPackageReadsPluginData (L01)", () => {
+    it("refuses only a version whose data version is older than the data", async () => {
+      await migrateTo(2)
+      // A snapshot could bring the data back; that is a rollback's question to ask.
+      expect(await listPluginDataSnapshots(pluginDb, "p")).toHaveLength(1)
+      await expect(assertPackageReadsPluginData(db, "p", "1.9.0")).rejects.toMatchObject({
+        name: "PluginDataVersionError",
+      })
+      await expect(assertPackageReadsPluginData(db, "p", "2.0.0")).resolves.toBeUndefined()
+      await expect(assertPackageReadsPluginData(db, "p", "3.1.0")).resolves.toBeUndefined()
+      await expect(assertPackageReadsPluginData(db, "unknown", "0.1.0")).resolves.toBeUndefined()
+    })
   })
 
   describe("describePluginDataRollback", () => {

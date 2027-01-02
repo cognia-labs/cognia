@@ -120,17 +120,16 @@ export async function dispatchCommand(
     }
     case "plugin_cli_uninstall": {
       const { isValidPluginId } = await import("@/lib/plugin/core/basic-validation")
-      const { pluginId, purgeData, packagePresent } = payload
+      const { pluginId, purgeData } = payload
       if (
         typeof pluginId !== "string" ||
         !isValidPluginId(pluginId) ||
-        typeof purgeData !== "boolean" ||
-        typeof packagePresent !== "boolean"
+        typeof purgeData !== "boolean"
       ) {
         throw new Error("Invalid CLI plugin uninstall request")
       }
       const { uninstallPluginForHost } = await import("@/lib/plugin/lifecycle/uninstall-plugin")
-      await uninstallPluginForHost(pluginId, { cascade: purgeData, fromCli: true, packagePresent })
+      await uninstallPluginForHost(pluginId, { cascade: purgeData, fromCli: true })
       return { pluginId, dataPurged: purgeData }
     }
     case "plugin_dev_reload": {

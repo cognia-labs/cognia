@@ -25,6 +25,7 @@ import {
   setPluginConfig,
   recordPluginUsage,
   deletePlugin,
+  clearPluginSourceDetails,
   updatePluginUserOverrides,
 } from "./plugins"
 import {
@@ -324,6 +325,27 @@ describe("plugins CRUD", () => {
     expect((await getPlugin("p1"))?.lastUsedAt).toBeUndefined()
     await recordPluginUsage("p1")
     expect((await getPlugin("p1"))?.lastUsedAt).toBeGreaterThan(0)
+  })
+
+  it("clearPluginSourceDetails takes only the repository's details off the row (L08)", async () => {
+    await upsertPlugin(makeDraft())
+    await updatePlugin("p1", {
+      sourceUrl: "https://github.com/acme/store",
+      readme: "# Demo",
+      licenseText: "MIT",
+      config: { keep: true },
+    })
+    await clearPluginSourceDetails("p1")
+    const cleared = await getPlugin("p1")
+    expect(cleared).toMatchObject({ id: "p1", config: { keep: true } })
+    expect(cleared).not.toHaveProperty("sourceUrl")
+    expect(cleared).not.toHaveProperty("readme")
+    expect(cleared).not.toHaveProperty("licenseText")
+
+    // A plugin without them is left alone, so nothing that watches the row wakes.
+    await clearPluginSourceDetails("p1")
+    await clearPluginSourceDetails("absent")
+    expect(await getPlugin("p1")).toEqual(cleared)
   })
 
   it("deletePlugin drops the row", async () => {

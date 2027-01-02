@@ -161,6 +161,7 @@ jest.mock("../core/manager", () => ({
     token: 1,
   })),
   __releasePluginRuntimeGraphSpy: jest.fn(() => true),
+  __assertPluginRecordedSpy: jest.fn(),
   getPluginManager() {
     const mockedManager = jest.requireMock("../core/manager") as Record<string, jest.Mock>
     return {
@@ -176,6 +177,7 @@ jest.mock("../core/manager", () => ({
       getPluginLifecycleState: async () => ({ actual: "inactive" }),
       reservePluginRuntimeGraph: mockedManager.__reservePluginRuntimeGraphSpy,
       releasePluginRuntimeGraph: mockedManager.__releasePluginRuntimeGraphSpy,
+      assertPluginRecorded: mockedManager.__assertPluginRecordedSpy,
     }
   },
 }))

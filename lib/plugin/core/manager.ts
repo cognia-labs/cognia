@@ -188,7 +188,10 @@ import {
   PluginDataVersionError,
   runPluginMigrations,
 } from "@/lib/plugin/dexie/migration-runner"
-import { restoreDataTakenSince } from "@/lib/plugin/dexie/data-rollback"
+import {
+  assertPackageReadsPluginData,
+  restoreDataTakenSince,
+} from "@/lib/plugin/dexie/data-rollback"
 import { baselinePluginMigrationVersion, getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
 import { openExistingPluginDb } from "@/lib/plugin/dexie/plugin-db-manager"
 import {
@@ -1228,6 +1231,8 @@ export class PluginManager {
   private readonly pythonRuntimeGenerations = new Map<string, string>()
   private readonly pendingPythonEvents = new Map<string, PythonPluginEvent[]>()
   private readonly mirroredCatalog: boolean
+  /** Why discovery could not save a plugin's row, by id; gone once it is saved. */
+  private readonly unsavedRows = new Map<string, unknown>()
   private stopMirror?: () => void
   private readonly lifecycleState: PluginLifecycleStateAdapter
   private readonly lifecycleCoordinator: PluginLifecycleCoordinator
@@ -1470,14 +1475,92 @@ export class PluginManager {
   }
 
   /**
-   * Delete the files and native data of a plugin this runtime has no record of:
-   * an earlier uninstall kept them, and nothing here is left to tear down.
+   * Uninstall a plugin this runtime has no record of: a package discovery
+   * never registered, a draft that was never installed, or what an interrupted
+   * uninstall left behind. There is no runtime to tear down; everything else
+   * goes as in {@link uninstallPlugin}, and every step can run again.
+   * `manifest` is the saved row's, when there is one.
    */
-  async purgeUnregisteredPlugin(pluginId: string): Promise<void> {
-    if (!this.canInvokeNativeHost()) return
-    // Nothing says which type it was. A VS Code extension keeps its state apart.
-    for (const command of ["plugin_vscode_uninstall", "plugin_uninstall"])
-      await this.invokeNativeHost(command, { pluginId, purgeData: true })
+  async uninstallUnregisteredPlugin(
+    pluginId: string,
+    options: {
+      manifest?: Partial<PluginManifest>
+      purgeData: boolean
+      /** Remove the package some other way than through this manager's native host. */
+      removePackage?: () => Promise<void>
+    }
+  ): Promise<void> {
+    await this.withLifecycleLock(pluginId, async () => {
+      const scope = captureDatabaseScope()
+      await this.releaseExternalAccess(pluginId, options.purgeData)
+      if (options.removePackage) await options.removePackage()
+      else if (this.canInvokeNativeHost()) {
+        // Nothing says which kind of package is on disk, and each command does
+        // nothing when its own is absent. A VS Code extension keeps its state apart.
+        for (const command of ["plugin_vscode_uninstall", "plugin_uninstall"])
+          await this.invokeNativeHost(command, { pluginId, purgeData: options.purgeData })
+      }
+      await this.forgetUninstalledPlugin(pluginId, options.manifest, options.purgeData, scope)
+    })
+  }
+
+  /** Sign-ins, grants, integration accounts and browser profiles the plugin owns or uses. */
+  private async releaseExternalAccess(pluginId: string, purgeData: boolean): Promise<void> {
+    const { getConnectionManager } = await import("@/lib/plugin/auth/connection-manager")
+    await getConnectionManager().uninstallProviderConnections(pluginId)
+    const { removePluginConnectionAccess, purgePluginExternalServices } =
+      await import("@/lib/external-services/lifecycle")
+    await removePluginConnectionAccess(pluginId, purgeData)
+    await purgePluginExternalServices(pluginId)
+  }
+
+  /** What an uninstalled plugin leaves outside its package and runtime. Every step can run again. */
+  private async forgetUninstalledPlugin(
+    pluginId: string,
+    manifest: Partial<PluginManifest> | undefined,
+    purgeData: boolean,
+    scope: ReturnType<typeof captureDatabaseScope>
+  ): Promise<void> {
+    // Remove plugin Dexie tables. Default: keep data (allows reinstall to resume).
+    // `purgeData: true` comes from the uninstall dialog's "also delete its
+    // data" choice (`uninstallPluginForHost`). Clearing data WITHOUT
+    // uninstalling is `clearPluginTables` (the Data tab's "Delete data").
+    await removePluginTables(
+      () => {
+        scope.assertActive()
+        return getDb() as unknown as import("dexie").default
+      },
+      pluginId,
+      purgeData ? "purge" : "keep"
+    )
+
+    // Purge the plugin's secrets (uninstall is terminal — unlike disable,
+    // which keeps them for re-enable). Best-effort: never block uninstall.
+    try {
+      await clearPluginSecrets(pluginId)
+    } catch (error) {
+      loggers.manager.warn(
+        `[plugin:${pluginId}] secret purge on uninstall failed (ignored):`,
+        error
+      )
+    }
+    // Secret config fields kept in the keychain go with it; the overrides
+    // went with the row.
+    await clearPluginConfigSecrets(pluginId, manifest)
+    forgetPluginUserOverrides(pluginId)
+
+    releaseAuthProviderOwnership(pluginId)
+    this.freshInstallRollbacks.delete(pluginId)
+    await this.revokePluginPermissions(pluginId, manifest?.permissions || [])
+    getPermissionGuard().unregisterPlugin(pluginId)
+    if (!manifest || manifest.type === "wasm") {
+      await clearWasmCapabilityGrant(pluginId)
+    }
+    // Uninstall is terminal: a later install asks afresh.
+    writeFrontendTrust(pluginId, false)
+    await forgetPermissionDecisions(pluginId)
+    getPluginConsentBroker().clearSessionGrantsForPlugin(pluginId)
+    forgetPythonReadiness(pluginId)
   }
 
   private async invokeNativeHost<T = unknown>(
@@ -4216,7 +4299,8 @@ export class PluginManager {
    * `upsertPlugin` preserves the existing row's status / enabled / config when
    * those aren't supplied, so re-discovery on every launch is idempotent and
    * never clobbers the user's enable state. Non-fatal: a Dexie hiccup must not
-   * abort discovery, so failures are logged and swallowed.
+   * abort discovery, so a failure is logged and kept for
+   * {@link assertPluginRecorded}, which a package change asks.
    */
   private async persistDiscoveredPluginRow(
     manifest: PluginManifest,
@@ -4226,7 +4310,9 @@ export class PluginManager {
     const draft = this.buildDiscoveredPluginDraft(manifest, source, path)
     try {
       await upsertPlugin(draft)
+      this.unsavedRows.delete(draft.id)
     } catch (error) {
+      this.unsavedRows.set(draft.id, error)
       loggers.manager.warn(`[plugin:${manifest.id}] failed to persist discovery row to Dexie`, {
         error: error instanceof Error ? error.message : String(error),
       })
@@ -4252,11 +4338,56 @@ export class PluginManager {
     )
     try {
       await upsertPlugins(drafts)
+      for (const { id } of drafts) this.unsavedRows.delete(id)
     } catch (error) {
+      for (const { id } of drafts) this.unsavedRows.set(id, error)
       loggers.manager.warn("[manager] failed to persist discovery rows to Dexie", {
         error: error instanceof Error ? error.message : String(error),
       })
     }
+  }
+
+  /**
+   * Throw unless the runtime entry and the saved row both describe `version`
+   * of the plugin, as every package change must leave them (ADR-0258, clause
+   * 4). Discovery itself goes on without a row it could not save.
+   */
+  async assertPluginRecorded(pluginId: string, version: string): Promise<void> {
+    const registered = usePluginStore.getState().plugins[pluginId]?.manifest.version
+    if (registered !== version) {
+      throw new Error(
+        `Discovery did not register ${pluginId}@${version} (it holds ${registered ?? "none"})`
+      )
+    }
+    // A mirror's rows are the Host's; nothing here writes them.
+    if (this.mirroredCatalog) return
+    const row = await getPlugin(pluginId)
+    if (row?.version === version) return
+    const cause = this.unsavedRows.get(pluginId)
+    throw new Error(
+      `The record of ${pluginId}@${version} was not saved` +
+        (cause === undefined ? "" : `: ${cause instanceof Error ? cause.message : String(cause)}`),
+      { cause }
+    )
+  }
+
+  /**
+   * Refuse a package this host's discovery would refuse, before it replaces one
+   * that works. What only the files can show (a signature) is not checked here.
+   */
+  assertPackageAccepted(manifest: PluginManifest, context: string): void {
+    const validation = validatePluginManifest(manifest, {
+      governanceMode: this.pluginPointGovernanceMode,
+    })
+    if (!validation.valid) {
+      throw new Error(`Invalid plugin manifest: ${validation.errors.join(", ")}`)
+    }
+    const compatibility = this.applyCompatibilityPolicy(manifest, context)
+    if (!compatibility.blocked) return
+    const reasons = compatibility.diagnostics
+      .filter((item) => item.severity === "error")
+      .map((item) => `${item.code}: ${item.message}`)
+    throw new Error(`The plugin is incompatible with this host: ${reasons.join("; ")}`)
   }
 
   private buildDiscoveredPluginDraft(
@@ -5054,7 +5185,15 @@ export class PluginManager {
   async installPluginFromRegistry(
     stage: () => Promise<import("../package/marketplace").StagedPluginUpdate>,
     config?: Record<string, unknown>,
-    options: { signal?: AbortSignal } = {}
+    options: {
+      signal?: AbortSignal
+      /**
+       * The caller puts the plugin's data back to a version this package reads
+       * before it starts it (a rollback past a data migration). Without it a
+       * package older than the data is refused.
+       */
+      restoresData?: boolean
+    } = {}
   ): Promise<Plugin> {
     const installed = await this.installStagedBundle(
       async () => {
@@ -5073,7 +5212,8 @@ export class PluginManager {
       true,
       config,
       undefined,
-      options.signal
+      options.signal,
+      options.restoresData
     )
     return installed.plugin
   }
@@ -5086,7 +5226,8 @@ export class PluginManager {
     initialConfig?: Record<string, unknown>,
     reviewStaged?: (staged: T) => Promise<StagedPackageReview | null>,
     /** Cancels until the commit is sent; after that the install finishes or rolls back. */
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    restoresData = false
   ): Promise<{ plugin: Plugin; result: T }> {
     const txn: InstallTransactionState = {
       pluginId: null,
@@ -5126,13 +5267,7 @@ export class PluginManager {
       if (grantDecision && grantDecision.pluginId !== result.manifest.id) {
         throw new Error("The capability decision does not match the previewed plugin")
       }
-      const validation = validatePluginManifest(result.manifest, {
-        governanceMode: this.pluginPointGovernanceMode,
-      })
-      if (!validation.valid)
-        throw new Error(`Invalid plugin manifest: ${validation.errors.join(", ")}`)
-      const compatibility = this.applyCompatibilityPolicy(result.manifest, `install:${source}`)
-      if (compatibility.blocked) throw new Error("The plugin is incompatible with this host")
+      this.assertPackageAccepted(result.manifest, `install:${source}`)
 
       if (reviewStaged) {
         if (result.manifest.type !== "wasm")
@@ -5196,6 +5331,10 @@ export class PluginManager {
           Number.parseInt(previousVersion.split(".")[0], 10)
         )
       }
+      // Stopped by now, so nothing can migrate the data after this check. A
+      // plugin that is switched off would otherwise only fail at its next start.
+      if (!restoresData)
+        await assertPackageReadsPluginData(() => getDb(), pluginId, result.manifest.version)
       throwIfInstallCancelled(signal)
       // Set before invoking: a lost response can hide a successful host commit.
       committed = true
@@ -6915,49 +7054,15 @@ export class PluginManager {
         // Remove from store
         await store.uninstallPlugin(pluginId, { skipFileRemoval: true, viaManager: false })
 
-        // Remove plugin Dexie tables. Default: keep data (allows reinstall to resume).
-        // `purgeData: true` comes from the uninstall dialog's "also delete its
-        // data" choice (`uninstallPluginForHost`). Clearing data WITHOUT
-        // uninstalling is `clearPluginTables` (the Data tab's "Delete data").
-        await removePluginTables(
-          () => {
-            scope.assertActive()
-            return getDb() as unknown as import("dexie").default
-          },
+        await this.forgetUninstalledPlugin(
           pluginId,
-          options?.purgeData ? "purge" : "keep"
+          plugin.manifest,
+          options?.purgeData === true,
+          scope
         )
-
-        // Purge the plugin's secrets (uninstall is terminal — unlike disable,
-        // which keeps them for re-enable). Best-effort: never block uninstall.
-        try {
-          await clearPluginSecrets(pluginId)
-        } catch (error) {
-          loggers.manager.warn(
-            `[plugin:${pluginId}] secret purge on uninstall failed (ignored):`,
-            error
-          )
-        }
-        // Secret config fields kept in the keychain go with it; the overrides
-        // went with the row.
-        await clearPluginConfigSecrets(pluginId, plugin.manifest)
-        forgetPluginUserOverrides(pluginId)
-
-        releaseAuthProviderOwnership(pluginId)
-        this.freshInstallRollbacks.delete(pluginId)
-        await this.revokePluginPermissions(pluginId, plugin.manifest.permissions || [])
-        getPermissionGuard().unregisterPlugin(pluginId)
-        if (plugin.manifest.type === "wasm") {
-          await clearWasmCapabilityGrant(pluginId)
-        }
-        // Uninstall is terminal: a later install asks afresh.
-        writeFrontendTrust(pluginId, false)
-        await forgetPermissionDecisions(pluginId)
-        getPluginConsentBroker().clearSessionGrantsForPlugin(pluginId)
         this.firstCommands.delete(pluginId)
         this.registeredSlashCommandsByPlugin.delete(pluginId)
         this.activationCompletions.delete(pluginId)
-        forgetPythonReadiness(pluginId)
         this.recordPluginVerification(pluginId, {
           status: "installed",
           action: "uninstall",

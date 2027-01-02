@@ -17,6 +17,8 @@
 
 import { invoke } from "@tauri-apps/api/core"
 
+import { getDb } from "@/lib/db/schema"
+import { assertPackageReadsPluginData } from "@/lib/plugin/dexie/data-rollback"
 import { dispatchPluginError } from "@/lib/plugin/error-bus"
 import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
@@ -165,6 +167,7 @@ export async function replaceLocalPluginPackages<T>(
         for (const input of inputs) {
           try {
             throwIfInstallCancelled(signal)
+            await assertPackageReadsPluginData(() => getDb(), input.pluginId, input.version)
             written.set(input.pluginId, await input.commit())
           } catch (error) {
             refused.set(input.pluginId, error)
@@ -179,11 +182,11 @@ export async function replaceLocalPluginPackages<T>(
         if (
           !discovered.some(
             (row) => row.manifest.id === pluginId && row.manifest.version === version
-          ) ||
-          manager.getPlugin(pluginId)?.manifest.version !== version
+          )
         ) {
           throw new Error(`Discovery did not register ${pluginId}@${version}`)
         }
+        await manager.assertPluginRecorded(pluginId, version)
       },
     })
   } catch (error) {

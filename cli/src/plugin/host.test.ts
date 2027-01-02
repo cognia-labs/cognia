@@ -20,6 +20,11 @@ import {
   type DiskPluginEntry,
 } from "./host"
 
+const mockReadsData = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/plugin/dexie/data-rollback", () => ({
+  assertPackageReadsPluginData: (...args: unknown[]) => mockReadsData(...args),
+}))
+
 function manifest(id: string): PluginManifest {
   return {
     id,
@@ -39,6 +44,7 @@ function fakeManager() {
     registerDiskPlugin: jest.fn(async (m: PluginManifest, dir: string) => {
       events.push(`register:${m.id}@${dir}`)
     }),
+    assertPluginRecorded: jest.fn(async () => undefined),
     loadPlugin: jest.fn(async (id: string) => void events.push(`load:${id}`)),
     enablePlugin: jest.fn(async (id: string) => void events.push(`enable:${id}`)),
     disablePlugin: jest.fn(async (id: string) => void events.push(`disable:${id}`)),
@@ -276,6 +282,26 @@ describe("replaceDiskPlugin", () => {
       expect.objectContaining({ version: "2.0.0" }),
       "/p/demo"
     )
+  })
+
+  it("refuses a version older than the plugin's data before the swap (L01)", async () => {
+    const mgr = managerWith("enabled")
+    const commit = jest.fn(async () => undefined)
+    mockReadsData.mockRejectedValueOnce(new Error("data was migrated to v3"))
+    await expect(replaceDiskPlugin(staged(commit), { manager: mgr })).rejects.toThrow("v3")
+    expect(mockReadsData).toHaveBeenCalledWith(expect.any(Function), "demo", "2.0.0")
+    expect(commit).not.toHaveBeenCalled()
+    expect(mgr.events.slice(-2)).toEqual(["enable:demo", "release"])
+  })
+
+  it("asks for a restart when the new version's record was not saved (L02)", async () => {
+    const mgr = managerWith("enabled")
+    mgr.setRestartRequired = jest.fn(async () => undefined)
+    ;(mgr.assertPluginRecorded as jest.Mock).mockRejectedValueOnce(new Error("was not saved"))
+    await expect(replaceDiskPlugin(staged(), { manager: mgr })).rejects.toThrow("was not saved")
+    expect(mgr.assertPluginRecorded).toHaveBeenCalledWith("demo", "2.0.0")
+    expect(mgr.enablePlugin).not.toHaveBeenCalled()
+    expect(mgr.setRestartRequired).toHaveBeenCalledWith("demo", "was not saved")
   })
 
   it("brings the old runtime back when the swap fails", async () => {

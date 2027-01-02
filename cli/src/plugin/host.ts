@@ -8,7 +8,9 @@
  */
 import nodeFsPromises from "node:fs/promises"
 import path from "node:path"
+import { getDb } from "@/lib/db/schema"
 import { releaseAuthProviderOwnership } from "@/lib/plugin/auth/auth-provider-registry"
+import { assertPackageReadsPluginData } from "@/lib/plugin/dexie/data-rollback"
 import {
   replacePluginPackage,
   type PackageReplacementOwner,
@@ -46,6 +48,8 @@ export interface DiskPluginEntry {
 /** Minimal manager surface the host needs. Real impl wraps `getPluginManager()`. */
 export interface HostManager extends RuntimeStateOwner {
   registerDiskPlugin: (manifest: PluginManifest, dir: string) => Promise<void>
+  /** Throws unless the runtime entry and the saved row both describe `version`. */
+  assertPluginRecorded: (id: string, version: string) => Promise<void>
   setPluginIntent: (id: string, intent: "enabled" | "disabled") => Promise<void>
   uninstallPlugin?: (id: string, options?: { purgeData?: boolean }) => Promise<void>
   /** The manager's reload: quiesce, unload, and return to the state it was in. */
@@ -204,10 +208,17 @@ export async function replaceDiskPlugin(
   deps: { manager: HostManager }
 ): Promise<void> {
   const { manager } = deps
+  const { version } = staged.manifest
   await replacePluginPackage(hostPackageOwner(manager), {
     pluginId: staged.id,
-    commit: () => staged.commit(),
-    register: () => manager.registerDiskPlugin(staged.manifest, staged.dir),
+    commit: async () => {
+      await assertPackageReadsPluginData(() => getDb(), staged.id, version)
+      await staged.commit()
+    },
+    register: async () => {
+      await manager.registerDiskPlugin(staged.manifest, staged.dir)
+      await manager.assertPluginRecorded(staged.id, version)
+    },
     reason: "cli-update",
   })
 }
