@@ -231,8 +231,8 @@ execute: async (ctx) => {
 
 | Kind | 作用 |
 | --- | --- |
-| `action.desktop.listApps` | 列出正在运行的应用。 |
-| `action.desktop.getAppState` | 读取一个应用：元素、截图、`revision` 和只能用一次的 `turnToken`。 |
+| `action.desktop.listApps` | 列出正在运行的应用，以及每个应用的窗口。 |
+| `action.desktop.getAppState` | 读取一个应用：元素、截图、`revision` 和只能用一次的 `turnToken`。`options.processId` 和 `options.windowId` 指定实例与窗口。使用 `options.allowLaunch` 时，步骤重复执行也只启动一次应用。 |
 | `action.desktop.queryElements` | 在已读取的 revision 中查找元素。 |
 | `action.desktop.expandElement` | 分页读取某个元素的更多子元素。 |
 | `action.desktop.performAction` | 根据最新 revision 发出一次操作，不会自动重复。 |

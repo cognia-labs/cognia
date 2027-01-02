@@ -37,7 +37,7 @@ export type {
 } from "@cognia/plugin-contract/lib/automation/ocr-click"
 
 export interface OcrClickDeps {
-  screenshot: (opts: ScreenshotOpts, ctx: CallContext) => Promise<Screenshot>
+  screenshot: typeof desktop.screenshot
   extract: (input: OcrInput) => Promise<OcrResult>
   zoom?: typeof desktop.zoom
   performAction?: typeof desktop.performAction
@@ -175,7 +175,8 @@ async function readScreenText(
     const zoomed = await deps.zoom(
       state,
       { x: 0, y: 0, width: state.surface.pixelWidth, height: state.surface.pixelHeight },
-      ctx
+      ctx,
+      args.signal
     )
     if (
       zoomed.sessionId !== state.sessionId ||
@@ -210,7 +211,7 @@ async function readScreenText(
   } else {
     // Compatibility path for explicit legacy API callers. Model-facing tools
     // require state and never enter whole-monitor capture.
-    shot = await deps.screenshot(args.opts ?? {}, ctx)
+    shot = await deps.screenshot(args.opts ?? {}, ctx, args.signal)
   }
   checkCancelled(args.signal)
   const mimeType = mimeForFormat(shot.format)
@@ -370,9 +371,9 @@ export async function clickScreenTextWith(
 }
 
 const productionDeps = (): OcrClickDeps => ({
-  screenshot: (opts, ctx) => desktop.screenshot(opts, ctx),
+  screenshot: (opts, ctx, signal) => desktop.screenshot(opts, ctx, signal),
   extract: extractWithOcrPort,
-  zoom: (state, region, ctx) => desktop.zoom(state, region, ctx),
+  zoom: (state, region, ctx, signal) => desktop.zoom(state, region, ctx, signal),
   performAction: (request, ctx, signal) => desktop.performAction(request, ctx, signal),
 })
 
@@ -400,13 +401,13 @@ function pipAwareProductionDeps(
     activityId,
     deps: {
       ...base,
-      screenshot: async (opts, callCtx) => {
+      screenshot: async (opts, callCtx = ctx, signal) => {
         const release = await suppressComputerUsePipForCapture(
           callCtx.sessionKey,
           callCtx.sandboxConnectionId ? "none" : "local-desktop"
         )
         try {
-          const captured = await desktop.screenshot(opts, callCtx)
+          const captured = await desktop.screenshot(opts, callCtx, signal)
           publishComputerUsePipFrame(
             callCtx.sessionKey,
             {

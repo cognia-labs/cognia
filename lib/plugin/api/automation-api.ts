@@ -212,6 +212,7 @@ async function buildComputerUseCallContext(
   // focused session scopes consent only and cannot supply delegation identity.
   const resolved = await runtime.sandbox.decorateComputerUseContext(runtimeRef, context)
   requireUnboundSession(consentSessionId)
+  origin?.signal?.throwIfAborted()
   // Which screen a call uses is placement too: only the conversation that
   // makes it decides, and a sandbox has its own screen.
   if (
@@ -326,7 +327,10 @@ export function createAutomationAPI(
     },
     captureDisplay: () => legacyRead(() => runtime.captureDisplay()),
     listApps: async (origin) =>
-      runtime.desktop.listApps(await buildComputerUseCallContext(pluginId, origin, runtime)),
+      runtime.desktop.listApps(
+        await buildComputerUseCallContext(pluginId, origin, runtime),
+        origin?.signal
+      ),
     getAppState: (sessionId, locator, options = {}, origin) =>
       appActivity(
         "get_app_state",
@@ -346,7 +350,13 @@ export function createAutomationAPI(
           let revision
           try {
             requireUnboundSession(callCtx.sessionKey)
-            revision = await runtime.desktop.getAppState(sessionId, locator, hostOptions, callCtx)
+            revision = await runtime.desktop.getAppState(
+              sessionId,
+              locator,
+              hostOptions,
+              callCtx,
+              origin?.signal
+            )
           } finally {
             release()
           }
@@ -372,20 +382,29 @@ export function createAutomationAPI(
         appOnly(state),
         appOnly(locator),
         limit,
-        await buildComputerUseCallContext(pluginId, origin, runtime)
+        await buildComputerUseCallContext(pluginId, origin, runtime),
+        origin?.signal
       ),
     findText: (args, origin) =>
       appActivity(
         "find_text",
         origin,
-        (ctx, activityId) => findScreenText({ ...appOnly(args), ctx }, activityId),
+        (ctx, activityId) =>
+          findScreenText(
+            { ...appOnly(args), signal: args.signal ?? origin?.signal, ctx },
+            activityId
+          ),
         args.state?.sessionId
       ),
     clickText: (args, origin) =>
       appActivity(
         "click_text",
         origin,
-        (ctx, activityId) => clickScreenText({ ...appOnly(args), ctx }, activityId),
+        (ctx, activityId) =>
+          clickScreenText(
+            { ...appOnly(args), signal: args.signal ?? origin?.signal, ctx },
+            activityId
+          ),
         args.state?.sessionId
       ),
     zoom: (state, region, origin) =>
@@ -393,7 +412,12 @@ export function createAutomationAPI(
         "zoom",
         origin,
         async (callCtx, activityId) => {
-          const zoomed = await runtime.desktop.zoom(appOnly(state), appOnly(region), callCtx)
+          const zoomed = await runtime.desktop.zoom(
+            appOnly(state),
+            appOnly(region),
+            callCtx,
+            origin?.signal
+          )
           publishFrame(
             callCtx.sessionKey,
             zoomed.screenshot,
@@ -409,16 +433,14 @@ export function createAutomationAPI(
         appOnly(handle),
         continuationToken,
         limit,
-        await buildComputerUseCallContext(pluginId, origin, runtime)
+        await buildComputerUseCallContext(pluginId, origin, runtime),
+        origin?.signal
       ),
     performAction: (request, origin) =>
       appActivity(
         "perform_action",
         origin,
-        (ctx) => {
-          origin?.signal?.throwIfAborted()
-          return runtime.desktop.performAction(appOnly(request), ctx, origin?.signal)
-        },
+        (ctx) => runtime.desktop.performAction(appOnly(request), ctx, origin?.signal),
         request.target?.kind === "element"
           ? request.target.handle.sessionId
           : request.target?.kind === "pixel"

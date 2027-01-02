@@ -71,11 +71,12 @@ describe("canonical desktop workflow executors", () => {
     const list = getExecutor("action.desktop.listApps", 1)!
     await list.execute(makeCtx({ target: { connectionId: "docker-2" } }))
     await list.execute(makeCtx({ target: "local" }))
-    expect(mocks.listApps).toHaveBeenNthCalledWith(1, {
-      ...callContext,
-      sandboxConnectionId: "docker-2",
-    })
-    expect(mocks.listApps).toHaveBeenNthCalledWith(2, callContext)
+    expect(mocks.listApps).toHaveBeenNthCalledWith(
+      1,
+      { ...callContext, sandboxConnectionId: "docker-2" },
+      expect.any(AbortSignal)
+    )
+    expect(mocks.listApps).toHaveBeenNthCalledWith(2, callContext, expect.any(AbortSignal))
     await expect(list.execute(makeCtx({ target: { connectionId: " " } }))).rejects.toThrow()
     expect(mocks.listApps).toHaveBeenCalledTimes(2)
   })
@@ -110,7 +111,7 @@ describe("canonical desktop workflow executors", () => {
 
     const result = await getExecutor("action.desktop.listApps", 1)!.execute(makeCtx())
 
-    expect(mocks.listApps).toHaveBeenCalledWith(callContext)
+    expect(mocks.listApps).toHaveBeenCalledWith(callContext, expect.any(AbortSignal))
     expect(result.output).toEqual({
       apps: [{ displayName: "TextEdit", processId: 7 }],
     })
@@ -131,7 +132,8 @@ describe("canonical desktop workflow executors", () => {
       "workflow:w1:r1",
       { kind: "bundleId", bundleId: "com.apple.TextEdit" },
       { maxNodes: 500 },
-      callContext
+      callContext,
+      expect.any(AbortSignal)
     )
     expect(result.output).toBe(state)
   })
@@ -180,8 +182,25 @@ describe("canonical desktop workflow executors", () => {
       "existing-session",
       { kind: "displayName", displayName: "TextEdit" },
       {},
-      callContext
+      callContext,
+      expect.any(AbortSignal)
     )
+  })
+
+  it.each([
+    ["listApps", {}],
+    ["getAppState", { locator: { kind: "path", path: "/a" }, options: { allowLaunch: true } }],
+    ["queryElements", { sessionId: "s", lineageId: "l", revision: 1 }],
+    ["expandElement", { handle }],
+    ["performAction", { request: {} }],
+  ])("stops %s with the step that made it", async (name, params) => {
+    mocks[name].mockResolvedValueOnce({
+      status: "unknown",
+      delivery: { disposition: "deliveredUnverified" },
+    })
+    const ctx = makeCtx(params)
+    await getExecutor(`action.desktop.${name}` as never, 1)!.execute(ctx)
+    expect(mocks[name].mock.calls[0].at(-1)).toBe(ctx.signal)
   })
 
   it("requires a locator for state reads", async () => {
@@ -211,7 +230,8 @@ describe("canonical desktop workflow executors", () => {
       },
       { controlType: "AXButton" },
       20,
-      callContext
+      callContext,
+      expect.any(AbortSignal)
     )
     expect(result.output).toEqual({ nodes: [{ handle }] })
   })
@@ -232,7 +252,13 @@ describe("canonical desktop workflow executors", () => {
       makeCtx({ handle, continuationToken: "page-1", limit: 25 })
     )
 
-    expect(mocks.expandElement).toHaveBeenCalledWith(handle, "page-1", 25, callContext)
+    expect(mocks.expandElement).toHaveBeenCalledWith(
+      handle,
+      "page-1",
+      25,
+      callContext,
+      expect.any(AbortSignal)
+    )
     expect(result.output).toBe(page)
   })
 

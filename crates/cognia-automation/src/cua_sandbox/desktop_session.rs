@@ -778,6 +778,13 @@ impl CuaSandboxRegistry {
         scaling: ScreenshotScalingSettings,
     ) -> Result<UiStateRevision> {
         require_desktop_locator(id, &locator)?;
+        let whole = desktop_application(id).process_id;
+        if options.window_id.is_some() || options.process_id.is_some_and(|id| id != whole) {
+            return Err(backend(
+                "This remote backend exposes the full desktop only, so no window or process of it \
+                 can be chosen.",
+            ));
+        }
         let mut view = self.agent_view(id).await?;
         // Optional accessibility must never suppress pixel access. A tree that
         // cannot be read is an empty one that says so; no semantic refs invented.
@@ -1636,6 +1643,42 @@ mod tests {
         drop(shutter);
         takeover.await.unwrap().unwrap();
         assert!(guest.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_window_of_a_sandbox_is_refused_and_not_ignored() {
+        let (registry, guest) = drawn_registry(|_| screen(100, 80, &[])).await;
+        let app = registry.remote_list_apps("a").await.unwrap().remove(0);
+        for (process_id, window_id, seen) in [
+            (Some(app.process_id), None, true),
+            (Some(7), None, false),
+            (Some(app.process_id), Some(1), false),
+            (None, Some(1), false),
+        ] {
+            let shots = guest.shots();
+            let look = registry
+                .remote_get_app_state(
+                    "a",
+                    "session".into(),
+                    "turn".into(),
+                    AppLocator::BundleId {
+                        bundle_id: app.bundle_id.clone().unwrap(),
+                    },
+                    GetAppStateOptions {
+                        process_id,
+                        window_id,
+                        ..Default::default()
+                    },
+                    ScreenshotScalingSettings {
+                        enabled: false,
+                        max_width: 100,
+                        max_height: 80,
+                    },
+                )
+                .await;
+            assert_eq!(look.is_ok(), seen);
+            assert_eq!(guest.shots(), shots + usize::from(seen));
+        }
     }
 
     #[tokio::test]

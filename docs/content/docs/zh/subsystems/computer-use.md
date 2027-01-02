@@ -64,13 +64,21 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 | 工具 | 作用 |
 | --- | --- |
 | `get_app_state` | 某个应用的一个 revision：树投影、diff、画面、`turnToken` |
-| `list_apps` | 有哪些目标可选 |
+| `list_apps` | 有哪些目标可选：正在运行的应用，以及每个应用的窗口 |
 | `query_elements` | 在当前 revision 内按 locator 搜索 |
 | `expand_element` | 对被截断的子树继续翻页 |
 | `perform_action` | 八种动作词汇，作用于句柄或像素 |
 | `zoom` | 裁剪当前 revision 那一帧的一个区域 |
 | `wait` | 等 UI 稳定后再读 |
 | `find_text` / `click_text` | 对所观察窗口的 OCR 兜底，用于树看不见的东西 |
+
+`find_text` 和 `click_text` 读取某个 revision 的画面，因此没有 app session 的电脑即使能截图，也不会提供它们。
+
+### 选哪个实例、哪个窗口
+
+定位方式只写应用，无法区分同时运行的两个实例。匹配到多个时，`get_app_state` 会拒绝，并列出它们的进程号。`options.processId` 指定实例，再加 `options.windowId` 可以指定它的一个窗口，窗口号来自 `list_apps` 或之前 revision 的 `surface`。指定的对象已经不在时，调用失败，绝不会改读另一个。
+
+`options.allowLaunch` 会启动没有运行的应用。启动慢、窗口还没出现时，调用返回错误；再次请求会继续等它，应用只启动一次（`automation/platform/shared/launch.rs`）。在启动之前就被停止的调用不会启动任何东西。
 
 ### 一次动作如何说明自己的结果
 
@@ -123,7 +131,7 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 - 应用在每次桌面调用上附上 `onlyWindow`。`automation/execution.rs` 的 `OnlyWindow` 拒绝超出这个窗口的调用，包括别的窗口、别的应用、整个屏幕和切换应用的快捷键。窗口不在了，也不会自动换成别的窗口。
 - 在窗口里动手的每一步都由桌面询问，聊天不再重复询问（`leaveAskingToDesktop`，`lib/claude/computer-use-tools.ts`）。读取窗口不需要询问。
 - 会话启动的帮手 Agent 和工作流都不能使用桌面。
-- 这样的运行工作时，`automation/takeover.rs` 读取用户的输入。移动鼠标或者按两次 Esc 会撤销这次运行，并发出 `automation:takeover`，渲染端随后暂停看板任务，并告诉用户结果（`lib/agent-tasks/takeover.ts`）。任务自己发送的输入不算。
+- 这样的运行工作时，`automation/takeover.rs` 读取用户的输入。移动鼠标或者按两次 Esc 只结束这一次运行，不影响同一对话的其他运行，并发出 `automation:takeover`。渲染端随后暂停看板任务，并告诉用户结果；如果任务当前的尝试在那次运行之后才开始，则不暂停（`lib/agent-tasks/takeover.ts`）。任务自己发送的输入不算。
 - 正在询问用户时，用户的手是去回答的，不算接管。主机知道自己的提示，其他提问由应用通过 `automation_ask_person` 告诉它（`lib/automation/ask-person.ts`）。
 - `lib/agent-tasks/desktop.ts` 保证同一时间只有一个看板任务使用桌面。`lib/agent-tasks/task-window.ts` 检查任务的窗口是否还开着；不在时，用户在 `WindowChoiceDialog`（`lib/automation/window-choice.ts`）里另选一个。
 

@@ -242,6 +242,24 @@ export const getAppStateOptionsSchema = z.object({
     .boolean()
     .optional()
     .describe("Permit launching the app when it is not already running."),
+  processId: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      "The running instance to read, from `list_apps`. Needed when several instances of the app " +
+        "run. Nothing is launched, and no other instance is read when this one is gone."
+    ),
+  windowId: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      "The window of `processId` to read, from `windows` in `list_apps`. The front window " +
+        "without it. No other window is read when this one is gone."
+    ),
   maxNodes: z.number().int().min(1).optional(),
   maxDepth: z.number().int().min(1).optional(),
   projection: uiTreeProjectionKindSchema.optional(),

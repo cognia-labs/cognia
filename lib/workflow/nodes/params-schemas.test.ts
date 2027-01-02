@@ -851,6 +851,12 @@ describe("action: Desktop automation schemas", () => {
       }).success
     ).toBe(true)
     expect(
+      PARAMS_SCHEMAS["action.desktop.getAppState"].parse({
+        locator: { kind: "path", path: "/Applications/Notes.app" },
+        options: { processId: 42, windowId: 7 },
+      })
+    ).toMatchObject({ options: { processId: 42, windowId: 7 } })
+    expect(
       PARAMS_SCHEMAS["action.desktop.getAppState"].safeParse({
         locator: { bundleId: "com.apple.TextEdit" },
       }).success

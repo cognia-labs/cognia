@@ -231,8 +231,8 @@ Five executors plus `trigger.desktop.event`. They use the same app session as th
 
 | Kind | What it does |
 | --- | --- |
-| `action.desktop.listApps` | Lists the running applications. |
-| `action.desktop.getAppState` | Reads one application: elements, screenshot, `revision` and a single-use `turnToken`. |
+| `action.desktop.listApps` | Lists the running applications and the windows of each. |
+| `action.desktop.getAppState` | Reads one application: elements, screenshot, `revision` and a single-use `turnToken`. `options.processId` and `options.windowId` name one instance and window. With `options.allowLaunch` a repeated step starts the application once. |
 | `action.desktop.queryElements` | Finds elements in a revision that was read before. |
 | `action.desktop.expandElement` | Reads more children of one element, page by page. |
 | `action.desktop.performAction` | Sends one action based on the latest revision. Never repeated automatically. |

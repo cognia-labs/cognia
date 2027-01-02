@@ -102,13 +102,27 @@ between `semantic`, `pixel` and `auto`.
 | Tool | What it does |
 | --- | --- |
 | `get_app_state` | A revision of one app: tree projection, diff, frame, `turnToken` |
-| `list_apps` | What can be targeted |
+| `list_apps` | What can be targeted: the running applications and the windows of each |
 | `query_elements` | Locator search inside the current revision |
 | `expand_element` | Page deeper into a truncated subtree |
 | `perform_action` | The eight-verb action vocabulary, against a handle or a pixel |
 | `zoom` | Crop one region of the current revision's frame |
 | `wait` | Let the UI settle before re-reading |
 | `find_text` / `click_text` | OCR fallback on the observed window, for what the tree cannot see |
+
+`find_text` and `click_text` read the frame of a revision, so a computer without app sessions does not
+offer them, even where it can take screenshots.
+
+### Which instance, and which window
+
+A locator names an application and cannot tell two running instances apart. When several match,
+`get_app_state` refuses and lists their process ids. `options.processId` names the instance, and with it
+`options.windowId` names one of its windows, from `list_apps` or from the `surface` of an earlier
+revision. When the named one is gone the call fails. It never reads another one instead.
+
+`options.allowLaunch` starts an application that does not run. One that is slow to show a window answers
+with an error, and asking again keeps looking for it: it is started once
+(`automation/platform/shared/launch.rs`). A call that was stopped before the start starts nothing.
 
 ### What an action says about itself
 
@@ -197,7 +211,7 @@ A conversation can be kept to a single window of this computer ([ADR-0290](../ad
 - The app stamps it on every desktop call as `onlyWindow`. `OnlyWindow` in `automation/execution.rs` refuses what reaches out of that window: another one, another application, the whole screen, a key that switches applications. A window that is gone is never replaced by another.
 - The desktop asks about every step that does something there, and the chat leaves the question to it (`leaveAskingToDesktop`, `lib/claude/computer-use-tools.ts`). Reading asks nobody.
 - Helper agents and workflows that the conversation starts get no desktop.
-- `automation/takeover.rs` reads the person's input while such a run works. Moving the mouse or pressing Esc twice revokes the run and emits `automation:takeover`, and the renderer pauses the board task (`lib/agent-tasks/takeover.ts`) and tells the person what became of it. The input the task sends itself does not count.
+- `automation/takeover.rs` reads the person's input while such a run works. Moving the mouse or pressing Esc twice ends that run and no other one of the conversation, and emits `automation:takeover`. The renderer pauses the board task, unless its current attempt began after that run (`lib/agent-tasks/takeover.ts`), and tells the person what became of it. The input the task sends itself does not count.
 - While the person is asked something, their hand is on its way to the answer. The host knows its own prompts, and the app reports the others with `automation_ask_person` (`lib/automation/ask-person.ts`).
 - `lib/agent-tasks/desktop.ts` lets one board task at a time work on the desktop. `lib/agent-tasks/task-window.ts` checks that the task's window is still open, and gives it another one that the person picks in the `WindowChoiceDialog` (`lib/automation/window-choice.ts`).
 

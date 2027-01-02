@@ -359,6 +359,12 @@ fn finds_its_target(command: &str) -> bool {
     )
 }
 
+/// Commands that name what is on the desktop without working on any of it. The
+/// rules leave out an entry, they do not refuse the call.
+fn lists_targets(command: &str) -> bool {
+    command == "list_apps"
+}
+
 /// The per-action policy, as an error the audit log can tell apart.
 fn check_policy(policy: &PolicyState, facts: &ActionFacts<'_>) -> Result<()> {
     if policy.is_empty() {
@@ -562,9 +568,9 @@ impl Pipeline<'_> {
 
         let rule = self
             .admission
-            .filter(|_| finds_its_target(command))
+            .filter(|_| finds_its_target(command) || lists_targets(command))
             .map(|_| Arc::new(self.target_rule(&gctx)));
-        let judged_by_worker = rule.is_some() && gctx.remote.is_none();
+        let judged_by_worker = rule.is_some() && finds_its_target(command) && gctx.remote.is_none();
 
         // Both entry points of the local window picker are subject to T5.
         let policy_check = || -> Result<()> {
@@ -1084,6 +1090,38 @@ mod tests {
             .await;
         assert!(matches!(result, Err(AutomationError::KillSwitchActive)));
         assert_eq!(rig.last_row().decision, AuditDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn a_list_of_applications_names_only_windows_the_rules_admit() {
+        let rig = Rig::new(Tier::Whitelist);
+        rig.gate.update(|settings| {
+            settings.whitelist.window_title_patterns = vec!["Notes".into()];
+        });
+        let backend = super::super::worker::tests::StateFixtureBackend::default();
+        backend.control.lock().show_windows(&["Notes", "Bank"]);
+        let handle =
+            super::super::worker::Worker::spawn(move || Box::new(backend.clone()) as Box<_>);
+        let admission = handle.execution_control().admit(None, None, false).unwrap();
+        let pipeline = Pipeline {
+            admission: Some(&admission),
+            ..rig.pipeline()
+        };
+        let apps = admission
+            .scope(
+                pipeline.run(GateContext::new(Surface::ComputerUse), "list_apps", || {
+                    handle.list_apps()
+                }),
+            )
+            .await
+            .unwrap();
+        let titles: Vec<_> = apps[0].windows.iter().map(|window| &window.title).collect();
+        assert_eq!(titles, ["Notes"]);
+        // The call was let through, and is not about one of those windows.
+        let row = rig.last_row();
+        assert_eq!(row.decision, AuditDecision::Allow);
+        assert!(row.window_title.is_none() && row.process_name.is_none());
+        handle.shutdown().await;
     }
 
     #[tokio::test]

@@ -18,7 +18,7 @@ import {
 } from "@/lib/automation/computer-use-pip"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
-import { clickScreenText } from "@/lib/automation/ocr-click"
+import { clickScreenText, findScreenText } from "@/lib/automation/ocr-click"
 jest.mock("@/lib/automation/ocr-click", () => ({
   findScreenText: jest.fn(async () => ({ matches: [] })),
   clickScreenText: jest.fn(async () => ({ ok: true })),
@@ -247,7 +247,7 @@ describe("createAutomationAPI", () => {
         sandboxConnectionId: "remote-1",
         characterId: "bound-character",
       }
-      expect(desktop.listApps).toHaveBeenCalledWith(expectedContext)
+      expect(desktop.listApps).toHaveBeenCalledWith(expectedContext, undefined)
       expect(decorateComputerUseContext).toHaveBeenCalledWith(
         "runtime-1",
         expect.objectContaining({ surface: "computerUse", pluginId: PLUGIN })
@@ -258,7 +258,8 @@ describe("createAutomationAPI", () => {
         "desktop-1",
         { kind: "displayName", displayName: "Notes" },
         {},
-        expectedContext
+        expectedContext,
+        undefined
       )
       await api.queryElements(
         { sessionId: "desktop-1", lineageId: "l1", revision: 1 },
@@ -270,14 +271,16 @@ describe("createAutomationAPI", () => {
         { sessionId: "desktop-1", lineageId: "l1", revision: 1 },
         { nameContains: "Save" },
         10,
-        expectedContext
+        expectedContext,
+        undefined
       )
       await api.expandElement({ sessionId: "desktop-1" } as never, null, 25, origin)
       expect(desktop.expandElement).toHaveBeenCalledWith(
         { sessionId: "desktop-1" },
         null,
         25,
-        expectedContext
+        expectedContext,
+        undefined
       )
       await api.performAction({ kind: "click" } as never, origin)
       expect(desktop.performAction).toHaveBeenCalledWith(
@@ -292,6 +295,39 @@ describe("createAutomationAPI", () => {
         expectedContext,
         signal
       )
+    })
+
+    it("lets the caller stop any one call, not only an action", async () => {
+      const { signal } = new AbortController()
+      const origin = { sessionId: "chat-1", signal }
+      const api = createAutomationAPI(PLUGIN)
+      const state = { sessionId: "app", lineageId: "l1", revision: 1 }
+      const last = (call: jest.Mock) => (call.mock.calls.at(-1) as unknown[]).at(-1)
+
+      await api.listApps(origin)
+      expect(last(desktop.listApps)).toBe(signal)
+      await api.getAppState("app", { kind: "displayName", displayName: "Notes" }, {}, origin)
+      expect(last(desktop.getAppState)).toBe(signal)
+      await api.queryElements(state, {}, 10, origin)
+      expect(last(desktop.queryElements)).toBe(signal)
+      await api.expandElement({ sessionId: "app" } as never, null, 25, origin)
+      expect(last(desktop.expandElement)).toBe(signal)
+      desktop.zoom.mockResolvedValueOnce({ screenshot: null } as never)
+      await api.zoom(state, { x: 0, y: 0, width: 1, height: 1 }, origin)
+      expect(last(desktop.zoom)).toBe(signal)
+
+      const text = { query: "Next", state: state as never }
+      await api.findText(text, origin)
+      expect(jest.mocked(findScreenText).mock.calls.at(-1)![0]).toMatchObject({ signal })
+      await api.clickText(text, origin)
+      expect(jest.mocked(clickScreenText).mock.calls.at(-1)![0]).toMatchObject({ signal })
+      const own = new AbortController().signal
+      await api.clickText({ ...text, signal: own }, origin)
+      expect(jest.mocked(clickScreenText).mock.calls.at(-1)![0]!.signal).toBe(own)
+      // The Host gets the signal, and not as a part of what it judges the call by.
+      for (const call of [desktop.listApps, desktop.getAppState]) {
+        expect((call.mock.calls.at(-1) as unknown[]).at(-2)).not.toHaveProperty("signal")
+      }
     })
 
     it("cancels between resolving the desktop binding and dispatch", async () => {
@@ -315,7 +351,11 @@ describe("createAutomationAPI", () => {
           signal: controller.signal,
         })
       ).rejects.toMatchObject({ name: "AbortError" })
+      await expect(
+        api.listApps({ sessionId: "chat", signal: controller.signal })
+      ).rejects.toMatchObject({ name: "AbortError" })
       expect(desktop.performAction).not.toHaveBeenCalled()
+      expect(desktop.listApps).not.toHaveBeenCalled()
     })
 
     it("places the call on the send's own runtime ref, not the session's current binding", async () => {
@@ -397,7 +437,8 @@ describe("createAutomationAPI", () => {
 
       expect(getComputerUseSettings).toHaveBeenCalledWith("focused-chat")
       expect(desktop.listApps).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionKey: "focused-chat", forceTier: "perCall" })
+        expect.objectContaining({ sessionKey: "focused-chat", forceTier: "perCall" }),
+        undefined
       )
       // Placement must NOT borrow the focused session's binding.
       expect(activeRefForSession).toHaveBeenCalledWith(undefined)
@@ -432,7 +473,8 @@ describe("picture-in-picture live view", () => {
       "app",
       expect.any(Object),
       expect.any(Object),
-      expect.objectContaining({ sessionKey: "focus-a" })
+      expect.objectContaining({ sessionKey: "focus-a" }),
+      undefined
     )
     expect(getComputerUsePipSnapshot("focus-a").frame?.src).toContain("A")
     expect(getComputerUsePipPresentationIds("focus-b")).toEqual([])
@@ -800,7 +842,8 @@ describe("pinned desktop controls (region picker)", () => {
           },
         ],
       },
-      expect.objectContaining({ sessionKey: "chat-1" })
+      expect.objectContaining({ sessionKey: "chat-1" }),
+      undefined
     )
   })
 
@@ -859,7 +902,7 @@ describe("pinned desktop controls (region picker)", () => {
 describe("work in one window (ADR-0290 §7)", () => {
   const window = { processId: 10, windowId: 20, appName: "Notes", title: "Groceries" }
   const origin = { sessionId: "work-1" }
-  const contextOf = (call: jest.Mock) => (call.mock.calls.at(-1) as unknown[]).at(-1)
+  const contextOf = (call: jest.Mock) => (call.mock.calls.at(-1) as unknown[])[0]
   const api = () => createAutomationAPI(PLUGIN)
 
   beforeEach(() => {

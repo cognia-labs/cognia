@@ -121,17 +121,26 @@ type RequestKind = "capture" | "query" | "expand" | "action"
 
 /**
  * Tells the answer to the newest request of each kind from one that arrives
- * after the person moved on. Only the newest may change what is on screen.
+ * after the person moved on. Only the newest may change what is on screen, and
+ * one that was overtaken is stopped: a click that was not sent by then is not.
  */
 function useLatestRequests() {
-  const latest = useRef<Record<RequestKind, number>>({ capture: 0, query: 0, expand: 0, action: 0 })
+  const latest = useRef<Partial<Record<RequestKind, AbortController>>>({})
   const [pending, setPending] = useState<Partial<Record<RequestKind, boolean>>>({})
 
+  useEffect(() => {
+    const requests = latest.current
+    return () => Object.values(requests).forEach((request) => request.abort())
+  }, [])
+
   const begin = useCallback((kind: RequestKind) => {
-    const id = ++latest.current[kind]
-    const isLatest = () => latest.current[kind] === id
+    const request = new AbortController()
+    latest.current[kind]?.abort()
+    latest.current[kind] = request
+    const isLatest = () => latest.current[kind] === request && !request.signal.aborted
     setPending((current) => ({ ...current, [kind]: true }))
     return {
+      signal: request.signal,
       isLatest,
       end: () => {
         if (isLatest()) setPending((current) => ({ ...current, [kind]: false }))
@@ -141,7 +150,7 @@ function useLatestRequests() {
 
   /** What the person did makes the answers still on their way pointless. */
   const supersede = useCallback((...kinds: RequestKind[]) => {
-    for (const kind of kinds) latest.current[kind] += 1
+    for (const kind of kinds) latest.current[kind]?.abort()
     setPending((current) => ({
       ...current,
       ...Object.fromEntries(kinds.map((kind) => [kind, false])),
@@ -277,15 +286,38 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
     []
   )
 
+  /** The chosen application as of now, for an answer that arrives later. */
+  const chosenAppKey = useRef("")
+  /**
+   * The one way the target changes, by the person or because it is gone.
+   * Nothing of the previous one stays on screen, can be acted on or is still
+   * under way.
+   */
+  const switchApp = useCallback(
+    (key: string) => {
+      if (key === chosenAppKey.current) return
+      chosenAppKey.current = key
+      supersede("capture", "query", "expand", "action")
+      setSelectedAppKey(key)
+      setHistory({ initial: null, previous: null, current: null })
+      setSelected(null)
+      setQueryResults(null)
+      setExpanded(null)
+      setActionResult(null)
+      setCaptureDenied(false)
+      setPage(0)
+    },
+    [supersede]
+  )
+
   const loadApps = useStableCallback(async () => {
     setLoadingApps(true)
     try {
       const next = await desktop.listApps(INSPECTOR_CONTEXT)
       setApps(next)
-      setSelectedAppKey((current) => {
-        if (next.some((app) => appKey(app) === current)) return current
-        return next[0] ? appKey(next[0]) : ""
-      })
+      if (!next.some((app) => appKey(app) === chosenAppKey.current)) {
+        switchApp(next[0] ? appKey(next[0]) : "")
+      }
     } catch (error) {
       toast.error(t("appsFailed"), { description: describeError(error) })
     } finally {
@@ -293,10 +325,8 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
     }
   })
 
-  const appActive = useRef(false)
   useEffect(() => {
     if (!isTauri()) return
-    appActive.current = true
     let active = true
     desktop.capabilities().then(
       (capabilities) => {
@@ -310,7 +340,6 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
     )
     return () => {
       active = false
-      appActive.current = false
     }
   }, [loadApps])
 
@@ -331,7 +360,8 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
           maxNodes: 25_000,
           processId: selectedApp.processId,
         },
-        INSPECTOR_CONTEXT
+        INSPECTOR_CONTEXT,
+        request.signal
       )
       if (!request.isLatest()) return null
       setCaptureDenied(false)
@@ -378,7 +408,8 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         },
         { nameContains: query.trim() },
         1_000,
-        INSPECTOR_CONTEXT
+        INSPECTOR_CONTEXT,
+        request.signal
       )
       if (!request.isLatest()) return
       supersede("expand")
@@ -401,7 +432,8 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         selected.handle,
         expanded?.continuationToken ?? null,
         PAGE_SIZE,
-        INSPECTOR_CONTEXT
+        INSPECTOR_CONTEXT,
+        request.signal
       )
       if (!request.isLatest()) return
       setExpanded((current) => ({
@@ -432,16 +464,15 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
           action: { kind: "click" },
           strategy: "semantic",
         },
-        INSPECTOR_CONTEXT
+        INSPECTOR_CONTEXT,
+        request.signal
       )
-      if (!appActive.current || !request.isLatest()) return
+      if (!request.isLatest()) return
       setActionResult(result)
       pushEvent("action", t("events.action", { status: result.status }), state.revision)
       await captureState()
     } catch (error) {
-      if (appActive.current && request.isLatest()) {
-        toast.error(t("actionFailed"), { description: describeError(error) })
-      }
+      if (request.isLatest()) toast.error(t("actionFailed"), { description: describeError(error) })
     } finally {
       request.end()
     }
@@ -515,20 +546,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         <CardContent className="flex flex-wrap items-end gap-3">
           <div className="min-w-64 flex-1 space-y-1">
             <Label>{t("app")}</Label>
-            <Select
-              value={selectedAppKey}
-              onValueChange={(value) => {
-                supersede("capture", "query", "expand", "action")
-                setSelectedAppKey(value)
-                setHistory({ initial: null, previous: null, current: null })
-                setSelected(null)
-                setQueryResults(null)
-                setExpanded(null)
-                setActionResult(null)
-                setCaptureDenied(false)
-                setPage(0)
-              }}
-            >
+            <Select value={selectedAppKey} onValueChange={switchApp}>
               <SelectTrigger aria-label={t("app")}>
                 <SelectValue placeholder={t("selectApp")} />
               </SelectTrigger>

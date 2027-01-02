@@ -166,6 +166,19 @@ export interface ResolvedApplication {
   processId: number
 }
 
+/** A window by the number `getAppState` takes as `windowId`. */
+export interface ApplicationWindowChoice {
+  windowId: number
+  title: string
+  focused: boolean
+}
+
+/** An app that runs, as `listApps` names it. */
+export interface RunningApplication extends ResolvedApplication {
+  /** Its windows that can be read, by themselves. Absent where none can be chosen. */
+  windows?: ApplicationWindowChoice[]
+}
+
 export type CoordinateSpace = "globalLogicalPoints" | "screenshotPixels" | "modelPixels"
 
 export interface UiSurface {
@@ -232,11 +245,6 @@ export interface PinnedElementStatus {
 export interface HostGetAppStateOptions extends GetAppStateOptions {
   /** The conversation's pins, newest last; the automation worker reads at most eight. */
   pinnedElements?: readonly PinnedElementRequest[]
-  /**
-   * The running instance the person chose. A locator alone cannot tell two
-   * instances of one application apart. Without a match nothing is captured.
-   */
-  processId?: number
   /** Keep nothing of the session once it is answered. No action or query can follow. */
   oneShot?: boolean
 }

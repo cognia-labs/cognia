@@ -7,6 +7,7 @@
 //! Windows, owns the COM apartment).
 
 use super::platform::shared::tree_shape::CollectedTree;
+use super::record::scope::WindowSnapshot;
 use super::selection::TextSelectionSnapshot;
 use super::session::{AppLocator, ResolvedApplication, UiAction, UiSurface};
 use super::types::*;
@@ -82,6 +83,21 @@ impl NativeDeliveryError {
             may_have_delivered: true,
         }
     }
+}
+
+/// Hand one operation to another application, unless the call was stopped.
+///
+/// Everything before it (the live window, the control, its pattern) is a
+/// blocking question to that application, and a person can take over while it
+/// answers. So the decision is made here, with nothing between it and the
+/// operation.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn issue<E>(
+    operation: impl FnOnce() -> std::result::Result<(), E>,
+    describe: impl FnOnce(E) -> AutomationError,
+) -> NativeDelivery {
+    super::execution::checkpoint()?;
+    operation().map_err(|error| NativeDeliveryError::after_dispatch(describe(error)))
 }
 
 /// An operation a control performs itself, without the pointer or the keyboard.
@@ -190,14 +206,14 @@ pub trait AutomationBackend {
     ) -> Result<()> {
         Err(AutomationError::UnsupportedPlatform)
     }
-    fn focus_action_target(&self, _target: &ActionTargetContext<'_>) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
+    fn focus_action_target(&self, _target: &ActionTargetContext<'_>) -> NativeDelivery {
+        Err(AutomationError::UnsupportedPlatform.into())
     }
     fn deliver_synthetic(
         &self,
         _target: &ActionTargetContext<'_>,
         _action: &UiAction,
-    ) -> std::result::Result<(), NativeDeliveryError> {
+    ) -> NativeDelivery {
         Err(AutomationError::UnsupportedPlatform.into())
     }
     /// The control's own click action. `UnsupportedPlatform` means that nothing
@@ -228,6 +244,10 @@ pub trait AutomationBackend {
             display_name: focus.process_name.unwrap_or_else(|| "Unknown".into()),
             process_id: focus.process_id.unwrap_or_default(),
         }])
+    }
+    /// The windows on the desktop. None where a window cannot be chosen.
+    fn list_windows(&self) -> Vec<WindowSnapshot> {
+        Vec::new()
     }
     /// Read the subtree of `root`, or of the front window without one. A root
     /// that no longer resolves is an error, never a reason to read elsewhere.
@@ -450,6 +470,47 @@ mod tests {
             optional_native_pattern(Ok(true), || Ok(42)).unwrap(),
             Some(42)
         );
+    }
+
+    /// Runs `operation` after a lookup, during which `meanwhile` happens.
+    fn after_a_lookup(
+        meanwhile: impl FnOnce(&crate::automation::execution::ExecutionControl),
+        operation: impl FnOnce() -> std::result::Result<(), &'static str>,
+    ) -> NativeDelivery {
+        let control = crate::automation::execution::ExecutionControl::default();
+        let admission = control.admit(None, None, false).unwrap();
+        let (call, _name) = admission.named("step").unwrap();
+        call.deliver(|| {
+            optional_native_pattern(Ok(true), || {
+                meanwhile(&control);
+                Ok(())
+            })?;
+            issue(operation, |message| AutomationError::BackendError {
+                message: message.into(),
+            })
+        })
+    }
+
+    #[test]
+    fn a_stop_during_the_lookup_of_a_control_issues_nothing() {
+        for stop in [
+            (|control| control.cancel_operation("step"))
+                as fn(&crate::automation::execution::ExecutionControl),
+            |control| {
+                control.stop();
+            },
+        ] {
+            let stopped = after_a_lookup(stop, || panic!("issued after the stop")).unwrap_err();
+            assert!(!stopped.may_have_delivered);
+            assert!(matches!(
+                stopped.error,
+                AutomationError::PermissionDenied { .. }
+            ));
+        }
+        assert!(after_a_lookup(|_| {}, || Ok(())).is_ok());
+        // What was issued and answered with an error may have happened.
+        let failed = after_a_lookup(|_| {}, || Err("busy")).unwrap_err();
+        assert!(failed.may_have_delivered);
     }
 
     /// A backend that can capture a monitor and report focus, so the default

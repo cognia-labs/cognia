@@ -67,7 +67,11 @@ function defaultSessionId(ctx: StepExecutionContext): string {
   return `workflow:${ctx.workflowId}:${ctx.runId}`
 }
 
-/** The desktop has moved on by the time a stopped run goes on: look again. */
+/**
+ * The desktop has moved on by the time a stopped run goes on: look again. Every
+ * look takes the signal of the step, so stopping the run takes back one that
+ * still waits for an answer.
+ */
 const observes: NodeObservation = { record: (output) => output }
 
 registerNodeExecutor({
@@ -75,10 +79,13 @@ registerNodeExecutor({
   typeVersion: 1,
   observes,
   execute: async (ctx) => ({
-    output: { apps: await desktop.listApps(await callContext(ctx)) },
+    output: { apps: await desktop.listApps(await callContext(ctx), ctx.signal) },
   }),
 })
 
+// With `allowLaunch` this also starts an application, and may be repeated all
+// the same: the Host starts it once and then goes on looking for it
+// (`platform/shared/launch.rs`), and starts nothing once the step was stopped.
 registerNodeExecutor({
   kind: "action.desktop.getAppState",
   typeVersion: 1,
@@ -92,7 +99,13 @@ registerNodeExecutor({
     const locator = objectParam<AppLocator>(ctx.params, "locator")
     const options = (ctx.params.options as GetAppStateOptions | undefined) ?? {}
     const sessionId = stringParam(ctx.params, "sessionId") ?? defaultSessionId(ctx)
-    const state = await desktop.getAppState(sessionId, locator, options, await callContext(ctx))
+    const state = await desktop.getAppState(
+      sessionId,
+      locator,
+      options,
+      await callContext(ctx),
+      ctx.signal
+    )
     return { output: state }
   },
 })
@@ -116,7 +129,8 @@ registerNodeExecutor({
       { sessionId, lineageId, revision },
       locator,
       limit,
-      await callContext(ctx)
+      await callContext(ctx),
+      ctx.signal
     )
     return { output: { nodes } }
   },
@@ -135,7 +149,8 @@ registerNodeExecutor({
       handle,
       continuationToken,
       numberParam(ctx.params, "limit"),
-      await callContext(ctx)
+      await callContext(ctx),
+      ctx.signal
     )
     return { output: page }
   },

@@ -39,9 +39,9 @@ use super::selection::TextSelectionSnapshot;
 use super::session::{
     ActionDelivery, ActionEvidence, ActionMethod, ActionPolicyDecision, ActionRequest,
     ActionResult, ActionStatus, ActionStrategy, ActionTarget, AfterAction, AppLocator,
-    CapturedUiState, CoordinateSpace, DeliveryDisposition, DeliveryEngine, ElementHandle,
-    ExpandedElements, GetAppStateOptions, PreparedAction, SessionError, UiAction, UiSessionManager,
-    UiStateRevision, UiSurface, UiTreeNode, ZoomedRegion,
+    ApplicationWindowChoice, CapturedUiState, CoordinateSpace, DeliveryDisposition, DeliveryEngine,
+    ElementHandle, ExpandedElements, GetAppStateOptions, PreparedAction, RunningApplication,
+    SessionError, UiAction, UiSessionManager, UiStateRevision, UiSurface, UiTreeNode, ZoomedRegion,
 };
 use super::types::*;
 use super::virtual_display::screen_use::check_screen;
@@ -98,7 +98,7 @@ enum Request {
         reply: oneshot::Sender<Result<ElementInfo>>,
     },
     ListApps {
-        reply: oneshot::Sender<Result<Vec<super::session::ResolvedApplication>>>,
+        reply: oneshot::Sender<Result<Vec<RunningApplication>>>,
     },
     ReadTree {
         root: Option<ElementRef>,
@@ -545,11 +545,7 @@ fn dispatch(
             let _ = reply.send(backend.get_focus());
         }
         Request::ListApps { reply } => {
-            let mut apps = backend.list_applications();
-            if let (Ok(apps), Some(only)) = (&mut apps, super::execution::only_window()) {
-                apps.retain(|app| app.process_id == only.process_id);
-            }
-            let _ = reply.send(apps);
+            let _ = reply.send(list_running(backend));
         }
         Request::ReadTree { root, opts, reply } => {
             let _ = reply.send(backend.read_tree(root, opts));
@@ -918,6 +914,16 @@ fn capture_app_state_with_engine(
         (Some(only), _) => Some(only.process_id),
         (None, id) => id,
     };
+    let window = match (only, options.window_id) {
+        (Some(only), Some(id)) if id != only.window_id => return Err(OnlyWindow::elsewhere()),
+        (Some(only), _) => Some(only.window_id),
+        (None, Some(_)) if instance.is_none() => {
+            return Err(AutomationError::BackendError {
+                message: "windowId needs the processId of the application it belongs to".into(),
+            })
+        }
+        (None, id) => id,
+    };
     let app = match instance {
         None => resolve_admitted_application(backend, &locator, options.allow_launch)?,
         // The caller chose this instance. No other one may stand in for it.
@@ -936,7 +942,6 @@ fn capture_app_state_with_engine(
     };
     // The name the caller gave need not be the one the application has.
     refuse_hard_target(&app, None)?;
-    let window = only.map(|only| only.window_id);
     let read = if engine.uses_candidate() {
         backend
             .application_window_binding(&app, window)
@@ -955,6 +960,7 @@ fn capture_app_state_with_engine(
         AutomationError::ElementNotFound | AutomationError::StaleElement if only.is_some() => {
             OnlyWindow::gone()
         }
+        AutomationError::StaleElement if window.is_some() => AutomationError::ElementNotFound,
         error => error,
     })?;
     let window_title = roots
@@ -969,8 +975,12 @@ fn capture_app_state_with_engine(
         roots.first().map(WindowHint::Element),
         ScreenshotOpts::default(),
     )?);
-    if let (Some(only), Some(capture)) = (only, &application_screenshot) {
-        only.check(app.process_id, capture.window_id)?;
+    if let (Some(window), Some(capture)) = (window, &application_screenshot) {
+        if let Some(only) = only {
+            only.check(app.process_id, capture.window_id)?;
+        } else if capture.window_id != Some(u64::from(window)) {
+            return Err(AutomationError::ElementNotFound);
+        }
     }
     // ADR-0020 W1 redaction happens HERE, at the capture, and not at the
     // command boundary where the operator setting is read. See
@@ -1123,6 +1133,39 @@ fn capture_app_state_with_engine(
         sessions.forget_sessions(std::slice::from_ref(&state.session_id));
     }
     Ok(state)
+}
+
+/// What runs, with the windows a caller can choose from. A window that the
+/// caller could not look at is not named to it.
+fn list_running(backend: &dyn AutomationBackend) -> Result<Vec<RunningApplication>> {
+    let only = super::execution::only_window();
+    let windows = backend.list_windows();
+    Ok(backend
+        .list_applications()?
+        .into_iter()
+        .filter(|app| only.is_none_or(|only| app.process_id == only.process_id))
+        .map(|app| {
+            let windows = windows
+                .iter()
+                .filter(|window| window.pid == app.process_id)
+                .filter(|window| window.ordinary && !window.minimized)
+                .filter(|window| only.is_none_or(|only| window.id == only.window_id))
+                .filter(|window| {
+                    refuse_hard_target(&app, Some(&window.title)).is_ok()
+                        && super::execution::shows_target(&TargetMeta {
+                            process_name: Some(app.display_name.clone()),
+                            window_title: Some(window.title.clone()),
+                        })
+                })
+                .map(|window| ApplicationWindowChoice {
+                    window_id: window.id,
+                    title: window.title.clone(),
+                    focused: window.focused,
+                })
+                .collect();
+            RunningApplication { app, windows }
+        })
+        .collect())
 }
 
 /// The application to look at, started first only if the access rules admit it
@@ -1672,12 +1715,7 @@ fn deliver_action(
     if matches!(request.action, UiAction::Focus) {
         let target = action_target_context(prepared)?;
         backend.validate_action_target(&target, TargetActionKind::Focus)?;
-        backend
-            .focus_action_target(&target)
-            .map_err(|error| NativeDeliveryError {
-                error,
-                may_have_delivered: true,
-            })?;
+        backend.focus_action_target(&target)?;
         return Ok(ActionMethod::Ax);
     }
     match request.strategy {
@@ -2026,7 +2064,7 @@ impl AutomationHandle {
         round_trip(self, |reply| Request::GetFocus { reply }).await
     }
 
-    pub async fn list_apps(&self) -> Result<Vec<super::session::ResolvedApplication>> {
+    pub async fn list_apps(&self) -> Result<Vec<RunningApplication>> {
         round_trip(self, |reply| Request::ListApps { reply }).await
     }
 
@@ -2256,6 +2294,7 @@ pub(crate) mod tests {
     use crate::automation::permission::{
         AutomationSettings, PermissionGate, Surface, Tier, Whitelist,
     };
+    use crate::automation::record::scope::WindowSnapshot;
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -2770,6 +2809,8 @@ pub(crate) mod tests {
         cut: Option<TreeCut>,
         /// How the application is found when it runs more than once.
         instances: Vec<u32>,
+        /// What the desktop shows, by process, number and title.
+        windows: Vec<WindowSnapshot>,
         launches: usize,
         captures: usize,
         tree_reads: usize,
@@ -2790,6 +2831,15 @@ pub(crate) mod tests {
     }
 
     impl FixtureControl {
+        /// One window of the first instance for each title.
+        pub(crate) fn show_windows(&mut self, titles: &[&str]) {
+            let pid = self.instances[0];
+            self.windows = (1..)
+                .zip(titles)
+                .map(|(id, title)| window(pid, id, title))
+                .collect();
+        }
+
         fn accept(&mut self, input: String) {
             self.inputs.push(input);
             if self.front_after_input.is_some() {
@@ -2804,6 +2854,7 @@ pub(crate) mod tests {
                 below: Vec::new(),
                 cut: None,
                 instances: vec![42],
+                windows: Vec::new(),
                 launches: 0,
                 captures: 0,
                 tree_reads: 0,
@@ -2923,7 +2974,7 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn focus_action_target(&self, target: &ActionTargetContext<'_>) -> Result<()> {
+        fn focus_action_target(&self, target: &ActionTargetContext<'_>) -> NativeDelivery {
             let mut live = self.control.lock();
             live.focused_window = target
                 .surface
@@ -3057,6 +3108,9 @@ pub(crate) mod tests {
                     },
                 )
                 .collect())
+        }
+        fn list_windows(&self) -> Vec<WindowSnapshot> {
+            self.control.lock().windows.clone()
         }
         fn front_window(&self, _process_id: u32) -> Result<super::super::backend::FrontWindow> {
             let id = self
@@ -3541,6 +3595,167 @@ pub(crate) mod tests {
         h.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn a_chosen_window_of_an_instance_is_observed_or_nothing_is() {
+        let (h, control) = fixture_worker();
+        control.lock().instances = vec![100, 200];
+        let chosen = |process_id, window_id| GetAppStateOptions {
+            process_id,
+            window_id: Some(window_id),
+            ..Default::default()
+        };
+        // The front window is 1.
+        let state = look(&h, "s", chosen(Some(200), 2)).await.unwrap();
+        assert_eq!(state.app.process_id, 200);
+        assert_eq!(state.surface.window_id, Some(2));
+
+        // Gone with its window, and gone with its process: never the other one.
+        let captures = control.lock().captures;
+        for (process_id, window_id) in [(200, 9), (300, 2)] {
+            let gone = look(&h, "s", chosen(Some(process_id), window_id))
+                .await
+                .unwrap_err();
+            assert!(matches!(gone, AutomationError::ElementNotFound));
+        }
+        let whose = look(&h, "s", chosen(None, 2)).await.unwrap_err();
+        assert!(whose.to_string().contains("processId"));
+        assert_eq!(control.lock().captures, captures);
+
+        // A task that was given a window cannot choose another.
+        control.lock().instances = vec![42];
+        for window_id in [1, 2] {
+            let seen = inside(&h, 42, 2, look(&h, "s", chosen(Some(42), window_id))).await;
+            assert_eq!(seen.is_ok(), window_id == 2);
+        }
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_window_that_was_swapped_during_the_capture_is_not_shown() {
+        struct Swapped(StateFixtureBackend);
+        impl AutomationBackend for Swapped {
+            fn capabilities(&self) -> Capabilities {
+                self.0.capabilities()
+            }
+            fn get_focus(&self) -> Result<ElementInfo> {
+                self.0.get_focus()
+            }
+            fn list_applications(
+                &self,
+            ) -> Result<Vec<crate::automation::session::ResolvedApplication>> {
+                self.0.list_applications()
+            }
+            fn read_application_tree(
+                &self,
+                app: &crate::automation::session::ResolvedApplication,
+                window: Option<u32>,
+                opts: TreeOpts,
+            ) -> Result<CollectedTree> {
+                let tree = self.0.read_application_tree(app, window, opts);
+                self.0.control.lock().read_window = 1;
+                tree
+            }
+            fn screenshot_application(
+                &self,
+                app: &crate::automation::session::ResolvedApplication,
+                window: Option<WindowHint<'_>>,
+                opts: ScreenshotOpts,
+            ) -> Result<crate::automation::backend::ApplicationScreenshot> {
+                self.0.screenshot_application(app, window, opts)
+            }
+        }
+        let h = Worker::spawn(|| Box::new(Swapped(StateFixtureBackend::default())));
+        let chosen = GetAppStateOptions {
+            process_id: Some(42),
+            window_id: Some(2),
+            ..Default::default()
+        };
+        let swapped = look(&h, "s", chosen).await.unwrap_err();
+        assert!(matches!(swapped, AutomationError::ElementNotFound));
+        h.shutdown().await;
+    }
+
+    fn window(pid: u32, id: u32, title: &str) -> WindowSnapshot {
+        WindowSnapshot {
+            id,
+            pid,
+            app_name: "Notes".into(),
+            title: title.into(),
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+            minimized: false,
+            focused: id == 2,
+            ordinary: true,
+            z: 0,
+        }
+    }
+
+    fn choices(apps: &[RunningApplication]) -> Vec<(u32, Vec<u32>)> {
+        apps.iter()
+            .map(|app| {
+                let windows = app.windows.iter().map(|window| window.window_id);
+                (app.app.process_id, windows.collect())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_windows_of_each_instance_are_listed_to_choose_from() {
+        let (h, control) = fixture_worker();
+        {
+            let mut control = control.lock();
+            control.instances = vec![100, 200];
+            control.windows = vec![
+                window(100, 1, "Draft"),
+                window(200, 2, "Plan"),
+                window(200, 3, "Privacy error"),
+                window(300, 4, "Of an application that is not listed"),
+                WindowSnapshot {
+                    minimized: true,
+                    ..window(200, 5, "Away")
+                },
+                WindowSnapshot {
+                    ordinary: false,
+                    ..window(200, 6, "A menu")
+                },
+            ];
+        }
+        let apps = h.list_apps().await.unwrap();
+        assert_eq!(choices(&apps), [(100, vec![1]), (200, vec![2])]);
+        let listed = serde_json::to_value(&apps).unwrap();
+        assert_eq!(listed[1]["processId"], 200);
+        assert_eq!(
+            listed[1]["windows"],
+            json!([{ "windowId": 2, "title": "Plan", "focused": true }])
+        );
+
+        // What the rules keep from a caller is not named to it either, and the
+        // call is still about no application of its own.
+        let rule = Arc::new(super::super::execution::TargetRule::new(
+            |target, _| match target.window_title.as_deref() {
+                Some("Plan") => Err(AutomationError::WhitelistMiss),
+                _ => Ok(()),
+            },
+        ));
+        let call = h.execution_control().admit(None, None, false).unwrap();
+        let apps = call
+            .with_target_rule(rule.clone())
+            .scope(h.list_apps())
+            .await
+            .unwrap();
+        assert_eq!(choices(&apps), [(100, vec![1]), (200, vec![])]);
+        assert!(rule.found().is_none() && !rule.refused());
+
+        control.lock().windows.clear();
+        let bare = serde_json::to_value(h.list_apps().await.unwrap()).unwrap();
+        assert!(bare[0].get("windows").is_none());
+        h.shutdown().await;
+    }
+
     /// Runs `call` as a call that has to stay in one window.
     async fn inside<T>(
         worker: &AutomationHandle,
@@ -3562,16 +3777,16 @@ pub(crate) mod tests {
     async fn a_task_with_a_chosen_window_sees_and_uses_nothing_else() {
         let (h, control) = fixture_worker();
         control.lock().instances = vec![42, 200];
+        control.lock().windows = [(42, 1), (42, 2), (200, 3)]
+            .map(|(pid, id)| window(pid, id, "Notes"))
+            .to_vec();
         let any = GetAppStateOptions::default;
 
         // The front window is 1, and the chosen one is read all the same.
         let state = inside(&h, 42, 2, look(&h, "s", any())).await.unwrap();
         assert_eq!(state.surface.window_id, Some(2));
         let apps = inside(&h, 42, 2, h.list_apps()).await.unwrap();
-        assert_eq!(
-            apps.iter().map(|app| app.process_id).collect::<Vec<_>>(),
-            [42]
-        );
+        assert_eq!(choices(&apps), [(42, vec![2])]);
 
         // Another instance, another application and a new one are refused.
         let other = GetAppStateOptions {

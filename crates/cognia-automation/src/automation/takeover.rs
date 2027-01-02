@@ -38,6 +38,9 @@ pub enum TakeoverCause {
 pub struct TakeoverEvent {
     /// The conversation whose run was ended.
     pub session_key: String,
+    /// When that run began. The conversation can have started other work by the
+    /// time this is heard, which is not what the person took over from.
+    pub run_started_at: i64,
     pub cause: TakeoverCause,
     pub at: i64,
 }
@@ -134,7 +137,7 @@ struct Watch {
 
 #[derive(Default)]
 struct Watches {
-    runs: HashMap<String, Watch>,
+    runs: Vec<Watch>,
     /// What the renderer asks the person for a conversation, by the question,
     /// and until when that holds without being told again.
     questions: HashMap<(String, String), Instant>,
@@ -156,19 +159,22 @@ impl Takeover {
         consent: &ConsentBroker,
         sink: Option<Arc<dyn AutomationEventSink>>,
     ) -> Result<()> {
-        let session = admission.session().ok_or_else(refused)?.to_owned();
+        admission.session().ok_or_else(refused)?;
         let mut watches = self.0.lock();
-        watches.runs.retain(|known, watch| {
-            watch.admission.run_is_live()
-                && (*known != session || watch.admission.same_run(admission))
-        });
-        watches.runs.entry(session).or_insert_with(|| Watch {
-            admission: admission.clone(),
-            sink,
-            acted: false,
-            pointer_moves: 0,
-            hands: Hands::default(),
-        });
+        watches.runs.retain(|watch| watch.admission.run_is_live());
+        if !watches
+            .runs
+            .iter()
+            .any(|watch| watch.admission.same_run(admission))
+        {
+            watches.runs.push(Watch {
+                admission: admission.clone(),
+                sink,
+                acted: false,
+                pointer_moves: 0,
+                hands: Hands::default(),
+            });
+        }
         if watches.reading {
             return Ok(());
         }
@@ -195,8 +201,7 @@ impl Takeover {
     /// takes over.
     pub(crate) fn acting(&self, admission: &Admission) {
         let mut watches = self.0.lock();
-        let session = admission.session().unwrap_or_default();
-        if let Some(watch) = watches.runs.get_mut(session) {
+        for watch in &mut watches.runs {
             watch.acted |= watch.admission.same_run(admission);
         }
     }
@@ -239,9 +244,7 @@ impl Takeover {
                 self.notice(event, &consent);
             }
             let mut watches = self.0.lock();
-            watches
-                .runs
-                .retain(|_, watch| watch.admission.run_is_live());
+            watches.runs.retain(|watch| watch.admission.run_is_live());
             if watches.runs.is_empty() {
                 watches.reading = false;
                 break;
@@ -258,7 +261,8 @@ impl Takeover {
         let Watches {
             runs, questions, ..
         } = &mut *watches;
-        runs.retain(|session, watch| {
+        runs.retain_mut(|watch| {
+            let session = watch.admission.session().unwrap_or_default();
             let told = |((asker, _), until): (&(String, String), &Instant)| {
                 asker == session && *until > now
             };
@@ -271,15 +275,19 @@ impl Takeover {
             let Some(cause) = watch.hands.take(event, watch.acted, asked) else {
                 return true;
             };
-            // Here, so that no input follows, whatever the event still meets.
-            watch.admission.revoke_session();
-            taken.push((session.clone(), cause, watch.sink.take()));
+            // Here, so that no input follows, whatever the event still meets. A
+            // run that was over before has nothing left to take over from: the
+            // input is then the person's own.
+            if watch.admission.end_run() {
+                taken.push((watch.admission.clone(), cause, watch.sink.take()));
+            }
             false
         });
         drop(watches);
-        for (session_key, cause, sink) in taken {
+        for (admission, cause, sink) in taken {
             let event = TakeoverEvent {
-                session_key,
+                session_key: admission.session().unwrap_or_default().to_owned(),
+                run_started_at: admission.run_started_at().unwrap_or_default(),
                 cause,
                 at: super::commands::now_ms(),
             };
@@ -519,6 +527,8 @@ mod tests {
         assert!(
             told[0].contains(r#""sessionKey":"task""#) && told[0].contains(r#""cause":"pointer""#)
         );
+        let began = format!(r#""runStartedAt":{}"#, call.run_started_at().unwrap());
+        assert!(told[0].contains(&began), "{}", told[0]);
         assert!(!desk.takeover.is_reading());
 
         // Going on is a new run.
@@ -527,6 +537,49 @@ mod tests {
         let next = desk.admit("turn 2").unwrap();
         desk.watch(&next, true).unwrap();
         assert!(next.check().is_ok() && desk.takeover.is_reading());
+    }
+
+    #[tokio::test]
+    async fn input_after_a_run_ended_leaves_the_next_run_of_the_conversation_alone() {
+        let desk = Desk::new();
+        let call = desk.admit("turn").unwrap();
+        desk.watch(&call, true).unwrap();
+        desk.control.revoke_run("run");
+        // It has begun and not touched the desktop yet, so nothing watches it.
+        desk.control
+            .begin_run("next".into(), "task".into(), "turn 2".into());
+        let next = desk.admit("turn 2").unwrap();
+
+        desk.person(&[moved(0, 0), moved(50, 10), pressed(20)])
+            .await;
+        assert!(next.check().is_ok());
+        assert!(desk.told.0.lock().is_empty());
+
+        // From here on it is the one that is watched.
+        desk.watch(&next, true).unwrap();
+        desk.person(&[pressed(30)]).await;
+        assert!(next.check().is_err());
+        assert_eq!(desk.told.0.lock().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_runs_of_one_conversation_are_watched_each_for_itself() {
+        let desk = Desk::new();
+        let first = desk.admit("turn").unwrap();
+        desk.control
+            .begin_run("next".into(), "task".into(), "turn 2".into());
+        let second = desk.admit("turn 2").unwrap();
+        desk.watch(&first, true).unwrap();
+        desk.watch(&second, false).unwrap();
+
+        // Only the first one has acted.
+        desk.person(&[pressed(0)]).await;
+        assert!(first.check().is_err());
+        assert!(second.check().is_ok());
+        desk.takeover.acting(&second);
+        desk.person(&[pressed(10)]).await;
+        assert!(second.check().is_err());
+        assert_eq!(desk.told.0.lock().len(), 2);
     }
 
     #[tokio::test]

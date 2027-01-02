@@ -1,6 +1,7 @@
 //! Typing and chords shared by the native backends, on the same terms as
 //! [`super::pointer`]: the adapter sends one thing at a time, and nothing is
-//! sent before the run and the target were checked again.
+//! sent before the target and then the run were checked again. The run comes
+//! last, because asking about the target can block while a person takes over.
 use std::time::Duration;
 
 use super::keymap::with_held_inputs;
@@ -22,8 +23,8 @@ pub fn type_text(
             if sent && !interval.is_zero() {
                 pause(interval);
             }
-            checkpoint()?;
             guard()?;
+            checkpoint()?;
             sent = true;
             send(character)?;
         }
@@ -112,6 +113,40 @@ mod tests {
             .unwrap_err();
         assert!(stopped.may_have_delivered);
         assert_eq!(typed, "abc");
+    }
+
+    #[test]
+    fn a_stop_while_the_target_is_checked_sends_no_key() {
+        type Keys = fn(&dyn Fn() -> Result<()>) -> NativeDelivery;
+        let types: Keys = |guard| {
+            type_text(
+                "a",
+                Duration::ZERO,
+                guard,
+                |_| panic!("typed after the stop"),
+                |_| {},
+            )
+        };
+        let presses: Keys = |guard| {
+            press_chord(
+                &mut (),
+                &["enter"],
+                guard,
+                |_, _| panic!("pressed after the stop"),
+                |_, _| Ok(()),
+            )
+        };
+        for keys in [types, presses] {
+            let control = ExecutionControl::default();
+            let admission = control.admit(None, None, false).unwrap();
+            // The application answers, but a person took over meanwhile.
+            let guard = || {
+                control.stop();
+                Ok(())
+            };
+            let stopped = admission.deliver(|| keys(&guard)).unwrap_err();
+            assert!(!stopped.may_have_delivered);
+        }
     }
 
     #[test]

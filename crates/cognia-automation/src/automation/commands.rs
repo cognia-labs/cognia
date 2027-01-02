@@ -630,7 +630,7 @@ pub async fn desktop_list_apps(
     app: tauri::AppHandle,
     state: State<'_, AutomationState>,
     ctx: Option<CallContext>,
-) -> std::result::Result<Vec<super::session::ResolvedApplication>, String> {
+) -> std::result::Result<Vec<super::session::RunningApplication>, String> {
     let _invocation = reserve_local_invocation(state.inner(), &request)?;
     let ctx = ctx.unwrap_or_default();
     command_body!(
@@ -639,7 +639,12 @@ pub async fn desktop_list_apps(
         ctx,
         "list_apps",
         match ctx.remote_connection_id() {
-            Some(id) => state.cua.remote_list_apps(id).await,
+            // A sandbox is looked at as a whole, so it has no windows to choose.
+            Some(id) => state
+                .cua
+                .remote_list_apps(id)
+                .await
+                .map(|apps| apps.into_iter().map(Into::into).collect()),
             None => state.handle.list_apps().await,
         }
     )

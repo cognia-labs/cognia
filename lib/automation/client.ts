@@ -34,7 +34,7 @@ import type {
   Locator,
   Point,
   Rect,
-  ResolvedApplication,
+  RunningApplication,
   Screenshot,
   ScreenshotOpts,
   TreeOpts,
@@ -161,8 +161,10 @@ export function localComputerUseToolSupport(): Promise<(name: string) => boolean
       return (name: string) => {
         if (name.startsWith("desktop_window_")) return supportsBackgroundWindow(caps)
         if (appSessionTools.has(name)) return sessions
-        if (name === "find_text") return hasScreenshot
-        if (name === "click_text") return hasScreenshot && hasInputSim
+        // Both read the frame of a revision, which only a session has. A plugin
+        // that has no revision calls `ctx.automation.findText` without one.
+        if (name === "find_text") return sessions && hasScreenshot
+        if (name === "click_text") return sessions && hasScreenshot && hasInputSim
         return true
       }
     },
@@ -173,6 +175,31 @@ export function localComputerUseToolSupport(): Promise<(name: string) => boolean
   ))
 }
 
+/**
+ * A call that aborting `signal` stops in the Host: one that still waits for
+ * consent or its turn does not run, and its prompt is taken back; one that is
+ * under way stops at its next step. The promise then settles with what really
+ * happened.
+ */
+async function stoppable<T>(
+  ctx: CallContext,
+  signal: AbortSignal | undefined,
+  call: (ctx: CallContext) => Promise<T>
+): Promise<T> {
+  if (!signal) return call(ctx)
+  signal.throwIfAborted()
+  const operationId = crypto.randomUUID()
+  const cancel = () =>
+    void transport.call<void>("desktop_cancel_operation", { operationId }).catch(() => undefined)
+  signal.addEventListener("abort", cancel, { once: true })
+  try {
+    return await call({ ...ctx, operationId })
+  } finally {
+    signal.removeEventListener("abort", cancel)
+  }
+}
+
+/** Calls that take a `signal` are {@link stoppable}. */
 export const desktop = {
   capabilities(): Promise<Capabilities> {
     return transport.call<Capabilities>("desktop_capabilities", {})
@@ -182,19 +209,24 @@ export const desktop = {
     return transport.call<ElementInfo>("desktop_get_focus", { ctx })
   },
 
-  listApps(ctx: CallContext = {}): Promise<ResolvedApplication[]> {
-    return transport.call<ResolvedApplication[]>("desktop_list_apps", { ctx })
+  listApps(ctx: CallContext = {}, signal?: AbortSignal): Promise<RunningApplication[]> {
+    return stoppable(ctx, signal, (ctx) =>
+      transport.call<RunningApplication[]>("desktop_list_apps", { ctx })
+    )
   },
 
   getAppState(
     sessionId: string,
     locator: AppLocator,
     options: HostGetAppStateOptions = {},
-    ctx: CallContext = {}
+    ctx: CallContext = {},
+    signal?: AbortSignal
   ): Promise<UiStateRevision> {
-    return transport.call<UiStateRevision>("desktop_get_app_state", {
-      args: { sessionId, locator, options, ctx },
-    })
+    return stoppable(ctx, signal, (ctx) =>
+      transport.call<UiStateRevision>("desktop_get_app_state", {
+        args: { sessionId, locator, options, ctx },
+      })
+    )
   },
 
   /**
@@ -206,64 +238,58 @@ export const desktop = {
   zoom(
     state: Pick<UiStateRevision, "sessionId" | "lineageId" | "revision">,
     region: Rect,
-    ctx: CallContext = {}
+    ctx: CallContext = {},
+    signal?: AbortSignal
   ): Promise<ZoomedRegion> {
-    return transport.call<ZoomedRegion>("desktop_zoom", {
-      args: {
-        sessionId: state.sessionId,
-        lineageId: state.lineageId,
-        revision: state.revision,
-        region,
-        ctx,
-      },
-    })
+    return stoppable(ctx, signal, (ctx) =>
+      transport.call<ZoomedRegion>("desktop_zoom", {
+        args: {
+          sessionId: state.sessionId,
+          lineageId: state.lineageId,
+          revision: state.revision,
+          region,
+          ctx,
+        },
+      })
+    )
   },
 
   queryElements(
     state: Pick<UiStateRevision, "sessionId" | "lineageId" | "revision">,
     locator: Locator,
     limit = 100,
-    ctx: CallContext = {}
+    ctx: CallContext = {},
+    signal?: AbortSignal
   ): Promise<UiTreeNode[]> {
-    return transport.call<UiTreeNode[]>("desktop_query_elements", {
-      args: { ...state, locator, limit, ctx },
-    })
+    return stoppable(ctx, signal, (ctx) =>
+      transport.call<UiTreeNode[]>("desktop_query_elements", {
+        args: { ...state, locator, limit, ctx },
+      })
+    )
   },
 
   expandElement(
     handle: ElementHandle,
     continuationToken: string | null = null,
     limit = 250,
-    ctx: CallContext = {}
+    ctx: CallContext = {},
+    signal?: AbortSignal
   ): Promise<ExpandedElements> {
-    return transport.call<ExpandedElements>("desktop_expand_element", {
-      args: { handle, continuationToken, limit, ctx },
-    })
+    return stoppable(ctx, signal, (ctx) =>
+      transport.call<ExpandedElements>("desktop_expand_element", {
+        args: { handle, continuationToken, limit, ctx },
+      })
+    )
   },
 
-  /**
-   * Aborting `signal` asks the Host to stop the action: one that still waits for
-   * consent or its turn is not sent, one that is under way stops at its next
-   * step. The returned promise then settles with what really happened.
-   */
-  async performAction(
+  performAction(
     request: ActionRequest,
     ctx: CallContext = {},
     signal?: AbortSignal
   ): Promise<ActionResult> {
-    const perform = (context: CallContext) =>
-      transport.call<ActionResult>("desktop_perform_action", { args: { request, ctx: context } })
-    if (!signal) return perform(ctx)
-    signal.throwIfAborted()
-    const operationId = crypto.randomUUID()
-    const cancel = () =>
-      void transport.call<void>("desktop_cancel_operation", { operationId }).catch(() => undefined)
-    signal.addEventListener("abort", cancel, { once: true })
-    try {
-      return await perform({ ...ctx, operationId })
-    } finally {
-      signal.removeEventListener("abort", cancel)
-    }
+    return stoppable(ctx, signal, (ctx) =>
+      transport.call<ActionResult>("desktop_perform_action", { args: { request, ctx } })
+    )
   },
 
   readTree(
@@ -276,10 +302,16 @@ export const desktop = {
     })
   },
 
-  screenshot(opts: ScreenshotOpts = {}, ctx: CallContext = {}): Promise<Screenshot> {
-    return transport.call<Screenshot>("desktop_screenshot", {
-      args: { opts, ctx },
-    })
+  screenshot(
+    opts: ScreenshotOpts = {},
+    ctx: CallContext = {},
+    signal?: AbortSignal
+  ): Promise<Screenshot> {
+    return stoppable(ctx, signal, (ctx) =>
+      transport.call<Screenshot>("desktop_screenshot", {
+        args: { opts, ctx },
+      })
+    )
   },
 
   /**

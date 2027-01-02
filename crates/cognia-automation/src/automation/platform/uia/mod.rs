@@ -11,15 +11,18 @@ use uiautomation::UIAutomation;
 use parking_lot::Mutex;
 
 use crate::automation::backend::{
-    validate_live_element, validate_live_surface, ActionTargetContext, ApplicationScreenshot,
-    AutomationBackend, FrontWindow, NativeDelivery, SelectionPreflight, SemanticAction,
-    TargetActionKind, WindowHint,
+    issue, validate_live_element, validate_live_surface, ActionTargetContext,
+    ApplicationScreenshot, AutomationBackend, FrontWindow, NativeDelivery, NativeDeliveryError,
+    SelectionPreflight, SemanticAction, TargetActionKind, WindowHint,
 };
 use crate::automation::platform::shared::element_locator::ElementLocator;
+use crate::automation::platform::shared::launch::Launches;
 use crate::automation::platform::shared::pointer;
 use crate::automation::platform::shared::retained::{LastMatch, RetainedElements};
 use crate::automation::platform::shared::tree_shape::{self, ChildPage, CollectedTree, TreeBudget};
-use crate::automation::session::{AppLocator, ResolvedApplication, UiAction};
+use crate::automation::record::desktop::snapshot_windows;
+use crate::automation::record::scope::WindowSnapshot;
+use crate::automation::session::{only_instance, AppLocator, ResolvedApplication, UiAction};
 use crate::automation::types::*;
 use crate::automation::virtual_display::driver_windows;
 
@@ -39,6 +42,7 @@ pub struct UiaBackend {
     elements: Mutex<RetainedElements<uiautomation::UIElement>>,
     /// The window handle an id was last checked for.
     checked_window: Mutex<LastMatch<u32, xcap::Window>>,
+    launches: Launches<std::process::Child>,
     events: events::EventSubscriptions,
 }
 
@@ -198,6 +202,7 @@ impl UiaBackend {
             automation,
             elements: Mutex::default(),
             checked_window: Mutex::default(),
+            launches: Launches::default(),
             events: events::EventSubscriptions::new()
                 .map_err(|err| format!("UIA event subsystem failed: {err}"))?,
         })
@@ -499,7 +504,7 @@ impl AutomationBackend for UiaBackend {
         crate::automation::execution::check_live_window(&target.app.display_name, Some(title))
     }
 
-    fn focus_action_target(&self, target: &ActionTargetContext<'_>) -> Result<()> {
+    fn focus_action_target(&self, target: &ActionTargetContext<'_>) -> NativeDelivery {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
         let id = u32::try_from(
             target
@@ -510,21 +515,28 @@ impl AutomationBackend for UiaBackend {
         .map_err(native_error)?;
         self.checked_window(target.app, id)?;
         let hwnd = native_window(id);
-        if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
-            return Err(AutomationError::PermissionDenied {
-                reason: "Windows refused explicit application activation".into(),
-            });
-        }
         let reference = target
             .element
             .map(|e| &e.element_ref)
             .unwrap_or(&target.root.element_ref);
         let element = self.resolve_element(reference)?;
-        element.set_focus().map_err(native_error)?;
+        let denied = |reason: &str| AutomationError::PermissionDenied {
+            reason: reason.into(),
+        };
+        issue(
+            || {
+                let activated = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+                activated.then_some(()).ok_or(())
+            },
+            |()| denied("Windows refused explicit application activation"),
+        )?;
+        // The window is in front by now, so a stop here is not "nothing done".
+        issue(|| element.set_focus(), native_error)
+            .map_err(|failed| NativeDeliveryError::after_dispatch(failed.error))?;
         if unsafe { GetForegroundWindow() } != hwnd {
-            return Err(AutomationError::PermissionDenied {
-                reason: "explicit focus did not select the requested window".into(),
-            });
+            return Err(NativeDeliveryError::after_dispatch(denied(
+                "explicit focus did not select the requested window",
+            )));
         }
         Ok(())
     }
@@ -601,20 +613,15 @@ impl AutomationBackend for UiaBackend {
             return Err(AutomationError::UnsupportedPlatform);
         }
         let resolve = || -> Result<Option<ResolvedApplication>> {
-            let matches: Vec<_> = self
-                .list_applications()?
-                .into_iter()
-                .filter(|app| locator.names(app))
-                .collect();
-            match matches.len() {
-                0 => Ok(None),
-                1 => Ok(matches.into_iter().next()),
-                _ => Err(AutomationError::BackendError {
-                    message: "application locator is ambiguous; choose an executable path".into(),
-                }),
-            }
+            only_instance(
+                self.list_applications()?
+                    .into_iter()
+                    .filter(|app| locator.names(app))
+                    .collect(),
+            )
         };
         if let Some(app) = resolve()? {
+            self.launches.seen(&locator.key());
             return Ok(app);
         }
         if !allow_launch {
@@ -628,27 +635,15 @@ impl AutomationBackend for UiaBackend {
                 message: "application path must be an existing absolute executable".into(),
             });
         }
-        let mut child = std::process::Command::new(path)
-            .spawn()
-            .map_err(native_error)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if let Some(app) = resolve()? {
-                // Reap the launcher asynchronously without terminating the app.
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(app);
-            }
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Err(AutomationError::ElementNotFound)
+        self.launches.start_once(&locator.key(), resolve, || {
+            std::process::Command::new(path)
+                .spawn()
+                .map_err(native_error)
+        })
+    }
+
+    fn list_windows(&self) -> Vec<WindowSnapshot> {
+        snapshot_windows()
     }
 
     fn read_application_tree(

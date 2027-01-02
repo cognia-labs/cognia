@@ -1,7 +1,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { AgentTask } from "@/types/agent/agent-task"
+import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
 
 const gesture = jest.fn()
 jest.mock("./dispatch", () => ({
@@ -37,7 +37,19 @@ async function put(id: string, status: AgentTask["status"]) {
   const conversationId = `chat-${id}`
   const desktopWindow = { processId: 1, windowId: 2, appName: "Notes", title: "" }
   await getDb().sessions.put({ id: conversationId, desktopWindow } as unknown as ChatSession)
-  await getDb().agentTasks.put({ id, conversationId, status, title: id } as AgentTask)
+  const activeAttemptId = `attempt-${id}`
+  await getDb().agentTaskAttempts.put({
+    id: activeAttemptId,
+    taskId: id,
+    startedAt: 100,
+  } as AgentTaskAttempt)
+  await getDb().agentTasks.put({
+    id,
+    conversationId,
+    status,
+    title: id,
+    activeAttemptId,
+  } as AgentTask)
 }
 
 let leave: Array<() => void> = []
@@ -46,9 +58,9 @@ const hear = () =>
   new Promise<Takeover>((resolve) => {
     leave.push(onTakeover(resolve))
   })
-const take = async (sessionKey: string) => {
+const take = async (sessionKey: string, runStartedAt = 101) => {
   const heard = hear()
-  send!({ sessionKey, cause: "pointer", at: 1 })
+  send!({ sessionKey, runStartedAt, cause: "pointer", at: 200 })
   return heard
 }
 
@@ -56,6 +68,7 @@ beforeEach(async () => {
   jest.clearAllMocks()
   gesture.mockResolvedValue({ ok: true })
   await getDb().agentTasks.clear()
+  await getDb().agentTaskAttempts.clear()
   await getDb().sessions.clear()
 })
 afterEach(() => {
@@ -102,6 +115,15 @@ it("names no task when the person wrote the turn themself, or the work is over",
     expect(taken).toEqual({ conversationId: conversation, cause: "pointer", task: undefined })
   }
   expect(gesture).not.toHaveBeenCalled()
+})
+
+it("leaves an attempt alone that began after the work the person took over from", async () => {
+  await put("a", "in_progress")
+  const taken = await take("chat-a", 99)
+  expect(taken).toEqual({ conversationId: "chat-a", cause: "pointer", task: undefined })
+  expect(gesture).not.toHaveBeenCalled()
+  // The run of the attempt itself, begun in the same millisecond.
+  await expect(take("chat-a", 100)).resolves.toMatchObject({ now: "paused" })
 })
 
 it("pauses once for all who listen, and lets go with the last", async () => {

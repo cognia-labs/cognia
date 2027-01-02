@@ -85,9 +85,11 @@ where
         }
     }
 
+    /// The run is checked last: asking about the target can block, and a person
+    /// can take over while it does.
     fn check(&mut self, point: Point, held: bool) -> Result<()> {
-        checkpoint()?;
-        (self.guard)(point, held)
+        (self.guard)(point, held)?;
+        checkpoint()
     }
 
     fn move_to(&mut self, point: Point, held: bool) -> Result<()> {
@@ -507,6 +509,30 @@ mod tests {
         // The dragged control travels with the pointer, so only the window is
         // checked once the button is down.
         assert_eq!(held, [false, false, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn a_stop_while_the_target_is_checked_sends_no_further_input() {
+        // The check before the pointer moves, and the one before the press.
+        for (stop_at, sent) in [(1, 0), (2, 1)] {
+            let desk = RefCell::new(Desk::untouched());
+            let control = ExecutionControl::default();
+            let admission = control.admit(None, None, false).unwrap();
+            let mut checks = 0;
+            let guard = |_, _| {
+                checks += 1;
+                if checks == stop_at {
+                    control.stop();
+                }
+                Ok(())
+            };
+            let stopped = admission
+                .deliver(|| click(&desk, AT, None, None, guard, |_| {}))
+                .unwrap_err();
+            assert_eq!(desk.borrow().events.len(), sent);
+            assert_eq!(stopped.may_have_delivered, sent > 0);
+            assert_eq!(presses(&desk), (0, 0));
+        }
     }
 
     #[test]

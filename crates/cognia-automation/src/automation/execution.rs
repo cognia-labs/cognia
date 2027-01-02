@@ -69,6 +69,7 @@ fn notify(state: parking_lot::MutexGuard<'_, Registry>) {
 struct Run {
     owner: String,
     session: String,
+    started_at: i64,
     cancelled: AtomicBool,
     /// How often the run moved the pointer itself.
     pointer_moves: AtomicU64,
@@ -113,6 +114,12 @@ impl TargetRule {
             refused: decision.is_err(),
         };
         decision
+    }
+
+    /// The same answer about something the call does not work on, such as an
+    /// entry of a list. The audit row keeps what the call was about.
+    fn shows(&self, target: &TargetMeta) -> bool {
+        (self.allows)(target, &[]).is_ok()
     }
 
     pub(crate) fn found(&self) -> Option<TargetMeta> {
@@ -328,6 +335,7 @@ impl ExecutionControl {
             Arc::new(Run {
                 owner,
                 session: run_session,
+                started_at: super::commands::now_ms(),
                 cancelled: AtomicBool::new(false),
                 pointer_moves: AtomicU64::new(0),
             }),
@@ -564,7 +572,10 @@ impl Admission {
     /// Whether the run this call belongs to can still make another call. A call
     /// without a run has nothing that outlives it.
     pub(crate) fn run_is_live(&self) -> bool {
-        let state = self.control.0.lock();
+        self.run_is_live_in(&self.control.0.lock())
+    }
+
+    fn run_is_live_in(&self, state: &Registry) -> bool {
         !state.stopped
             && !state.quarantined
             && state.epoch == self.epoch
@@ -575,10 +586,17 @@ impl Admission {
     }
 
     /// End the run this call belongs to, with everything it still has under way.
-    pub(crate) fn revoke_session(&self) {
-        if let Some(run) = &self.run {
-            self.control.revoke_session(&run.session);
-        }
+    /// False when it was over already. A later run of the same conversation is
+    /// another one, and goes on.
+    pub(crate) fn end_run(&self) -> bool {
+        let mut state = self.control.0.lock();
+        let Some(run) = self.run.as_ref().filter(|_| self.run_is_live_in(&state)) else {
+            return false;
+        };
+        run.cancelled.store(true, Ordering::SeqCst);
+        state.runs.retain(|_, known| !Arc::ptr_eq(known, run));
+        notify(state);
+        true
     }
 
     #[cfg(test)]
@@ -588,6 +606,11 @@ impl Admission {
 
     pub(crate) fn session(&self) -> Option<&str> {
         self.run.as_ref().map(|run| run.session.as_str())
+    }
+
+    /// When the run this call belongs to began.
+    pub(crate) fn run_started_at(&self) -> Option<i64> {
+        self.run.as_ref().map(|run| run.started_at)
     }
 
     /// Changes whenever the run moves the pointer.
@@ -749,6 +772,17 @@ pub(crate) fn checkpoint() -> Result<()> {
     DELIVERY_ADMISSION.with(|current| current.borrow().as_ref().map_or(Ok(()), Admission::check))
 }
 
+/// Begin a process for the call on this worker thread, or nothing once the call
+/// was stopped. See [`Admission::start`].
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn start<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    let admission = DELIVERY_ADMISSION.with(|current| current.borrow().clone());
+    match admission {
+        Some(admission) => admission.start(operation),
+        None => operation(),
+    }
+}
+
 /// The call on this worker thread moves the pointer. Said right before and right
 /// after, so that a movement of the person is never measured across it.
 pub(crate) fn note_pointer_move() {
@@ -771,6 +805,17 @@ pub(crate) fn check_target(target: TargetMeta, points: &[Point]) -> Result<()> {
             .borrow()
             .as_ref()
             .map_or(Ok(()), |admission| admission.check_target(target, points))
+    })
+}
+
+/// Whether the rules let the call on this worker thread know about `target`.
+pub(crate) fn shows_target(target: &TargetMeta) -> bool {
+    DELIVERY_ADMISSION.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .and_then(|admission| admission.target_rule.as_ref())
+            .is_none_or(|rule| rule.shows(target))
     })
 }
 
@@ -830,6 +875,23 @@ mod tests {
         let kept = admission.in_window(chosen).renewed(Duration::ZERO).unwrap();
         assert_eq!(kept.deliver(only_window), Some(chosen));
         assert_eq!(only_window(), None);
+    }
+
+    #[test]
+    fn a_run_ends_itself_and_no_other_run_of_its_session() {
+        let control = ExecutionControl::default();
+        control.begin_run("old".into(), "chat".into(), "turn".into());
+        let old = control.admit(Some("chat"), Some("turn"), true).unwrap();
+        control.begin_run("new".into(), "chat".into(), "turn 2".into());
+        let new = control.admit(Some("chat"), Some("turn 2"), true).unwrap();
+        assert!(old.end_run());
+        assert!(!old.end_run());
+        assert!(old.check().is_err());
+        assert!(new.check().is_ok() && new.run_is_live());
+        assert!(control.admit(Some("chat"), Some("turn"), true).is_err());
+        assert!(control.admit(Some("chat"), Some("turn 2"), true).is_ok());
+        // A call of no run has none to end.
+        assert!(!control.admit(None, None, false).unwrap().end_run());
     }
 
     #[test]

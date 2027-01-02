@@ -86,6 +86,42 @@ impl AppLocator {
             }
         }
     }
+
+    /// The same text for two locators that ask for the same application.
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub(crate) fn key(&self) -> String {
+        match self {
+            Self::BundleId { bundle_id } => format!("bundle:{}", bundle_id.to_ascii_lowercase()),
+            Self::Path { path } if cfg!(target_os = "windows") => {
+                format!("path:{}", path.to_ascii_lowercase())
+            }
+            Self::Path { path } => format!("path:{path}"),
+            Self::DisplayName { display_name } => {
+                format!("name:{}", display_name.to_ascii_lowercase())
+            }
+        }
+    }
+}
+
+/// The one application among those a locator names. It cannot tell two
+/// instances apart, so the caller has to; neither is taken for the other.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn only_instance(
+    mut matches: Vec<ResolvedApplication>,
+) -> crate::automation::types::Result<Option<ResolvedApplication>> {
+    if matches.len() > 1 {
+        let instances: Vec<_> = matches
+            .iter()
+            .map(|app| format!("{} (processId {})", app.display_name, app.process_id))
+            .collect();
+        return Err(crate::automation::types::AutomationError::BackendError {
+            message: format!(
+                "several running applications match: {}. Say which one with processId.",
+                instances.join(", ")
+            ),
+        });
+    }
+    Ok(matches.pop())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -95,6 +131,34 @@ pub struct ResolvedApplication {
     pub path: Option<String>,
     pub display_name: String,
     pub process_id: u32,
+}
+
+/// An application that runs, with the windows of it a caller can choose from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningApplication {
+    #[serde(flatten)]
+    pub app: ResolvedApplication,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<ApplicationWindowChoice>,
+}
+
+impl From<ResolvedApplication> for RunningApplication {
+    fn from(app: ResolvedApplication) -> Self {
+        Self {
+            app,
+            windows: Vec::new(),
+        }
+    }
+}
+
+/// A window by the number [`GetAppStateOptions::window_id`] takes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationWindowChoice {
+    pub window_id: u32,
+    pub title: String,
+    pub focused: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,6 +233,10 @@ pub struct GetAppStateOptions {
     /// The running instance the caller chose. The locator alone cannot tell two
     /// instances of one application apart. Never launches anything.
     pub process_id: Option<u32>,
+    /// The window of `process_id` the caller chose, by its number in
+    /// [`RunningApplication::windows`] or [`UiSurface::window_id`]. The front
+    /// window without it.
+    pub window_id: Option<u32>,
     /// Keep nothing of this session once it is answered, for a caller that will
     /// neither act on it nor ask about it again.
     pub one_shot: bool,
@@ -188,6 +256,7 @@ impl Default for GetAppStateOptions {
             max_depth: None,
             projection: UiTreeProjectionKind::Model,
             process_id: None,
+            window_id: None,
             one_shot: false,
             pinned_elements: Vec::new(),
         }

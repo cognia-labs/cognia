@@ -92,6 +92,9 @@ describe("UIA event client", () => {
 })
 
 describe("desktop client", () => {
+  const seen = { sessionId: "s", lineageId: "l", revision: 1 }
+  const area = { x: 0, y: 0, width: 1, height: 1 }
+
   it("retries failed probes, then shares local operation support between turns", async () => {
     mockCall.mockRejectedValueOnce(new Error("backend starting")).mockResolvedValueOnce({
       hasA11yTree: false,
@@ -103,12 +106,34 @@ describe("desktop client", () => {
     await expect(localComputerUseToolSupport()).rejects.toThrow("backend starting")
     const supports = await localComputerUseToolSupport()
     expect(supports("list_apps")).toBe(false)
-    expect(supports("find_text")).toBe(true)
     expect(supports("click_text")).toBe(false)
     expect(supports("desktop_window_act")).toBe(false)
     expect(supports("wait")).toBe(true)
     expect(await localComputerUseToolSupport()).toBe(supports)
     expect(mockCall).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    // A screenshot alone gives no revision to read: both tools ask for one.
+    { sessions: false, hasScreenshot: true, hasInputSim: true, find: false, click: false },
+    { sessions: true, hasScreenshot: false, hasInputSim: true, find: false, click: false },
+    { sessions: true, hasScreenshot: true, hasInputSim: false, find: true, click: false },
+    { sessions: true, hasScreenshot: true, hasInputSim: true, find: true, click: true },
+  ])("offers a text tool only with all it needs: %o", async ({ sessions, find, click, ...has }) => {
+    await jest.isolateModulesAsync(async () => {
+      const tauri = await import("@/lib/tauri")
+      jest.mocked(tauri.transport.call).mockResolvedValue({
+        ...has,
+        hasUia: true,
+        hasA11yTree: true,
+        operations: { appSessions: sessions },
+      })
+      const client = await import("./client")
+      const supports = await client.localComputerUseToolSupport()
+      expect(supports("get_app_state")).toBe(sessions)
+      expect(supports("find_text")).toBe(find)
+      expect(supports("click_text")).toBe(click)
+    })
   })
 
   it("desktop.capabilities invokes desktop_capabilities with empty args", async () => {
@@ -206,6 +231,48 @@ describe("desktop client", () => {
       },
     })
   })
+
+  it.each([
+    ["desktop_list_apps", (signal) => desktop.listApps({}, signal)],
+    ["desktop_screenshot", (signal) => desktop.screenshot({}, {}, signal)],
+    [
+      "desktop_get_app_state",
+      (signal) =>
+        desktop.getAppState(
+          "s",
+          { kind: "path", path: "/a" },
+          { allowLaunch: true, processId: 7, windowId: 3 },
+          {},
+          signal
+        ),
+    ],
+    ["desktop_zoom", (signal) => desktop.zoom(seen, area, {}, signal)],
+    ["desktop_query_elements", (signal) => desktop.queryElements(seen, {}, 5, {}, signal)],
+    ["desktop_expand_element", (signal) => desktop.expandElement({} as never, null, 5, {}, signal)],
+  ] as Array<[string, (signal: AbortSignal) => Promise<unknown>]>)(
+    "takes back a %s that waits for an answer, and nothing else",
+    async (command, call) => {
+      let decline!: (error: unknown) => void
+      mockCall.mockImplementation((name: string) =>
+        name === command
+          ? new Promise((_resolve, reject) => (decline = reject))
+          : Promise.resolve(undefined)
+      )
+      const stop = new AbortController()
+      const pending = call(stop.signal)
+      const sent = mockCall.mock.calls[0][1]
+      const { operationId } = (sent.ctx ?? sent.args.ctx) as { operationId: string }
+      expect(operationId).toEqual(expect.any(String))
+      stop.abort()
+      expect(mockCall.mock.calls.slice(1)).toEqual([["desktop_cancel_operation", { operationId }]])
+      decline("stopped")
+      await expect(pending).rejects.toBe("stopped")
+
+      mockCall.mockClear()
+      await expect(call(stop.signal)).rejects.toMatchObject({ name: "AbortError" })
+      expect(mockCall).not.toHaveBeenCalled()
+    }
+  )
 
   it("stops the very action whose signal aborts, and still reports how it ended", async () => {
     const stop = new AbortController()

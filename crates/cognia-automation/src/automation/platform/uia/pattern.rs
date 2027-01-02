@@ -11,7 +11,7 @@ use uiautomation::patterns::{
 use uiautomation::types::{ExpandCollapseState, ScrollAmount, UIProperty};
 use uiautomation::UIElement as UiaElement;
 
-use crate::automation::backend::{NativeDelivery, NativeDeliveryError, SemanticAction};
+use crate::automation::backend::{issue, NativeDelivery, NativeDeliveryError, SemanticAction};
 use crate::automation::platform::shared::pointer::native_scroll_covers;
 use crate::automation::types::*;
 
@@ -23,8 +23,8 @@ where
     available_pattern(elt, property)?.ok_or(AutomationError::UnsupportedPlatform)
 }
 
-fn called(label: &str, result: uiautomation::Result<()>) -> NativeDelivery {
-    result.map_err(|error| NativeDeliveryError::after_dispatch(backend(label, error)))
+fn call(label: &str, operation: impl FnOnce() -> uiautomation::Result<()>) -> NativeDelivery {
+    issue(operation, |error| backend(label, error))
 }
 
 /// The control's own click: Invoke, then Toggle, then SelectionItem.
@@ -49,16 +49,16 @@ pub fn perform(elt: &UiaElement, action: &SemanticAction<'_>) -> NativeDelivery 
     match action {
         SemanticAction::Invoke => {
             let pattern: UIInvokePattern = required(elt, UIProperty::IsInvokePatternAvailable)?;
-            called("InvokePattern.invoke", pattern.invoke())
+            call("InvokePattern.invoke", || pattern.invoke())
         }
         SemanticAction::Toggle => {
             let pattern: UITogglePattern = required(elt, UIProperty::IsTogglePatternAvailable)?;
-            called("TogglePattern.toggle", pattern.toggle())
+            call("TogglePattern.toggle", || pattern.toggle())
         }
         SemanticAction::Select => {
             let pattern: UISelectionItemPattern =
                 required(elt, UIProperty::IsSelectionItemPatternAvailable)?;
-            called("SelectionItemPattern.select", pattern.select())
+            call("SelectionItemPattern.select", || pattern.select())
         }
         SemanticAction::ExpandCollapse => {
             let pattern: UIExpandCollapsePattern =
@@ -68,23 +68,22 @@ pub fn perform(elt: &UiaElement, action: &SemanticAction<'_>) -> NativeDelivery 
                 .map_err(|error| backend("ExpandCollapsePattern.get_state", error))?;
             match state {
                 ExpandCollapseState::Expanded => {
-                    called("ExpandCollapsePattern.collapse", pattern.collapse())
+                    call("ExpandCollapsePattern.collapse", || pattern.collapse())
                 }
                 ExpandCollapseState::LeafNode => Err(AutomationError::UnsupportedPlatform.into()),
-                _ => called("ExpandCollapsePattern.expand", pattern.expand()),
+                _ => call("ExpandCollapsePattern.expand", || pattern.expand()),
             }
         }
         SemanticAction::ScrollIntoView => {
             let pattern: UIScrollItemPattern =
                 required(elt, UIProperty::IsScrollItemPatternAvailable)?;
-            called(
-                "ScrollItemPattern.scroll_into_view",
-                pattern.scroll_into_view(),
-            )
+            call("ScrollItemPattern.scroll_into_view", || {
+                pattern.scroll_into_view()
+            })
         }
         SemanticAction::SetValue(value) => {
             let pattern: UIValuePattern = required(elt, UIProperty::IsValuePatternAvailable)?;
-            called("ValuePattern.set_value", pattern.set_value(value))
+            call("ValuePattern.set_value", || pattern.set_value(value))
         }
         // UIA text ranges have no character offsets to select by.
         SemanticAction::SelectText { .. } => Err(AutomationError::UnsupportedPlatform.into()),
@@ -106,7 +105,9 @@ pub fn scroll(elt: &UiaElement, opts: ScrollOpts) -> NativeDelivery {
         return Err(AutomationError::UnsupportedPlatform.into());
     }
     let (horizontal, vertical) = scroll_amounts(opts);
-    called("ScrollPattern.scroll", pattern.scroll(horizontal, vertical))
+    call("ScrollPattern.scroll", || {
+        pattern.scroll(horizontal, vertical)
+    })
 }
 
 /// Only an explicit availability=false permits coordinate fallback. Provider

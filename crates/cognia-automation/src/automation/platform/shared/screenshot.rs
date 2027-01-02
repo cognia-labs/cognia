@@ -375,7 +375,19 @@ pub fn downscale_encoded(shot: Screenshot, max_w: u32, max_h: u32) -> Result<Scr
 /// edges would fail calls for no benefit. An empty intersection IS an error,
 /// though: that means the model is looking somewhere the frame does not cover,
 /// and silently returning the whole screen would hide that.
+///
+/// A region that covers the whole frame is the frame: its bytes are returned as
+/// they are, which spares a full decode and encode.
 pub fn crop_encoded(shot: Screenshot, region: Rect) -> Result<Screenshot> {
+    let (width, height) = (shot.width, shot.height);
+    if width > 0 && height > 0 && clamp_crop_region(region, width, height) == (0, 0, width, height)
+    {
+        return Ok(Screenshot {
+            source_width: Some(width),
+            source_height: Some(height),
+            ..shot
+        });
+    }
     let raw = general_purpose::STANDARD.decode(&shot.bytes).map_err(|e| {
         AutomationError::BackendError {
             message: format!("zoom: b64 decode failed: {e}"),
@@ -526,6 +538,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!((out.width, out.height), (20, 20));
+    }
+
+    #[test]
+    fn a_crop_of_the_whole_frame_is_the_frame_untouched() {
+        let frame = Screenshot {
+            // Not a picture, so decoding it would fail.
+            bytes: "as captured".into(),
+            width: 40,
+            height: 20,
+            captured_at: 9,
+            format: ImageFormat::Png,
+            source_width: None,
+            source_height: None,
+        };
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 20,
+        };
+        let overhanging = Rect {
+            x: -5,
+            y: -5,
+            width: 400,
+            height: 200,
+        };
+        for region in [whole, overhanging] {
+            let out = crop_encoded(frame.clone(), region).unwrap();
+            assert_eq!(out.bytes, "as captured");
+            assert_eq!((out.width, out.height, out.captured_at), (40, 20, 9));
+            assert_eq!((out.source_width, out.source_height), (Some(40), Some(20)));
+        }
+        let part = Rect { width: 39, ..whole };
+        assert!(crop_encoded(frame, part).is_err());
     }
 
     #[test]

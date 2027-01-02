@@ -123,8 +123,8 @@ pub fn with_held_inputs<A, K: Clone>(
     };
     let result = (|| {
         for key in keys {
-            crate::automation::execution::checkpoint()?;
             guard()?;
+            crate::automation::execution::checkpoint()?;
             held.keys.push(key.clone());
             press(held.adapter, key)?;
         }

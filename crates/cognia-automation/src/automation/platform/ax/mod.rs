@@ -31,13 +31,14 @@ pub(crate) mod raw;
 pub(crate) mod screen_capture;
 pub(crate) mod window_server;
 
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use enigo::{Direction, Enigo, Keyboard, Mouse, Settings};
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use once_cell::sync::Lazy;
 
 use crate::automation::backend::{
@@ -49,13 +50,18 @@ use crate::automation::background::{denied, WindowFacts};
 use crate::automation::platform::shared::element_locator;
 use crate::automation::platform::shared::keyboard;
 use crate::automation::platform::shared::keymap::{parse_chord, KeyToken, Modifier, NamedKey};
+use crate::automation::platform::shared::launch::{Launches, StartedProcess};
 use crate::automation::platform::shared::pointer::{self, PointerDevice};
 use crate::automation::platform::shared::retained::{LastMatch, RetainedElements};
 use crate::automation::platform::shared::screenshot;
 use crate::automation::platform::shared::tree_shape::{self, CollectedTree, TreeBudget};
 use crate::automation::policy::{evaluate_hard_target, Decision, HardTargetFacts};
+use crate::automation::record::desktop::snapshot_windows;
+use crate::automation::record::scope::WindowSnapshot;
 use crate::automation::selection::{build_text_selection, TextSelectionSnapshot};
-use crate::automation::session::{AppLocator, ResolvedApplication, UiAction, UiSurface};
+use crate::automation::session::{
+    only_instance, AppLocator, ResolvedApplication, UiAction, UiSurface,
+};
 use crate::automation::types::*;
 
 use raw::AxElement;
@@ -71,7 +77,47 @@ pub struct AxBackend {
     /// The window server's number for a window element.
     numbered_window: Mutex<LastMatch<AxElement, u32>>,
     capture_stream: Mutex<Option<screen_capture::ActiveWindowCapture>>,
+    launches: Launches<Opening>,
     next_subscription: AtomicU64,
+}
+
+/// What became of `open`, which ends as soon as the system has started the
+/// application or refused to.
+struct Opening(Arc<OnceLock<Option<String>>>);
+
+impl Opening {
+    fn run(mut command: Command) -> Result<Self> {
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| AutomationError::BackendError {
+                message: format!("launch application: {error}"),
+            })?;
+        let ended = Arc::new(OnceLock::new());
+        std::thread::spawn({
+            let ended = ended.clone();
+            move || {
+                let _ = ended.set(match child.wait_with_output() {
+                    Ok(output) if output.status.success() => None,
+                    Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                    Err(error) => Some(error.to_string()),
+                });
+            }
+        });
+        Ok(Self(ended))
+    }
+}
+
+impl StartedProcess for Opening {
+    fn is_running(&mut self) -> bool {
+        self.0.get().is_none()
+    }
+
+    fn refusal(&mut self) -> Option<String> {
+        self.0.get().cloned().flatten()
+    }
 }
 
 impl AxBackend {
@@ -290,30 +336,31 @@ impl AutomationBackend for AxBackend {
         Ok(())
     }
 
-    fn focus_action_target(&self, target: &ActionTargetContext<'_>) -> Result<()> {
+    fn focus_action_target(&self, target: &ActionTargetContext<'_>) -> NativeDelivery {
         let (window, _) = self.bound_window(target)?;
         let element = target
             .element
             .map(|e| self.resolve_element(&e.element_ref))
             .transpose()?
             .unwrap_or_else(|| window.clone());
+        // The calls below also check this, but report it as an AX error.
+        crate::automation::execution::checkpoint()?;
+        let refused = |step: &'static str| {
+            move |error: i32| {
+                NativeDeliveryError::after_dispatch(AutomationError::BackendError {
+                    message: format!("{step} failed: {error}"),
+                })
+            }
+        };
         autoreleasepool(|_| {
-            raw::activate_application(&AxElement::application(target.app.process_id)).map_err(
-                |error| AutomationError::BackendError {
-                    message: format!("AXFrontmost failed: {error}"),
-                },
-            )?;
-            raw::perform_action(&window, "AXRaise").map_err(|error| {
-                AutomationError::BackendError {
-                    message: format!("AXRaise failed: {error}"),
-                }
-            })?;
+            raw::activate_application(&AxElement::application(target.app.process_id))
+                .map_err(refused("AXFrontmost"))?;
+            raw::perform_action(&window, "AXRaise").map_err(refused("AXRaise"))?;
             if !raw::same_element(&element, &window) {
-                raw::focus_element(&element).map_err(|error| AutomationError::BackendError {
-                    message: format!("AXFocused failed: {error}"),
-                })?;
+                raw::focus_element(&element).map_err(refused("AXFocused"))?;
             }
             wait_for_focus(target.app.process_id, &window, &element, |_| true)
+                .map_err(NativeDeliveryError::after_dispatch)
         })
     }
 
@@ -476,13 +523,14 @@ impl AutomationBackend for AxBackend {
         locator: &AppLocator,
         allow_launch: bool,
     ) -> Result<ResolvedApplication> {
-        if let Some(app) = find_running_application(locator) {
+        if let Some(app) = find_running_application(locator)? {
+            self.launches.seen(&locator.key());
             return Ok(app);
         }
         if !allow_launch {
             return Err(AutomationError::ElementNotFound);
         }
-        let mut command = std::process::Command::new("/usr/bin/open");
+        let mut command = Command::new("/usr/bin/open");
         match locator {
             AppLocator::BundleId { bundle_id } => {
                 command.args(["-b", bundle_id]);
@@ -499,29 +547,15 @@ impl AutomationBackend for AxBackend {
                 command.args(["-a", display_name]);
             }
         }
-        let output = command
-            .output()
-            .map_err(|error| AutomationError::BackendError {
-                message: format!("launch application: {error}"),
-            })?;
-        if !output.status.success() {
-            return Err(AutomationError::BackendError {
-                message: format!(
-                    "launch application failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-            });
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if let Some(app) = find_running_application(locator) {
-                return Ok(app);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Err(AutomationError::BackendError {
-            message: "application launched but did not become observable within 5 seconds".into(),
-        })
+        self.launches.start_once(
+            &locator.key(),
+            || find_running_application(locator),
+            || Opening::run(command),
+        )
+    }
+
+    fn list_windows(&self) -> Vec<WindowSnapshot> {
+        snapshot_windows()
     }
 
     fn read_tree(&self, root: Option<ElementRef>, opts: TreeOpts) -> Result<Vec<ElementInfo>> {
@@ -1244,6 +1278,15 @@ fn function_key_to_enigo(n: u8) -> enigo::Key {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn running_applications() -> Vec<ResolvedApplication> {
+    running_applications_and_kind()
+        .into_iter()
+        .map(|(application, _)| application)
+        .collect()
+}
+
+/// The running applications, and whether each is an ordinary one with a place
+/// in the Dock rather than a helper.
+fn running_applications_and_kind() -> Vec<(ResolvedApplication, bool)> {
     autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
         let mut applications = workspace
@@ -1262,15 +1305,20 @@ fn running_applications() -> Vec<ResolvedApplication> {
                     .bundleURL()
                     .and_then(|url| url.path())
                     .map(|path| path.to_string());
-                Some(ResolvedApplication {
-                    bundle_id,
-                    path,
-                    display_name,
-                    process_id: process_id as u32,
-                })
+                let application_itself =
+                    application.activationPolicy() == NSApplicationActivationPolicy::Regular;
+                Some((
+                    ResolvedApplication {
+                        bundle_id,
+                        path,
+                        display_name,
+                        process_id: process_id as u32,
+                    },
+                    application_itself,
+                ))
             })
             .collect::<Vec<_>>();
-        applications.sort_by(|left, right| {
+        applications.sort_by(|(left, _), (right, _)| {
             left.display_name
                 .to_ascii_lowercase()
                 .cmp(&right.display_name.to_ascii_lowercase())
@@ -1299,10 +1347,31 @@ pub(crate) fn bundle_id_of(process_id: u32) -> Option<String> {
     })
 }
 
-fn find_running_application(locator: &AppLocator) -> Option<ResolvedApplication> {
-    running_applications()
+fn find_running_application(locator: &AppLocator) -> Result<Option<ResolvedApplication>> {
+    only_application(locator, running_applications_and_kind())
+}
+
+/// A helper often has the name or the bundle id of its application, which is
+/// the one that is meant.
+fn only_application(
+    locator: &AppLocator,
+    running: Vec<(ResolvedApplication, bool)>,
+) -> Result<Option<ResolvedApplication>> {
+    let (applications, helpers): (Vec<_>, Vec<_>) = running
         .into_iter()
-        .find(|application| locator.names(application))
+        .filter(|(application, _)| locator.names(application))
+        .partition(|(_, application_itself)| *application_itself);
+    let meant = if applications.is_empty() {
+        helpers
+    } else {
+        applications
+    };
+    only_instance(
+        meant
+            .into_iter()
+            .map(|(application, _)| application)
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1618,6 +1687,57 @@ mod tests {
             );
             assert!(backend.events.lock().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn an_application_is_told_from_its_helpers_and_not_from_its_second_instance() {
+        let notes = |process_id, application_itself| {
+            (
+                ResolvedApplication {
+                    bundle_id: Some("com.example.notes".into()),
+                    path: None,
+                    display_name: "Notes".into(),
+                    process_id,
+                },
+                application_itself,
+            )
+        };
+        let asked = AppLocator::BundleId {
+            bundle_id: "com.example.Notes".into(),
+        };
+        let found = |running| {
+            only_application(&asked, running).map(|found| found.map(|app| app.process_id))
+        };
+        assert_eq!(found(vec![]).unwrap(), None);
+        assert_eq!(found(vec![notes(7, false)]).unwrap(), Some(7));
+        assert_eq!(
+            found(vec![notes(7, false), notes(8, true), notes(9, false)]).unwrap(),
+            Some(8)
+        );
+        let several = found(vec![notes(8, true), notes(9, true)]).unwrap_err();
+        assert!(several.to_string().contains("processId 8"));
+        assert!(several.to_string().contains("processId 9"));
+        assert!(found(vec![notes(7, false), notes(9, false)]).is_err());
+    }
+
+    #[test]
+    fn what_open_says_about_a_refusal_is_passed_on() {
+        let ran = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            let mut opening = Opening::run(command).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while opening.is_running() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            opening.refusal()
+        };
+        assert_eq!(ran("exit 0"), None);
+        assert_eq!(
+            ran("echo 'Unable to find it' >&2; exit 1").as_deref(),
+            Some("Unable to find it")
+        );
     }
 
     #[test]

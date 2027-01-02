@@ -388,12 +388,14 @@ describe("revision-bound app OCR", () => {
   const zoomed = { ...appFrame, screenshot: shot({ width: 1600, height: 1200 }), scale: 2 }
   it("reads the host-held frame and maps OCR pixels back to the shown app frame", async () => {
     const d = deps({ zoom: jest.fn(async () => zoomed) })
-    const found = await findScreenTextWith(d, { state, query: "Submit" })
+    const { signal } = new AbortController()
+    const found = await findScreenTextWith(d, { state, query: "Submit", signal })
     expect(d.screenshot).not.toHaveBeenCalled()
     expect(d.zoom).toHaveBeenCalledWith(
       state,
       { x: 0, y: 0, width: 800, height: 600 },
-      { surface: "computerUse" }
+      { surface: "computerUse" },
+      signal
     )
     expect(found.matches[0].center).toEqual({ x: 15, y: 12 })
     expect(found.capture.coordinateSpace).toBe("screenshotPixels")

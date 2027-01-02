@@ -1,4 +1,5 @@
 import { TAKEOVER_EVENT, type TakeoverEvent } from "@/lib/automation/desktop-window"
+import { getAgentTaskAttempt } from "@/lib/db/agent-tasks"
 import { transport } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
 import type { AgentTask } from "@/types/agent/agent-task"
@@ -18,11 +19,14 @@ export interface Takeover extends Pick<TakeoverEvent, "cause"> {
   now?: "paused" | "stopping" | "ended" | "not-paused"
 }
 
-/** The task whose agent works in this conversation now. */
-async function taskAtWorkIn(conversationId: string): Promise<AgentTask | undefined> {
-  return (await tasksOnDesktop()).find(
-    (task) => task.conversationId === conversationId && task.status === "in_progress"
+/** The task whose agent the person took over from, if it is still at that work. */
+async function taskAtWork(event: TakeoverEvent): Promise<AgentTask | undefined> {
+  const task = (await tasksOnDesktop()).find(
+    ({ conversationId, status }) => conversationId === event.sessionKey && status === "in_progress"
   )
+  // An attempt that began after the run is other work in the same conversation.
+  const attempt = task?.activeAttemptId && (await getAgentTaskAttempt(task.activeAttemptId))
+  return attempt && (attempt.startedAt ?? attempt.createdAt) > event.runStartedAt ? undefined : task
 }
 
 async function pause(task: AgentTask): Promise<Takeover["now"]> {
@@ -37,10 +41,10 @@ async function pause(task: AgentTask): Promise<Takeover["now"]> {
   return outcome.reason === "ended-first" ? "ended" : "not-paused"
 }
 
-async function settle({ sessionKey: conversationId, cause }: TakeoverEvent): Promise<Takeover> {
-  const taken: Takeover = { conversationId, cause }
+async function settle(event: TakeoverEvent): Promise<Takeover> {
+  const taken: Takeover = { conversationId: event.sessionKey, cause: event.cause }
   try {
-    taken.task = await taskAtWorkIn(conversationId)
+    taken.task = await taskAtWork(event)
     if (taken.task) taken.now = await pause(taken.task)
   } catch (error) {
     loggers.scheduler.error("desktop takeover: the task could not be paused", error)

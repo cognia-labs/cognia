@@ -358,10 +358,9 @@ impl<'a> Call<'a> {
     }
 
     /// Passive inspection reads the accessibility tree, resolves an element
-    /// under the cursor, or lists the running applications (names, bundle ids
-    /// and pids — what the Inspector's app picker shows) without driving the
-    /// desktop or capturing pixels. These
-    /// power the Settings → Inspector diagnostic, which the operator opens
+    /// under the cursor, or lists the running applications (names, bundle ids,
+    /// pids and window titles) without driving the desktop or capturing pixels.
+    /// These power the Settings → Inspector diagnostic, which the operator opens
     /// explicitly. On the operator-facing `Workflow` surface `evaluate` lets
     /// them through regardless of the engine-enabled flag or the configured
     /// tier (short of an engaged kill switch); other surfaces still gate them

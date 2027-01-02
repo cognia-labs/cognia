@@ -8,6 +8,7 @@
 //!   - `keymap` — the key chord parser and the guard that releases held
 //!     inputs, used by every backend that sends input.
 //!   - `pointer`, `keyboard` — gestures and typing on top of one native device.
+//!   - `launch` — starting an application once, however often it is asked for.
 
 pub mod credential_window;
 // Desktop units — AX / CGEvent points on macOS, physical pixels elsewhere — and
@@ -17,6 +18,8 @@ pub mod desktop_space;
 pub mod input_monitoring;
 pub mod keyboard;
 pub mod keymap;
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) mod launch;
 pub mod pointer;
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) mod retained;

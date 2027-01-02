@@ -38,6 +38,8 @@ export const TAKEOVER_EVENT = "automation:takeover"
 export interface TakeoverEvent {
   /** The conversation whose work was at the desktop. */
   sessionKey: string
+  /** When the run began that ended with this. Work begun later goes on. */
+  runStartedAt: number
   cause: "pointer" | "escape"
   at: number
 }

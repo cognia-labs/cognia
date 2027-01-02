@@ -662,6 +662,7 @@ export type {
   Locator,
   PluginComputerUseOrigin,
   ResolvedApplication,
+  RunningApplication,
   UiStateRevision,
   UiTreeNode,
   UiaEventPayload,

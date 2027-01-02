@@ -8,6 +8,7 @@ export type {
 export type {
   ActionRequest,
   ActionResult,
+  ApplicationWindowChoice,
   AppLocator,
   AutomationError,
   Capabilities,
@@ -28,6 +29,7 @@ export type {
   Point,
   Rect,
   ResolvedApplication,
+  RunningApplication,
   Screenshot,
   ScreenshotOpts,
   ScrollOpts,

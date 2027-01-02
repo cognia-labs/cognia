@@ -213,7 +213,8 @@ describe("InspectorTab canonical app sessions", () => {
       expect.objectContaining({
         surface: "workflow",
         sessionKey: "settings:automation-inspector",
-      })
+      }),
+      expect.any(AbortSignal)
     )
     expect(await screen.findByText("Save")).toBeInTheDocument()
     expect(screen.getByRole("img", { name: /captured application window/i })).toHaveAttribute(
@@ -284,6 +285,60 @@ describe("InspectorTab canonical app sessions", () => {
       await act(async () => answers[1](captured(second, "Second window")))
       expect(screen.getByText("Second window")).toBeInTheDocument()
       expect(capture()).toBeEnabled()
+    })
+
+    describe("and the chosen one is gone when the list is read again", () => {
+      /** The Save button of the first instance is chosen and can be clicked. */
+      async function chosenControl(user: ReturnType<typeof userEvent.setup>) {
+        mockedDesktop.getAppState.mockResolvedValue(captured(first, "Save"))
+        mount()
+        await choose(user, 100)
+        await user.click(screen.getByRole("button", { name: /capture state/i }))
+        await user.click(await screen.findByText("Save"))
+        return screen.getByRole("button", { name: /semantic click/i })
+      }
+      const readListWithout = async (user: ReturnType<typeof userEvent.setup>) => {
+        mockedDesktop.listApps.mockResolvedValue([second])
+        await user.click(screen.getByRole("button", { name: /refresh apps/i }))
+        await waitFor(() => expect(screen.getByRole("combobox")).toHaveTextContent("PID 200"))
+      }
+
+      it("shows nothing of it any more, so none of its controls can be clicked", async () => {
+        const user = userEvent.setup()
+        await chosenControl(user)
+        await readListWithout(user)
+        expect(screen.queryByText("Save")).toBeNull()
+        expect(screen.queryByRole("button", { name: /semantic click/i })).toBeNull()
+        expect(screen.queryByRole("img")).toBeNull()
+        // The one that took its place has not been looked at.
+        await user.click(screen.getByRole("button", { name: /capture state/i }))
+        expect(mockedDesktop.getAppState).toHaveBeenCalledTimes(2)
+        expect(mockedDesktop.getAppState.mock.calls[1][2]).toMatchObject({ processId: 200 })
+      })
+
+      it("stops a click on it that was not sent yet", async () => {
+        const user = userEvent.setup()
+        let refuse!: (error: unknown) => void
+        mockedDesktop.performAction.mockReturnValueOnce(
+          new Promise((_resolve, reject) => (refuse = reject))
+        )
+        await user.click(await chosenControl(user))
+        const signal = mockedDesktop.performAction.mock.calls[0][2]!
+        expect(signal.aborted).toBe(false)
+        await readListWithout(user)
+        expect(signal.aborted).toBe(true)
+        await act(async () => refuse(surfaceDisabled))
+        expect(toastError).not.toHaveBeenCalled()
+        expect(mockedDesktop.getAppState).toHaveBeenCalledTimes(1)
+      })
+
+      it("keeps what is on screen when the chosen one still runs", async () => {
+        const user = userEvent.setup()
+        await chosenControl(user)
+        await user.click(screen.getByRole("button", { name: /refresh apps/i }))
+        await waitFor(() => expect(mockedDesktop.listApps).toHaveBeenCalledTimes(2))
+        expect(screen.getByRole("button", { name: /semantic click/i })).toBeEnabled()
+      })
     })
   })
 
@@ -371,7 +426,8 @@ describe("InspectorTab canonical app sessions", () => {
         },
         { nameContains: "Save" },
         1000,
-        expect.any(Object)
+        expect.any(Object),
+        expect.any(AbortSignal)
       )
     )
   })
@@ -401,7 +457,8 @@ describe("InspectorTab canonical app sessions", () => {
           action: { kind: "click" },
           strategy: "semantic",
         },
-        expect.any(Object)
+        expect.any(Object),
+        expect.any(AbortSignal)
       )
     )
     await waitFor(() => expect(mockedDesktop.getAppState).toHaveBeenCalledTimes(2))
@@ -1174,7 +1231,10 @@ describe("InspectorTab bound window", () => {
     await user.click(await screen.findByRole("button", { name: /capture state/i }))
     await user.click(await screen.findByText("Save"))
     await user.click(await screen.findByRole("button", { name: /semantic click/i }))
+    const signal = mockedDesktop.performAction.mock.calls[0][2]!
+    expect(signal.aborted).toBe(false)
     await user.click(await screen.findByRole("button", { name: "Background window" }))
+    expect(signal.aborted).toBe(true)
     await act(async () => finish())
     expect(mockedDesktop.getAppState).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole("img", { name: /captured application window/i })).toBeNull()
