@@ -148,6 +148,26 @@ describe("thread handoff ticket persistence", () => {
     })
   })
 
+  it("locks the conversation tables only when an expired ticket needs work", async () => {
+    await saveThreadHandoffTicket(ticket({ ticketId: "waiting", state: "frozen", expiresAt: 10 }))
+    await saveThreadHandoffTicket(ticket({ ticketId: "done", state: "aborted", expiresAt: 10 }))
+    const transaction = jest.spyOn(getDb(), "transaction")
+    try {
+      expect(await sweepExpiredThreadHandoffTickets(20)).toEqual({
+        abortedPreparing: 0,
+        abortedFrozenSource: 0,
+        stranded: 1,
+      })
+      expect(transaction).not.toHaveBeenCalled()
+
+      await saveThreadHandoffTicket(ticket({ ticketId: "late", expiresAt: 10 }))
+      expect((await sweepExpiredThreadHandoffTickets(20)).abortedPreparing).toBe(1)
+      expect(transaction).toHaveBeenCalled()
+    } finally {
+      transaction.mockRestore()
+    }
+  })
+
   it("keeps a frozen source locked past TTL so a late valid target acceptance proof still commits (A08)", async () => {
     await getDb().sessions.add({
       id: "session-1",

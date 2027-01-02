@@ -141,13 +141,35 @@ export async function deleteUncommittedTargetSession(
   return true
 }
 
+/** An expired ticket the sweep changes, or whose late copy it deletes. */
+function needsSweep(ticket: ThreadHandoffTicket): boolean {
+  return ticket.state === "preparing" || (ticket.state === "aborted" && ticket.role === "target")
+}
+
+/** An expired ticket that stays as it is until the other host answers. */
+function isStranded(ticket: ThreadHandoffTicket): boolean {
+  return ticket.state === "frozen" || ticket.state === "accepted"
+}
+
 export async function sweepExpiredThreadHandoffTickets(
   now: number
 ): Promise<ThreadHandoffSweepResult> {
   const db = getDb()
+  const readExpired = () => db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
+  // The write below locks the conversation and message tables, and this runs at
+  // every start: the conversation being opened waited behind it for nothing.
+  // The tickets are read again inside the lock.
+  const pending = await readExpired()
+  if (!pending.some(needsSweep)) {
+    return {
+      abortedPreparing: 0,
+      abortedFrozenSource: 0,
+      stranded: pending.filter(isStranded).length,
+    }
+  }
   const deletedSessionIds: string[] = []
   const result = await db.transaction("rw", threadHandoffDeletionTables(db), async () => {
-    const expired = await db.threadHandoffTickets.where("expiresAt").belowOrEqual(now).toArray()
+    const expired = await readExpired()
     let abortedPreparing = 0
     const abortedFrozenSource = 0
     let stranded = 0
@@ -174,7 +196,7 @@ export async function sweepExpiredThreadHandoffTickets(
         if (await deleteUncommittedTargetSession(db, ticket)) {
           deletedSessionIds.push(ticket.target.sessionId!)
         }
-      } else if (ticket.state === "frozen" || ticket.state === "accepted") {
+      } else if (isStranded(ticket)) {
         // ADR-0103 §29 / A08: NEVER unilaterally unlock a `frozen` source
         // ticket on local TTL expiry. The target may have already accepted
         // before TTL with a lost or delayed ack; unlocking the source would
