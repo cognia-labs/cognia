@@ -61,7 +61,7 @@ export function MobileChatRuntimeNotice({
           {t(
             connecting && offline
               ? "connecting"
-              : `states.${runtimeAvailabilityMessageKey(availability.state)}`
+              : gate.roomMessageKey ?? `states.${runtimeAvailabilityMessageKey(availability.state)}`
           )}
         </p>
       </div>
@@ -141,7 +141,7 @@ export function MobileChatRuntimeStrip({
           {t(
             reconnecting
               ? "connecting"
-              : `states.${runtimeAvailabilityMessageKey(availability.state)}`
+              : gate.roomMessageKey ?? `states.${runtimeAvailabilityMessageKey(availability.state)}`
           )}
         </span>
       </span>

@@ -64,6 +64,26 @@ function config(env, observeSerwist = () => {}) {
   return exports.default
 }
 
+test("local E2E static generation has the same single-worker limit as CI", () => {
+  const prod = { NODE_ENV: "production" }
+  for (const flags of [{ CI: "true" }, { NEXT_PUBLIC_E2E: "1" }]) {
+    const { experimental } = config({ ...prod, ...flags })
+    assert.equal(experimental.cpus, 1)
+    assert.equal(experimental.staticGenerationMaxConcurrency, 1)
+  }
+  assert.equal(config(prod).experimental.cpus, undefined)
+  assert.equal(config({ NODE_ENV: "development", NEXT_PUBLIC_E2E: "1" }).experimental.cpus, undefined)
+})
+
+test("automated dev windows leave the Settings button clear of the Next.js indicator", () => {
+  const dev = { NODE_ENV: "development" }
+  assert.equal(config({ ...dev, NEXT_PUBLIC_E2E: "1" }).devIndicators, false)
+  assert.equal(config({ ...dev, COGNIA_AGENT_DEBUG_SANDBOX: "/isolated" }).devIndicators, false)
+  assert.equal(config(dev).devIndicators, undefined)
+  assert.equal(config({ ...dev, TAURI_ENV_PLATFORM: "darwin" }).devIndicators, undefined)
+  assert.equal(config({ NODE_ENV: "production", NEXT_PUBLIC_E2E: "1" }).devIndicators, undefined)
+})
+
 test("mobile dev uses isolated output and same-origin assets for both bundlers", () => {
   const mobile = config({
     NODE_ENV: "development",

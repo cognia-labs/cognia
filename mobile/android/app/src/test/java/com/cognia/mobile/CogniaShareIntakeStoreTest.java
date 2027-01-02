@@ -1,14 +1,15 @@
 package com.cognia.mobile;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -63,15 +64,6 @@ public class CogniaShareIntakeStoreTest {
         return new CogniaShareIntakeStore(cache.getRoot());
     }
 
-    private static byte[] read(File file) throws IOException {
-        try (InputStream in = new FileInputStream(file)) {
-            byte[] all = new byte[(int) file.length()];
-            int offset = 0;
-            while (offset < all.length) offset += in.read(all, offset, all.length - offset);
-            return all;
-        }
-    }
-
     @Test
     public void copiesItemsUnderFixedNamesAndWritesTheManifestLast() throws Exception {
         byte[] photo = "jpeg bytes".getBytes("UTF-8");
@@ -90,7 +82,7 @@ public class CogniaShareIntakeStoreTest {
         assertEquals(photo.length, first.getLong("size"));
         File copied = new File(first.getString("path"));
         assertEquals(new File(store().dirFor(SHARE), "item-0"), copied);
-        assertTrue(Arrays.equals(photo, read(copied)));
+        assertArrayEquals(photo, Files.readAllBytes(copied.toPath()));
 
         JSONObject read = store().read(SHARE);
         assertEquals("ready", read.getString("status"));
@@ -233,5 +225,35 @@ public class CogniaShareIntakeStoreTest {
         assertEquals("Trip Receipt", read.getString("title"));
         assertEquals("Log this expense", read.getString("text"));
         assertEquals("https://example.com/receipt/1", read.getString("url"));
+    }
+
+    @Test
+    public void finishingOneShareKeepsAnIdenticalReshareAvailableAfterRestart() throws Exception {
+        String repeated = "3f2b8c1e-0000-4000-8000-000000000002";
+        String url = "https://example.org/brief?part=1&topic=a%2Bb#notes";
+        CogniaShareIntakeStore.ShareMetadata metadata =
+            new CogniaShareIntakeStore.ShareMetadata("  Release #2  ", null, url);
+        byte[] bytes = "R&D + 50%\n第二行".getBytes("UTF-8");
+        List<Fake> files = Collections.singletonList(
+            new Fake("notes.txt", "text/plain", bytes.length, bytes, false)
+        );
+        CogniaShareIntakeStore sender = store();
+        long now = System.currentTimeMillis();
+        sender.intake(SHARE, files, now - 1, metadata);
+        sender.intake(repeated, files, now, metadata);
+        sender.release(SHARE);
+
+        CogniaShareIntakeStore reopened = store();
+        List<JSONObject> pending = reopened.pending(now, Collections.emptySet());
+        assertEquals(1, pending.size());
+        assertEquals(repeated, pending.get(0).getString("shareId"));
+        assertEquals("missing", reopened.read(SHARE).getString("status"));
+        JSONObject ready = reopened.read(repeated);
+        assertEquals("ready", ready.getString("status"));
+        assertEquals("Release #2", ready.getString("title"));
+        assertEquals(url, ready.getString("url"));
+        assertFalse(ready.has("text"));
+        JSONObject item = ready.getJSONArray("items").getJSONObject(0);
+        assertArrayEquals(bytes, Files.readAllBytes(new File(item.getString("path")).toPath()));
     }
 }

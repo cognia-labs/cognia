@@ -189,20 +189,26 @@ describe("CharacterDetailSheet", () => {
     )
   })
 
-  it("deletes a non-built-in character", async () => {
+  it("closes the preview only after deleting the character and popping the editor marker", async () => {
     const onOpenChange = jest.fn()
     const onDeleted = jest.fn()
-    render(
+    const editor = (open: boolean) => (
       <CharacterDetailSheet
-        open
+        open={open}
         character={mkChar()}
         onOpenChange={onOpenChange}
         onDeleted={onDeleted}
       />
     )
+    const { rerender } = render(editor(true))
     fireEvent.click(screen.getByTestId("character-delete"))
     await waitFor(() => expect(deleteCharacterMock).toHaveBeenCalledWith("c1"))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onDeleted).not.toHaveBeenCalled()
+    rerender(editor(false))
     await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1))
+    fireEvent.popState(window)
+    expect(onDeleted).toHaveBeenCalledTimes(1)
     expect(issueLeaseMock).toHaveBeenCalledWith(["character_delete"])
     expect(callMock).toHaveBeenCalledWith("character_delete", {
       id: "c1",
@@ -231,6 +237,33 @@ describe("CharacterDetailSheet", () => {
     expect(callMock).toHaveBeenCalled()
     expect(deleteCharacterMock).not.toHaveBeenCalled()
     expect(onDeleted).not.toHaveBeenCalled()
+  })
+
+  it("does not dismiss a different preview after a late deletion", async () => {
+    const onDeleted = jest.fn()
+    const onOpenChange = jest.fn()
+    const { unmount } = render(
+      <CharacterDetailSheet
+        open
+        character={mkChar()}
+        onOpenChange={onOpenChange}
+        onDeleted={onDeleted}
+      />
+    )
+    const previousUrl = window.location.href
+    try {
+      deleteCharacterMock.mockImplementationOnce(async () => {
+        window.history.replaceState({}, "", "/discover?category=characters&item=c2")
+        return undefined
+      })
+      fireEvent.click(screen.getByTestId("character-delete"))
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      fireEvent.popState(window)
+      expect(onDeleted).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+      window.history.replaceState({}, "", previousUrl)
+    }
   })
 
   it("hides the delete button for built-in characters", () => {

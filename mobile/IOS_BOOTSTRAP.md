@@ -149,6 +149,41 @@ pnpm mobile:open:ios
 #     unlock toggled on
 ```
 
+## Native first-run test
+
+Use an Apple Silicon Mac with Rosetta and a universal iOS simulator runtime
+as described above. From the repository root, build the offline mobile
+bundle and the signed simulator app together with its XCTest runner.
+
+```bash
+pnpm mobile:sync:ios
+xcodebuild -workspace mobile/ios/App/App.xcworkspace -scheme App \
+  -configuration Debug -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath .cache/ios-ui ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build-for-testing
+node scripts/e2e/ios-simulator.mjs .cache/ios-ui
+```
+
+The last command checks the packaged files against the current mobile
+sources, creates a fresh iPhone, and deletes that device after the run.
+Use the same `NEXT_PUBLIC_*` settings for the sync and the check. Keep one
+SDK per derived data directory so the runner can select a single test plan.
+
+The UI test continues offline when prompted, sets up a standalone phone,
+checks the credential gate, opens a synthetic `cognia://share` link, saves
+an Inbox draft, and reopens it after terminating the app. It never sends
+a message. The share extension, physical-device Keychain, biometrics, and
+push notifications need separate device checks.
+
+Inspect the `.xcresult` bundle in `.cache/ios-ui/Build/Products/` for failures.
+The local command fails on a missing universal runtime. The nightly build
+uses `--allow-build-only` to report a warning and retain compile verification
+when the runner has no such runtime. The runner checks the summary and
+requires a passing `CogniaFirstRunTests/testStandaloneWorkspaceAndShareDraftSurviveRelaunch()`
+in the result tree. A boot error, skip, expected failure, missing journey
+or incomplete report fails the job.
+
 ## Notes
 
 - The **Android** equivalent of these manifest changes already lives in

@@ -143,6 +143,7 @@ export function FirstRunStep({
           than interpolation. One available card stretched across a third of
           the row read as a layout bug; a browser only ever gets one. */}
       <div
+        aria-busy={character === null}
         className={cn(
           "grid grid-cols-1 gap-3",
           CARD_GRID_COLUMNS[cards.length] ?? "sm:grid-cols-3"
@@ -154,7 +155,7 @@ export function FirstRunStep({
             <button
               key={card.id}
               type="button"
-              disabled={running !== null || blocked}
+              disabled={running !== null || blocked || character === null}
               onClick={() => void pick(card)}
               data-testid={`onboarding-card-${card.id}`}
               className="flex h-full w-full flex-col items-stretch gap-2 rounded-xl border border-transparent bg-card shadow-(--card-shadow) p-4 text-left transition-all hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 motion-safe:hover:-translate-y-0.5"

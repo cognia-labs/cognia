@@ -151,6 +151,31 @@ describe("FirstRunStep", () => {
     expect(container.querySelector(".border-t")).toBeNull()
   })
 
+  it("enables the first task as soon as the character arrives", async () => {
+    const props = {
+      shell: "web" as const,
+      capabilities: ["web"] as const,
+      modelAccess: true,
+      onChangeCharacter: jest.fn(),
+      onPick: jest.fn().mockResolvedValue(undefined),
+    }
+    const { rerender } = render(<FirstRunStep {...props} character={null} />)
+    const task = screen.getByRole("button", { name: /cards\.summarizeWeb\.title/ })
+    expect(task.closest("[aria-busy]")).toHaveAttribute("aria-busy", "true")
+    expect(task).toBeDisabled()
+    fireEvent.click(task)
+    expect(props.onPick).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("onboarding-first-run-blocked")).toBeNull()
+
+    rerender(<FirstRunStep {...props} character={character} />)
+    expect(task.closest("[aria-busy]")).toHaveAttribute("aria-busy", "false")
+    expect(task).toBeEnabled()
+    fireEvent.click(task)
+    await waitFor(() => expect(task).toBeEnabled())
+    expect(props.onPick).toHaveBeenCalledTimes(1)
+    expect(props.onPick).toHaveBeenCalledWith(expect.objectContaining({ id: "summarize-web" }))
+  })
+
   it("runs the picked card", async () => {
     const onPick = jest.fn().mockResolvedValue(undefined)
     render(

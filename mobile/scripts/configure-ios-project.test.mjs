@@ -241,31 +241,60 @@ test("linkEntitlementsInPbxproj is idempotent", () => {
   assert.equal(second.out, first.out)
 })
 
-test("the iOS crash store redacts decoded fields without corrupting JSON", {skip: process.platform !== "darwin"}, (t)=>{
-  const work=mkdtempSync(join(tmpdir(),"cognia-redact-"))
-  t.after(()=>rmSync(work,{recursive:true,force:true}))
-  // Compile the actual Foundation-only redaction methods without the iOS SDK.
-  const source=readFileSync(new URL("../ios/App/App/CogniaCrashDiagnostics.swift",import.meta.url),"utf8")
-  const methods=source.slice(source.indexOf("    private func redactJSONObject"),source.indexOf("\n}\n\nfinal class CogniaCrashCollector"))
-  const testPath=join(work,"main.swift")
-  writeFileSync(testPath,String.raw`
+test(
+  "the iOS crash store redacts decoded fields without corrupting JSON",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const work = mkdtempSync(join(tmpdir(), "cognia-redact-"))
+    t.after(() => rmSync(work, { recursive: true, force: true }))
+    const source = readFileSync(
+      new URL("../ios/App/App/CogniaCrashDiagnostics.swift", import.meta.url),
+      "utf8"
+    )
+    const start = source.indexOf("    private static let blockedContentKeys:")
+    const end = source.indexOf("\n}\n\nfinal class CogniaCrashCollector")
+    assert.ok(start >= 0 && end > start, "expected the Foundation redaction code in CogniaCrashStore")
+    const testPath = join(work, "main.swift")
+    writeFileSync(testPath, String.raw`
 import Foundation
-enum CogniaCrashError: Error { case invalidReport }
+
 struct Redaction {
-${methods}
+${source.slice(start, end)}
+
     func check() throws {
-        let input: [String: Any] = ["home": "/Users/test-person/docs", "nested": [["api_key": "private-value", "context": "text=\"ok\""]], "count": 42]
+        let nested: [String: Any] = [
+            "api_key": "private-value",
+            "sessionAccessToken": "private-value",
+            "tokenCount": 3,
+            "request-body": "private-content",
+            "context": "text=\"ok\"",
+        ]
+        var deep: Any = ["inner": "private-content"]
+        for _ in 0..<16 { deep = [deep] }
+        let input: [String: Any] = [
+            "home": "/Users/test-person/docs", "nested": [nested], "count": 42,
+            "messages": ["private-content"], "deep": deep,
+        ]
         let scrubbed = try redactJSONObject(input)
         let bytes = try JSONSerialization.data(withJSONObject: scrubbed)
         let result = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
         precondition(result["home"] as! String == "/Users/[REDACTED_USER]/docs")
         precondition(result["count"] as! Int == 42)
-        let row = (result["nested"] as! [[String: String]])[0]
-        precondition(row["api_key"] == "[REDACTED_CREDENTIAL]")
-        precondition(row["context"] == "text=\"ok\"")
+        precondition(result["messages"] == nil)
+        let row = (result["nested"] as! [[String: Any]])[0]
+        precondition(row["api_key"] as! String == "[REDACTED_CREDENTIAL]")
+        precondition(row["sessionAccessToken"] as! String == "[REDACTED_CREDENTIAL]")
+        precondition(row["tokenCount"] as! Int == 3)
+        precondition(row["request-body"] == nil)
+        precondition(row["context"] as! String == "text=\"ok\"")
+        var node = result["deep"]!
+        for _ in 1..<16 { node = (node as! [Any])[0] }
+        precondition(node as! String == "[REDACTED_CREDENTIAL]")
     }
 }
+
 try Redaction().check()
 `)
-  execFileSync("xcrun",["--sdk","macosx","swift",testPath], {stdio:"pipe"})
-})
+    execFileSync("xcrun", ["--sdk", "macosx", "swift", testPath], { stdio: "pipe", timeout: 30_000 })
+  }
+)

@@ -42,6 +42,7 @@ const PAIR_PAYLOAD = encodePairPayload({
 const mockRegisterPairPayload = jest.fn()
 const mockPairAndActivate = jest.fn().mockResolvedValue(undefined)
 const mockSwitchHost = jest.fn().mockResolvedValue(undefined)
+const mockLoadCompanionConfig = jest.fn()
 const mockRemoveHost = jest.fn().mockResolvedValue(undefined)
 const mockListHosts = jest.fn().mockResolvedValue([])
 
@@ -138,6 +139,7 @@ let clearImpl: () => Promise<void> = async () => {
 }
 jest.mock("@/lib/tauri/transport-companion", () => ({
   hydrateCompanionConfig: () => hydrateImpl(),
+  loadCompanionConfig: () => mockLoadCompanionConfig(),
   clearCompanionConfig: () => clearImpl(),
   saveCompanionConfig: async (config: unknown) => {
     window.localStorage.setItem(COMPANION_KEY, JSON.stringify(config))
@@ -187,9 +189,10 @@ jest.mock("@/lib/runtime/browser-vault", () => ({
 const pushMock = jest.fn()
 const replaceMock = jest.fn()
 const backMock = jest.fn()
+let mockRouterSearch: string | undefined
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, replace: replaceMock, back: backMock }),
-  useSearchParams: () => new URLSearchParams(window.location.search),
+  useSearchParams: () => new URLSearchParams(mockRouterSearch ?? window.location.search),
   usePathname: () => window.location.pathname,
 }))
 
@@ -302,6 +305,7 @@ beforeEach(() => {
   activeAccountIdMock = "local_acct_a"
   delete process.env.NEXT_PUBLIC_COGNIA_SERVER_URL
   window.localStorage.clear()
+  mockRouterSearch = undefined
   window.history.replaceState({}, "", "/pair")
   ;(globalThis as unknown as { fetch: jest.Mock }).fetch = jest.fn()
   pushMock.mockReset()
@@ -321,7 +325,8 @@ beforeEach(() => {
     },
   })
   mockPairAndActivate.mockReset().mockResolvedValue(undefined)
-  mockSwitchHost.mockReset().mockResolvedValue(undefined)
+  mockSwitchHost.mockReset().mockResolvedValue({ hostId: "host-backup", deviceId: "dev-backup" })
+  mockLoadCompanionConfig.mockReset().mockReturnValue(null)
   mockListHosts.mockReset().mockResolvedValue([])
   mockRemoveHost.mockReset().mockResolvedValue(undefined)
   // Default scan stub: settles fast with no hits.
@@ -493,17 +498,23 @@ describe("<PairOnboardingClient /> — coordinator", () => {
     const { rerender } = render(<PairOnboardingClient />)
     await screen.findByTestId("pair-discover-step")
     const separator = carrier === "query" ? "?" : "#"
-    act(() => {
-      window.history.replaceState({}, "", `/pair${separator}payload=${encodeURIComponent(PAIR_PAYLOAD)}`)
-      if (carrier === "fragment") window.dispatchEvent(new HashChangeEvent("hashchange"))
-    })
-    rerender(<PairOnboardingClient />)
+    const openInvite = () => {
+      act(() => {
+        window.history.replaceState({}, "", `/pair${separator}payload=${encodeURIComponent(PAIR_PAYLOAD)}`)
+        if (carrier === "fragment") window.dispatchEvent(new HashChangeEvent("hashchange"))
+      })
+      rerender(<PairOnboardingClient />)
+    }
+    openInvite()
 
     await waitFor(() => expect(mockRegisterPairPayload).toHaveBeenCalledWith(PAIR_PAYLOAD))
     await screen.findByTestId("pair-paired-step")
     expect(window.location.search).toBe("")
     expect(window.location.hash).toBe("")
     rerender(<PairOnboardingClient />)
+    openInvite()
+    expect(window.location.search).toBe("")
+    expect(window.location.hash).toBe("")
     expect(mockRegisterPairPayload).toHaveBeenCalledTimes(1)
   })
 
@@ -522,6 +533,23 @@ describe("<PairOnboardingClient /> — coordinator", () => {
     expect(await screen.findByTestId("pair-discover-step")).toBeInTheDocument()
     expect(screen.getByTestId("pair-onboarding")).toHaveAttribute("data-mode", "add")
     expect(mockPairAndActivate).not.toHaveBeenCalled()
+  })
+
+  it("tracks the recovery destination before browser history commits a navigation", async () => {
+    window.history.replaceState({}, "", "/remote-sessions")
+    mockRouterSearch = "mode=recover&state=offline"
+    const { rerender } = render(<PairOnboardingClient />)
+    expect(await screen.findByTestId("pair-recovery-context")).toBeVisible()
+    expect(screen.getByTestId("pair-onboarding")).toHaveAttribute("data-mode", "recover")
+    mockRouterSearch = "mode=recover&state=requires-grant&requiredGrant=claude.chat"
+    rerender(<PairOnboardingClient />)
+    expect(screen.getByTestId("pair-recovery-context")).toHaveTextContent("claude.chat")
+    mockRouterSearch = "mode=add"
+    rerender(<PairOnboardingClient />)
+    await waitFor(() =>
+      expect(screen.getByTestId("pair-onboarding")).toHaveAttribute("data-mode", "add")
+    )
+    expect(screen.queryByTestId("pair-recovery-context")).not.toBeInTheDocument()
   })
 
   it("recover mode renders exact missing-grant guidance", async () => {
@@ -544,7 +572,7 @@ describe("<PairOnboardingClient /> — coordinator", () => {
     expect(screen.getByTestId("pair-onboarding")).toHaveAttribute("data-mode", "recover")
   })
 
-  it("shows a localized recovery error when a saved Host switch fails", async () => {
+  it("shows a failed switch only for that recovery attempt and leaves recovery on success", async () => {
     window.history.replaceState({}, "", "/pair?mode=recover&state=offline")
     hydrateImpl = async () => ({
       targetId: "host-existing",
@@ -553,7 +581,7 @@ describe("<PairOnboardingClient /> — coordinator", () => {
       deviceId: "dev-existing",
       serverVersion: "1.0.0",
     })
-    mockListHosts.mockResolvedValueOnce([
+    mockListHosts.mockResolvedValue([
       {
         hostId: "host-backup",
         accountNamespace: "local_acct_a",
@@ -563,7 +591,7 @@ describe("<PairOnboardingClient /> — coordinator", () => {
     ])
     mockSwitchHost.mockRejectedValueOnce(new Error("offline"))
 
-    render(<PairOnboardingClient />)
+    const { rerender } = render(<PairOnboardingClient />)
 
     const switchButton = await screen.findByRole("button", { name: "recovery.switchTo" })
     await userEvent.click(switchButton)
@@ -571,6 +599,52 @@ describe("<PairOnboardingClient /> — coordinator", () => {
       expect.objectContaining({ hostId: "host-backup", force: true })
     )
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not switch: offline")
+    expect(replaceMock).not.toHaveBeenCalled()
+
+    mockRouterSearch = "mode=add"
+    rerender(<PairOnboardingClient />)
+    await waitFor(() => expect(screen.queryByTestId("pair-recovery-context")).not.toBeInTheDocument())
+    mockRouterSearch = "mode=recover&state=offline"
+    rerender(<PairOnboardingClient />)
+    const retry = await screen.findByRole("button", { name: "recovery.switchTo" })
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    mockLoadCompanionConfig.mockReturnValue({
+      targetId: "host-backup",
+      accountId: "local_acct_a",
+      baseUrl: "https://backup.local:7890",
+      deviceId: "dev-backup",
+      serverVersion: "1.0.0",
+    })
+    await userEvent.click(retry)
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/pair"))
+    expect(screen.getByTestId("pair-status")).toHaveTextContent("dev-backup")
+  })
+
+  it.each([
+    ["missing", null],
+    ["another Host", { targetId: "host-existing" }],
+    ["another device", { deviceId: "dev-other" }],
+    ["another profile", { accountId: "local_acct_b" }],
+  ] as const)("keeps recovery usable when the active binding is %s", async (_, overrides) => {
+    window.history.replaceState({}, "", "/pair?mode=recover&state=offline")
+    const backup = {
+      targetId: "host-backup",
+      deviceId: "dev-backup",
+      accountId: "local_acct_a",
+      baseUrl: "https://backup.local:7890",
+      serverVersion: "1.0.0",
+    }
+    mockListHosts.mockResolvedValue([{ hostId: backup.targetId, label: "Backup Host" }])
+    hydrateImpl = async () => ({ ...backup, targetId: "host-existing", deviceId: "dev-existing" })
+    mockLoadCompanionConfig.mockReturnValue(overrides && { ...backup, ...overrides })
+
+    render(<PairOnboardingClient />)
+    const retry = await screen.findByRole("button", { name: "recovery.switchTo" })
+    await userEvent.click(retry)
+    expect(await screen.findByRole("alert")).toHaveTextContent("switchFailed")
+    expect(retry).toBeEnabled()
+    expect(replaceMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId("pair-status")).toHaveTextContent("dev-existing")
   })
 
   it("scopes the recovery list to the signed-in account when the binding is gone", async () => {

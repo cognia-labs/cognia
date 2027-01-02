@@ -39,6 +39,17 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    testOptions {
+        managedDevices {
+            localDevices {
+                pixel7Api35 {
+                    device = "Pixel 7"
+                    apiLevel = 35
+                    systemImageSource = "aosp"
+                }
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled true

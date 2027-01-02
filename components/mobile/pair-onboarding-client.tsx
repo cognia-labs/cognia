@@ -67,7 +67,11 @@ import {
   switchCompanionHost,
 } from "@/lib/companion/host-orchestration"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
-import { hydrateCompanionConfig, type CompanionConfig } from "@/lib/tauri/transport-companion"
+import {
+  hydrateCompanionConfig,
+  loadCompanionConfig,
+  type CompanionConfig,
+} from "@/lib/tauri/transport-companion"
 import { useLanScan } from "@/hooks/connectivity/use-lan-scan"
 import type { DiscoveredServer } from "@/lib/connectivity/lan-scanner"
 import {
@@ -200,6 +204,7 @@ export function PairOnboardingClient() {
   const router = useRouter()
   const search = useSearchParams().toString()
   const t = useTranslations("mobile.pair")
+  const tSwitch = useTranslations("mobile.connectionState.switch")
   // A plain browser has no camera plugin or LAN discovery, so it lands on the
   // form where the user pastes the complete one-shot cgnp3 payload.
   const platform = usePlatform()
@@ -240,36 +245,39 @@ export function PairOnboardingClient() {
   const [recentServers] = useState<DiscoveredServer[]>(() =>
     recentServersToDiscovered(loadRecentServers())
   )
-  const [pairParams, setPairParams] = useState<PairPageParams>(() => readPairParams())
+  const [pairParams, setPairParams] = useState<PairPageParams>(() => readPairParams(search))
   const paramSelection = useMemo(
     () => resolveParamSelection(pairParams, loadRecentServers()),
     [pairParams]
   )
   const switchToParam = pairParams.switchTo
 
-  // App Router preserves this page for same-path deep links. Capture a new
-  // invitation before stripping it, retaining it when replaceState removes
-  // the secret from the URL. Reset the form so each new invitation can submit.
+  // App Router can render the destination before window.location changes.
+  // Clear each delivered link, even a duplicate. Keep the first invitation
+  // in memory so a history update cannot cancel or repeat registration.
   useEffect(() => {
-    const receiveInvitation = () => {
-      const incoming = readPairParams()
-      if (!incoming.payload || incoming.payload === pairParams.payload) return
-      setPhase({ kind: "loading" })
+    const receiveLink = () => {
+      const incoming = readPairParams(search)
+      if (incoming.payload) stripPairLinkPayload(window)
+      if (
+        incoming.mode !== pairParams.mode ||
+        incoming.switchTo !== pairParams.switchTo ||
+        (incoming.payload && incoming.payload !== pairParams.payload)
+      ) {
+        setPhase({ kind: "loading" })
+      } else if (
+        incoming.state === pairParams.state &&
+        incoming.requiredGrant === pairParams.requiredGrant
+      ) {
+        return
+      }
+      setRecoveryError(null)
       setPairParams(incoming)
     }
-    receiveInvitation()
-    window.addEventListener("hashchange", receiveInvitation)
-    return () => window.removeEventListener("hashchange", receiveInvitation)
-  }, [search, pairParams.payload])
-
-  // Spend the link the moment it is read into state. A one-shot invitation is
-  // consumed by the first registration, so leaving it in the address bar turns
-  // a refresh into "invitation already used" and parks a live secret in the
-  // user's history until it expires.
-  useEffect(() => {
-    if (!pairParams.payload || typeof window === "undefined") return
-    stripPairLinkPayload(window)
-  }, [pairParams.payload])
+    receiveLink()
+    window.addEventListener("hashchange", receiveLink)
+    return () => window.removeEventListener("hashchange", receiveLink)
+  }, [search, pairParams])
 
   useEffect(() => {
     if (pairParams.mode !== "recover") return
@@ -404,15 +412,19 @@ export function PairOnboardingClient() {
     setStep("discover")
   }, [])
 
-  const onPaired = useCallback((cfg: CompanionConfig) => {
-    setPhase({
-      kind: "paired",
-      baseUrl: cfg.baseUrl,
-      deviceId: cfg.deviceId,
-      serverVersion: cfg.serverVersion,
-    })
-    setStep("paired")
-  }, [])
+  const onPaired = useCallback(
+    (cfg: CompanionConfig) => {
+      setPhase({
+        kind: "paired",
+        baseUrl: cfg.baseUrl,
+        deviceId: cfg.deviceId,
+        serverVersion: cfg.serverVersion,
+      })
+      setStep("paired")
+      if (pairParams.mode === "recover") router.replace("/pair")
+    },
+    [pairParams.mode, router]
+  )
 
   const persistPairing = useCallback(
     async (config: CompanionConfig) => {
@@ -475,14 +487,22 @@ export function PairOnboardingClient() {
       setPendingRecoveryHostId(hostId)
       setRecoveryError(null)
       try {
-        await switchCompanionHost({
+        const host = await switchCompanionHost({
           accountId,
           hostId,
           platform: isWebHost ? "web" : "mobile",
           force: true,
         })
-        const config = await hydrateCompanionConfig()
-        if (config) onPaired(config)
+        const config = loadCompanionConfig()
+        if (
+          config?.accountId !== accountId ||
+          config.targetId !== hostId ||
+          config.deviceId !== host.deviceId
+        ) {
+          setRecoveryError(tSwitch("switchFailed"))
+          return
+        }
+        onPaired(config)
       } catch (error) {
         setRecoveryError(
           t("recovery.switchFailed", {
@@ -493,7 +513,7 @@ export function PairOnboardingClient() {
         setPendingRecoveryHostId(null)
       }
     },
-    [isWebHost, onPaired, pendingRecoveryHostId, recoveryAccountId, t]
+    [isWebHost, onPaired, pendingRecoveryHostId, recoveryAccountId, t, tSwitch]
   )
 
   // What the form is doing, reported by the step that owns the phase. Kept

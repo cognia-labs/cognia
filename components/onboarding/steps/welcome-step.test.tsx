@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -96,6 +96,35 @@ describe("WelcomeStep", () => {
     )
     expect(screen.getByTestId("onboarding-welcome-cta")).toBeDisabled()
     expect(screen.getByTestId("onboarding-welcome-customise")).toBeDisabled()
+    expect(screen.getByRole("heading", { level: 1, name: "welcome.modeTitle" })).toBeVisible()
+    expect(screen.queryByText("welcome.lede")).not.toBeInTheDocument()
+    expect(screen.getAllByRole("button", { pressed: false })).toHaveLength(2)
+  })
+
+  it("shows the committed choice and blocks either setup path while switching phone modes", async () => {
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const props = { onStart: jest.fn(), onCustomise: jest.fn(), onPickMode: () => pending }
+    const { rerender } = render(
+      <WelcomeStep shell="mobile-standalone" mode="standalone" {...props} />
+    )
+    expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("welcome.byokCta")
+    fireEvent.click(screen.getByRole("button", { name: "welcome.pairCta" }))
+    const start = screen.getByTestId("onboarding-welcome-cta")
+    const customise = screen.getByTestId("onboarding-welcome-customise")
+    expect(start).toBeDisabled()
+    expect(customise).toBeDisabled()
+    fireEvent.click(start)
+    fireEvent.click(customise)
+    expect(props.onStart).not.toHaveBeenCalled()
+    expect(props.onCustomise).not.toHaveBeenCalled()
+    rerender(<WelcomeStep shell="mobile-paired" mode="paired" {...props} />)
+    await act(async () => finish())
+    expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("welcome.pairCta")
+    expect(start).toBeEnabled()
+    expect(customise).toBeEnabled()
   })
 
   it("releases both paths once the phone has picked a mode", () => {

@@ -20,7 +20,9 @@
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		6754708A93F07C9DB3D72B47 /* CogniaAppHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD2C64C953BD183989510809 /* CogniaAppHandoff.swift */; };
 		A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */; };
+		A9A96DAD191FB9F7867F92CA /* CogniaFirstRunTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F2C2847E972A88B91E58E62 /* CogniaFirstRunTests.swift */; };
 		A9D8BD208DE885A11B8FB870 /* CogniaShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893DE78631FBCC438E2A1981 /* CogniaShareInbox.swift */; };
+		AF211EAC228BD20722A9A7FA /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4F9C85C3F7B159E4166FB718 /* Foundation.framework */; };
 		C0C91A01019F000000000001 /* CogniaCrashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C91A02019F000000000002 /* CogniaCrashDiagnostics.swift */; };
 		C0C91A03019F000000000003 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C0C91A04019F000000000004 /* PrivacyInfo.xcprivacy */; };
 		C0C91A05019F000000000005 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = C0C91A06019F000000000006 /* InfoPlist.strings */; };
@@ -29,6 +31,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		5963A389D2AE353E6BDD32AA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 504EC3031FED79650016851F;
+			remoteInfo = App;
+		};
 		DF00893A4139685681535CB9 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
@@ -55,6 +64,7 @@
 /* Begin PBXFileReference section */
 		272DF7D5401FE233DF49BFC3 /* CogniaShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CogniaShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
+		3F2C2847E972A88B91E58E62 /* CogniaFirstRunTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CogniaFirstRunTests.swift; sourceTree = "<group>"; };
 		470644966B93FBF416539E57 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4F9C85C3F7B159E4166FB718 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
@@ -66,6 +76,7 @@
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		893DE78631FBCC438E2A1981 /* CogniaShareInbox.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CogniaShareInbox.swift; sourceTree = "<group>"; };
+		9EC43870A41BDDC95A930286 /* CogniaUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CogniaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A08BFC67C0A45E86D446D932 /* CogniaShareIntake.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CogniaShareIntake.swift; sourceTree = "<group>"; };
 		AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_App.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.release.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig"; sourceTree = "<group>"; };
@@ -82,6 +93,14 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		064674454557E353CD283A07 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AF211EAC228BD20722A9A7FA /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		504EC3011FED79650016851F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -118,6 +137,7 @@
 				7F8756D8B27F46E3366F6CEA /* Pods */,
 				27E2DDA53C4D2A4D1A88CE4A /* Frameworks */,
 				8B783456BC8118F564ABF2DF /* CogniaShare */,
+				ACDB22A3991F54AA0D6053A0 /* CogniaUITests */,
 			);
 			sourceTree = "<group>";
 		};
@@ -126,6 +146,7 @@
 			children = (
 				504EC3041FED79650016851F /* App.app */,
 				272DF7D5401FE233DF49BFC3 /* CogniaShare.appex */,
+				9EC43870A41BDDC95A930286 /* CogniaUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -181,6 +202,15 @@
 			path = CogniaShare;
 			sourceTree = "<group>";
 		};
+		ACDB22A3991F54AA0D6053A0 /* CogniaUITests */ = {
+			isa = PBXGroup;
+			children = (
+				3F2C2847E972A88B91E58E62 /* CogniaFirstRunTests.swift */,
+			);
+			name = CogniaUITests;
+			path = CogniaUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -223,6 +253,24 @@
 			productReference = 272DF7D5401FE233DF49BFC3 /* CogniaShare.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		B12889F73DA6594EBCD6ADED /* CogniaUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9289951C845C6CFEAA21B64D /* Build configuration list for PBXNativeTarget "CogniaUITests" */;
+			buildPhases = (
+				E973F7A78411B99E0DD361A8 /* Sources */,
+				064674454557E353CD283A07 /* Frameworks */,
+				69ACDDC4435B070004CFFA4D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				92A9E81F5015A840F7B91E00 /* PBXTargetDependency */,
+			);
+			name = CogniaUITests;
+			productName = CogniaUITests;
+			productReference = 9EC43870A41BDDC95A930286 /* CogniaUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -236,6 +284,9 @@
 						CreatedOnToolsVersion = 9.2;
 						LastSwiftMigration = 1100;
 						ProvisioningStyle = Automatic;
+					};
+					B12889F73DA6594EBCD6ADED = {
+						TestTargetID = 504EC3031FED79650016851F;
 					};
 				};
 			};
@@ -255,6 +306,7 @@
 			targets = (
 				504EC3031FED79650016851F /* App */,
 				83E0FFE11BB1492C52570E91 /* CogniaShare */,
+				B12889F73DA6594EBCD6ADED /* CogniaUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -276,6 +328,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		63C764117B43ED5D739F560A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		69ACDDC4435B070004CFFA4D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -334,6 +393,7 @@
 				"${BUILT_PRODUCTS_DIR}/CapacitorToast/CapacitorToast.framework",
 				"${BUILT_PRODUCTS_DIR}/CapacitorVoiceRecorder/CapacitorVoiceRecorder.framework",
 				"${BUILT_PRODUCTS_DIR}/CapacitorZeroconf/CapacitorZeroconf.framework",
+				"${BUILT_PRODUCTS_DIR}/CapawesomeCapacitorAppUpdate/CapawesomeCapacitorAppUpdate.framework",
 				"${BUILT_PRODUCTS_DIR}/CapgoCapacitorNativeBiometric/CapgoCapacitorNativeBiometric.framework",
 				"${BUILT_PRODUCTS_DIR}/CapgoCapacitorNavigationBar/CapgoCapacitorNavigationBar.framework",
 				"${BUILT_PRODUCTS_DIR}/GTMSessionFetcher/GTMSessionFetcher.framework",
@@ -374,6 +434,7 @@
 				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CapacitorToast.framework",
 				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CapacitorVoiceRecorder.framework",
 				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CapacitorZeroconf.framework",
+				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CapawesomeCapacitorAppUpdate.framework",
 				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CapgoCapacitorNativeBiometric.framework",
 				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/CapgoCapacitorNavigationBar.framework",
 				"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/GTMSessionFetcher.framework",
@@ -436,6 +497,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E973F7A78411B99E0DD361A8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A9A96DAD191FB9F7867F92CA /* CogniaFirstRunTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -444,6 +513,12 @@
 			name = CogniaShare;
 			target = 83E0FFE11BB1492C52570E91 /* CogniaShare */;
 			targetProxy = DF00893A4139685681535CB9 /* PBXContainerItemProxy */;
+		};
+		92A9E81F5015A840F7B91E00 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = App;
+			target = 504EC3031FED79650016851F /* App */;
+			targetProxy = 5963A389D2AE353E6BDD32AA /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -624,6 +699,34 @@
 			};
 			name = Release;
 		};
+		962FE84B648BD30C7CFE91FB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cognia.mobile.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = App;
+			};
+			name = Debug;
+		};
+		A9F890CCB3B9476437667020 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cognia.mobile.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = App;
+			};
+			name = Release;
+		};
 		B6695910F173C063B73F5D58 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -679,6 +782,15 @@
 			buildConfigurations = (
 				504EC3171FED79650016851F /* Debug */,
 				504EC3181FED79650016851F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		9289951C845C6CFEAA21B64D /* Build configuration list for PBXNativeTarget "CogniaUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A9F890CCB3B9476437667020 /* Release */,
+				962FE84B648BD30C7CFE91FB /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

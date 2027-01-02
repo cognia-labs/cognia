@@ -53,6 +53,8 @@ PODS:
     - Capacitor
   - CapacitorZeroconf (4.0.0):
     - Capacitor
+  - CapawesomeCapacitorAppUpdate (8.1.1):
+    - Capacitor
   - CapgoCapacitorNativeBiometric (7.1.13):
     - Capacitor
   - CapgoCapacitorNavigationBar (8.2.19):
@@ -163,13 +165,14 @@ DEPENDENCIES:
   - "CapacitorNetwork (from `../../../node_modules/.pnpm/@capacitor+network@8.0.1_@capacitor+core@8.6.0/node_modules/@capacitor/network`)"
   - "CapacitorPushNotifications (from `../../../node_modules/.pnpm/@capacitor+push-notifications@8.1.3_patch_hash=9c8b89d208364b67c3942db196b74f42fe19200a_2c8c514025c4dd0e8dde3d558ec78cc9/node_modules/@capacitor/push-notifications`)"
   - "CapacitorScreenOrientation (from `../../../node_modules/.pnpm/@capacitor+screen-orientation@8.0.2_@capacitor+core@8.6.0/node_modules/@capacitor/screen-orientation`)"
-  - "CapacitorSecureStoragePlugin (from `../../../node_modules/.pnpm/capacitor-secure-storage-plugin@0.13.0_patch_hash=107761618a151e09b442053f6e7c72f39a0ab_6e23d6d41a67f1a895d520c66db2de08/node_modules/capacitor-secure-storage-plugin`)"
+  - "CapacitorSecureStoragePlugin (from `../../../node_modules/.pnpm/capacitor-secure-storage-plugin@0.13.0_patch_hash=dcd4a27beeced601e4d2ba0d191e67bb32cf9_4d2a32bb55d98c290a892fd072863461/node_modules/capacitor-secure-storage-plugin`)"
   - "CapacitorShare (from `../../../node_modules/.pnpm/@capacitor+share@8.0.3_@capacitor+core@8.6.0/node_modules/@capacitor/share`)"
   - "CapacitorSplashScreen (from `../../../node_modules/.pnpm/@capacitor+splash-screen@8.0.2_@capacitor+core@8.6.0/node_modules/@capacitor/splash-screen`)"
   - "CapacitorStatusBar (from `../../../node_modules/.pnpm/@capacitor+status-bar@8.0.4_@capacitor+core@8.6.0/node_modules/@capacitor/status-bar`)"
   - "CapacitorToast (from `../../../node_modules/.pnpm/@capacitor+toast@8.0.1_@capacitor+core@8.6.0/node_modules/@capacitor/toast`)"
   - "CapacitorVoiceRecorder (from `../../../node_modules/.pnpm/capacitor-voice-recorder@7.0.6_@capacitor+core@8.6.0_@capacitor+filesystem@8.1.5_@capacitor+core@8.6.0_/node_modules/capacitor-voice-recorder`)"
   - "CapacitorZeroconf (from `../../../node_modules/.pnpm/capacitor-zeroconf@4.0.0_patch_hash=dbd964283925c2c43e48d6cfcd77864f990874b602d48c25b88_87b91a27d8acc9268d920171b553d1d1/node_modules/capacitor-zeroconf`)"
+  - "CapawesomeCapacitorAppUpdate (from `../../../node_modules/.pnpm/@capawesome+capacitor-app-update@8.1.1_@capacitor+core@8.6.0/node_modules/@capawesome/capacitor-app-update`)"
   - "CapgoCapacitorNativeBiometric (from `../../../node_modules/.pnpm/@capgo+capacitor-native-biometric@8.9.1_patch_hash=8aed032e94ffe6e4edf67ccaf6954431b9e5_05622972a197607ad3e3eb7b14be0f67/node_modules/@capgo/capacitor-native-biometric`)"
   - "CapgoCapacitorNavigationBar (from `../../../node_modules/.pnpm/@capgo+capacitor-navigation-bar@8.2.19_@capacitor+core@8.6.0/node_modules/@capgo/capacitor-navigation-bar`)"
   - KSCrash (= 2.5.1)
@@ -234,7 +237,7 @@ EXTERNAL SOURCES:
   CapacitorScreenOrientation:
     :path: "../../../node_modules/.pnpm/@capacitor+screen-orientation@8.0.2_@capacitor+core@8.6.0/node_modules/@capacitor/screen-orientation"
   CapacitorSecureStoragePlugin:
-    :path: "../../../node_modules/.pnpm/capacitor-secure-storage-plugin@0.13.0_patch_hash=107761618a151e09b442053f6e7c72f39a0ab_6e23d6d41a67f1a895d520c66db2de08/node_modules/capacitor-secure-storage-plugin"
+    :path: "../../../node_modules/.pnpm/capacitor-secure-storage-plugin@0.13.0_patch_hash=dcd4a27beeced601e4d2ba0d191e67bb32cf9_4d2a32bb55d98c290a892fd072863461/node_modules/capacitor-secure-storage-plugin"
   CapacitorShare:
     :path: "../../../node_modules/.pnpm/@capacitor+share@8.0.3_@capacitor+core@8.6.0/node_modules/@capacitor/share"
   CapacitorSplashScreen:
@@ -247,6 +250,8 @@ EXTERNAL SOURCES:
     :path: "../../../node_modules/.pnpm/capacitor-voice-recorder@7.0.6_@capacitor+core@8.6.0_@capacitor+filesystem@8.1.5_@capacitor+core@8.6.0_/node_modules/capacitor-voice-recorder"
   CapacitorZeroconf:
     :path: "../../../node_modules/.pnpm/capacitor-zeroconf@4.0.0_patch_hash=dbd964283925c2c43e48d6cfcd77864f990874b602d48c25b88_87b91a27d8acc9268d920171b553d1d1/node_modules/capacitor-zeroconf"
+  CapawesomeCapacitorAppUpdate:
+    :path: "../../../node_modules/.pnpm/@capawesome+capacitor-app-update@8.1.1_@capacitor+core@8.6.0/node_modules/@capawesome/capacitor-app-update"
   CapgoCapacitorNativeBiometric:
     :path: "../../../node_modules/.pnpm/@capgo+capacitor-native-biometric@8.9.1_patch_hash=8aed032e94ffe6e4edf67ccaf6954431b9e5_05622972a197607ad3e3eb7b14be0f67/node_modules/@capgo/capacitor-native-biometric"
   CapgoCapacitorNavigationBar:
@@ -280,6 +285,7 @@ SPEC CHECKSUMS:
   CapacitorToast: 408036fbd702120d3adde3980b740f3c0fb60c9e
   CapacitorVoiceRecorder: 9158861be982f32d411769723a4d813d6ce46135
   CapacitorZeroconf: 32e19c259908ca1b97af27aeff25c26b8e948021
+  CapawesomeCapacitorAppUpdate: c952614bc2c82c43ec3c12c06cd8a07b60da6d53
   CapgoCapacitorNativeBiometric: c9a116d9516b3f52dd335aea6a0c5073be36fe5a
   CapgoCapacitorNavigationBar: 4a416769eb4be83fc68733b5f69ddf718422f325
   GoogleDataTransport: a24e58982ab3ba2f64d79613e027fe7f57e88539
@@ -302,6 +308,6 @@ SPEC CHECKSUMS:
   PromisesObjC: 752c3227f599e3467650e47ea36f433eeb10c273
   SwiftKeychainWrapper: 807ba1d63c33a7d0613288512399cd1eda1e470c
 
-PODFILE CHECKSUM: 83c06f651f4081ee5751d2b8696ac32c2c3bdbc7
+PODFILE CHECKSUM: 1c0b619e020ca6b4471b63d255960867977123e9
 
-COCOAPODS: 1.16.2
+COCOAPODS: 1.17.0

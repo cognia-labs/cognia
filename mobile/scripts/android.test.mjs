@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -54,6 +55,7 @@ for (const scenario of ["timeout", "early-exit", "later-exit", "abort-pending", 
         require('node:http').createServer((req, res) => {
           res.statusCode = ['timeout', 'abort-pending'].includes(mode) ? 503 : 200;
           res.end('fixture');
+          if (mode === 'abort-pending') require('node:fs').writeFileSync('pending-response', '503');
           if (mode === 'later-exit') setTimeout(() => process.exit(9), 100);
         }).listen(Number(process.argv.at(-1)), '127.0.0.1');
       `
@@ -78,16 +80,20 @@ for (const scenario of ["timeout", "early-exit", "later-exit", "abort-pending", 
           npm_execpath: script,
           COGNIA_TEST_MODE: scenario,
         },
-        { port, bundler: "webpack", timeoutMs: scenario === "timeout" ? 800 : 5000 },
+        { port, bundler: "webpack", timeoutMs: scenario === "timeout" ? 2000 : 5000 },
         controller.signal,
         () => {}
       )
       if (scenario === "abort-pending") {
-        const timer = setTimeout(() => controller.abort(new Error("test cancellation")), 400)
+        const timer = setInterval(() => {
+          if (existsSync(path.join(root, "pending-response"))) {
+            controller.abort(new Error("test cancellation"))
+          }
+        }, 25)
         try {
           await assert.rejects(pending, /test cancellation/)
         } finally {
-          clearTimeout(timer)
+          clearInterval(timer)
         }
       } else if (scenario === "timeout") {
         await assert.rejects(pending, /did not become ready.*HTTP 503/)
@@ -121,6 +127,82 @@ for (const scenario of ["timeout", "early-exit", "later-exit", "abort-pending", 
 import { transformSync } from "esbuild"
 import vm from "node:vm"
 import { readFile } from "node:fs/promises"
+
+for (const owner of ["wrapper", "compiler"]) {
+  test(
+    `mobile dev frees the port when the ${owner} leaves a worker behind`,
+    {
+      skip: process.platform === "win32",
+    },
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "cognia-dev-worker-"))
+      const port = await unusedPort()
+      const controller = new AbortController()
+      try {
+        const worker = `
+        const fs = require("node:fs")
+        const server = require("node:http").createServer((_, res) => res.writeHead(503).end())
+        server.listen(${port}, "127.0.0.1", () => {
+          fs.writeFileSync("listener.pid", String(process.pid))
+          process.send("listening")
+        })
+        setInterval(() => { if (!fs.existsSync("listener.pid")) process.exit(0) }, 50)
+        setTimeout(() => process.exit(17), 10000)
+      `
+        const start = `
+        import { spawn } from "node:child_process"
+        const child = spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], {
+          stdio: ["ignore", "inherit", "inherit", "ipc"]
+        })
+        child.once("message", () => process.exit(9))
+      `
+        const launcher = path.join(root, "scripts/build/with-plugin-artifacts.mjs")
+        await mkdir(path.dirname(launcher), { recursive: true })
+        if (owner === "wrapper") await writeFile(launcher, start)
+        else {
+          const wrapper = new URL("../../scripts/build/with-plugin-artifacts.mjs", import.meta.url)
+          const bin = path.join(root, "node_modules/next/dist/bin")
+          await mkdir(bin, { recursive: true })
+          await writeFile(path.join(bin, "next"), start)
+          await writeFile(
+            launcher,
+            `
+          import { runWithPluginArtifacts } from ${JSON.stringify(wrapper.href)}
+          const result = await runWithPluginArtifacts({
+            root: process.cwd(), args: process.argv.slice(3),
+            prepare: async () => ({ release() {} })
+          })
+          process.exitCode = result.code
+        `
+          )
+        }
+        await assert.rejects(
+          startDevServer(
+            root,
+            {
+              ...process.env,
+              NEXT_PUBLIC_PLATFORM: "mobile",
+            },
+            { port, bundler: "webpack", timeoutMs: 6000 },
+            controller.signal,
+            () => {}
+          ),
+          /stopped \(9\)/
+        )
+        const pid = Number(await readFile(path.join(root, "listener.pid"), "utf8"))
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
+        const probe = net.createServer()
+        await new Promise((resolve, reject) => {
+          probe.once("error", reject)
+          probe.listen(port, "127.0.0.1", () => probe.close(resolve))
+        })
+      } finally {
+        controller.abort()
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
+}
 
 test("options reject ambiguous or unsafe workflows", () => {
   assert.deepEqual(parseArgs(["dev"]), {
@@ -702,6 +784,79 @@ test("command runner propagates failures and aborts its own child", async () => 
   controller.abort(new Error("stop"))
   await assert.rejects(promise)
 })
+
+test("command runner decodes a large UTF-8 file list across pipe boundaries", async () => {
+  const output = await commandRunner(
+    process.execPath,
+    ["-e", "process.stdout.write('会'.repeat(200000))"],
+    {
+      capture: true,
+    }
+  )
+  assert.ok(output === "会".repeat(200000), "captured file names must stay intact")
+})
+
+function afterParentExit(program) {
+  const worker = `
+    const deadline = Date.now() + 5000
+    function check() {
+      try {
+        process.kill(Number(process.argv[1]), 0)
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error
+        ${program}
+        return
+      }
+      if (Date.now() >= deadline) throw new Error("Parent did not exit")
+      setTimeout(check, 10)
+    }
+    check()`
+  return `require("node:child_process").spawn(process.execPath, [
+    "-e", ${JSON.stringify(worker)}, String(process.pid)
+  ], { stdio: ["ignore", "inherit", "inherit"] }).unref()`
+}
+
+test("command runner drains output inherited by a subprocess after its parent exits", async () => {
+  const output = await commandRunner(
+    process.execPath,
+    ["-e", afterParentExit("process.stdout.write('result')")],
+    { capture: true, signal: AbortSignal.timeout(10_000) }
+  )
+  assert.equal(output, "result")
+})
+
+for (const owner of ["tool", "subprocess"]) {
+  test(
+    `command runner cancels a ${owner} that acknowledges SIGTERM with success`,
+    {
+      skip: process.platform === "win32",
+    },
+    async () => {
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "cognia-command-"))
+      const controller = new AbortController()
+      const tool = `const fs = require("node:fs")
+      process.once("SIGTERM", () => { fs.writeFileSync("stopped", ""); process.exit(0) })
+      fs.writeFileSync("ready", "")
+      setTimeout(() => process.exit(7), 10000)`
+      const program = owner === "tool" ? tool : afterParentExit(tool)
+      try {
+        const result = commandRunner(process.execPath, ["-e", program], {
+          cwd,
+          capture: true,
+          signal: controller.signal,
+        }).catch((error) => error)
+        for (let i = 0; i < 500 && !existsSync(path.join(cwd, "ready")); i++) await delay(10)
+        const cancellation = new Error("cancel command")
+        controller.abort(cancellation)
+        assert.equal(await result, cancellation)
+        assert.ok(existsSync(path.join(cwd, "stopped")))
+      } finally {
+        controller.abort()
+        await rm(cwd, { force: true, recursive: true })
+      }
+    }
+  )
+}
 
 function fakeDependencies(calls) {
   return {

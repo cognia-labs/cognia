@@ -78,11 +78,14 @@ export function WelcomeStep({
 
   return (
     <div className="flex flex-col gap-8" data-testid="onboarding-welcome">
-      <GuideHeading size="hero" title={t("welcome.headline")} description={t("welcome.lede")} />
+      {showModeFork ? (
+        <GuideHeading size="hero" title={t("welcome.modeTitle")} />
+      ) : (
+        <GuideHeading size="hero" title={t("welcome.headline")} description={t("welcome.lede")} />
+      )}
 
       {showModeFork && (
         <div className="flex flex-col gap-3">
-          <h2 className="text-sm font-medium">{t("welcome.modeTitle")}</h2>
           <Card
             className={mode === "standalone" ? "border-brand-action/60 bg-brand-wash" : undefined}
             data-selected={mode === "standalone"}
@@ -97,7 +100,8 @@ export function WelcomeStep({
             <CardContent>
               <Button
                 variant={mode === "standalone" ? "default" : "outline"}
-                className="w-full"
+                aria-pressed={mode === "standalone"}
+                className="w-full pointer-coarse:min-h-11"
                 disabled={pending !== null}
                 onClick={() => void run("standalone", () => onPickMode("standalone"))}
                 data-testid="onboarding-mode-standalone"
@@ -121,7 +125,8 @@ export function WelcomeStep({
             <CardContent>
               <Button
                 variant={mode === "paired" ? "default" : "outline"}
-                className="w-full"
+                aria-pressed={mode === "paired"}
+                className="w-full pointer-coarse:min-h-11"
                 disabled={pending !== null}
                 onClick={() => void run("paired", () => onPickMode("paired"))}
                 data-testid="onboarding-mode-paired"
@@ -138,10 +143,11 @@ export function WelcomeStep({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <Button
             size="lg"
+            className="pointer-coarse:min-h-11"
             // A phone must commit its runtime mode first: the mode is what
             // decides the sequence, so starting without one would build a plan
             // for a shell the user has not chosen.
-            disabled={showModeFork && !mode}
+            disabled={pending !== null || (showModeFork && !mode)}
             onClick={onStart}
             data-testid="onboarding-welcome-cta"
           >
@@ -151,8 +157,8 @@ export function WelcomeStep({
           <Button
             variant="link"
             size="sm"
-            className="h-auto p-0 text-muted-foreground"
-            disabled={showModeFork && !mode}
+            className="h-auto p-0 text-muted-foreground pointer-coarse:min-h-11"
+            disabled={pending !== null || (showModeFork && !mode)}
             onClick={onCustomise}
             data-testid="onboarding-welcome-customise"
           >
@@ -166,7 +172,7 @@ export function WelcomeStep({
           <Button
             variant="ghost"
             size="sm"
-            className="self-start text-muted-foreground"
+            className="self-start text-muted-foreground pointer-coarse:min-h-11"
             disabled={pending !== null}
             onClick={() => void run("skip", onSkipExisting)}
             data-testid="onboarding-welcome-skip"

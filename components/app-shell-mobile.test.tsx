@@ -329,11 +329,16 @@ const runtimeGateRef: {
     connecting: false,
   },
 }
+let mockRoomBlocked = false
 jest.mock("@/hooks/chat/use-chat-runtime-gate", () => ({
-  useChatRuntimeGate: () => runtimeGateRef.current,
+  useChatRuntimeGate: (command: string) =>
+    mockRoomBlocked && command === "room_send"
+      ? { ...runtimeGateRef.current, composerDisabled: true, roomMessageKey: "roomRequiresHost" }
+      : runtimeGateRef.current,
 }))
 jest.mock("@/components/mobile/shell/mobile-chat-runtime-notice", () => ({
   MobileChatRuntimeNotice: () => <div data-testid="mobile-chat-runtime-notice" />,
+  MobileChatRuntimeStrip: () => <div data-testid="mobile-chat-runtime-strip" />,
 }))
 jest.mock("@/components/mobile/shell/mobile-credential-warning", () => ({
   MobileCredentialWarning: ({
@@ -777,6 +782,7 @@ beforeEach(() => {
   channelListPropsRef.current = null
   sourceCharactersRef.current = undefined
   useDexieFirstQuery.mockClear()
+  mockRoomBlocked = false
   runtimeGateRef.current = {
     composerDisabled: false,
     availability: { state: "available", reason: "local-host" },
@@ -2063,6 +2069,28 @@ describe("<AppShellMobile />", () => {
     mediaMatches["(min-width: 36rem)"] = true
     render(<AppShellMobile />)
     expect(screen.getByTestId("mobile-no-api-key")).toHaveAttribute("data-show-label", "true")
+  })
+
+  it("keeps a read-only team welcome from creating a session, and gates the room by its row", async () => {
+    mockRoomBlocked = true
+    selectedGuild = { kind: "team", teamId: "t-1" }
+    const { rerender } = render(<AppShellMobile />)
+    expect(screen.getByTestId("chat-pane")).toHaveAttribute("data-composer-disabled", "true")
+    expect(screen.getByTestId("mobile-chat-runtime-notice")).toBeVisible()
+    await act(async () => {
+      await expect(heroSendRef.current?.("hold this")).resolves.toBe(false)
+    })
+    expect(create).not.toHaveBeenCalled()
+    expect(teamSend).not.toHaveBeenCalled()
+    selectedGuild = { kind: "dm" }
+    activeSessionId = "room"
+    sessionsRef.current = [{ id: "room", kind: "team", teamId: "t-1" } as ChatSession]
+    rerender(<AppShellMobile />)
+    expect(screen.getByTestId("chat-pane")).toHaveAttribute("data-composer-disabled", "true")
+    activeSessionId = "direct"
+    sessionsRef.current = [{ id: "direct", kind: "direct" } as ChatSession]
+    rerender(<AppShellMobile />)
+    expect(screen.getByTestId("chat-pane")).toHaveAttribute("data-composer-disabled", "false")
   })
 
   it("gates the composer on chat availability, the way the desktop workspace does", () => {

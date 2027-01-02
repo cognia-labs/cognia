@@ -153,6 +153,7 @@ export function CharacterDetailSheet({
       toast.error(t("cannotDeleteBuiltIn"))
       return
     }
+    const previewUrl = window.location.href
     setBusy(true)
     try {
       const lease = await issueHostAdminLease(["character_delete"])
@@ -163,7 +164,20 @@ export function CharacterDetailSheet({
       await deleteCharacter(character.id)
       toast.success(t("deleted"))
       onOpenChange(false)
-      onDeleted?.()
+      if (!onDeleted || window.location.href !== previewUrl) return
+      // WebKit coalesces simultaneous back() calls. Let useBackDismiss pop
+      // the editor marker before Discover closes the preview's history entry.
+      if (window.history.state?.cogniaBackDismiss === true) {
+        window.addEventListener(
+          "popstate",
+          () => {
+            if (window.location.href === previewUrl) onDeleted()
+          },
+          { once: true }
+        )
+      } else {
+        onDeleted()
+      }
     } catch (err) {
       toast.error(t("deleteFailed", { message: err instanceof Error ? err.message : String(err) }))
     } finally {

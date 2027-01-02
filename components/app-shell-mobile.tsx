@@ -276,9 +276,6 @@ export function AppShellMobile() {
   const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
 
   const { keyOk } = useCredentialStatus()
-  // Same send gate as the desktop workspace: a paired phone whose host is
-  // offline, unpaired or missing the chat grant must not offer a composer.
-  const chatRuntime = useChatRuntimeGate()
 
   const [navOpen, setNavOpen] = useState(false)
   // The drawer's rail offers the same guilds as the desktop column: DM, the
@@ -565,6 +562,8 @@ export function AppShellMobile() {
   // meanwhile must not deliver A's message into B. The desktop binds each pane
   // the same way (`paneSend`).
   const paneTeam = activeSessionId ? isTeamSessionId(activeSessionId) : false
+  const teamTarget = activeSessionId ? paneTeam : selectedGuild.kind === "team"
+  const chatRuntime = useChatRuntimeGate(teamTarget ? "room_send" : "agent_send")
   const handleSend = useCallback(
     (
       content: SendContent,
@@ -614,6 +613,7 @@ export function AppShellMobile() {
           turnMetadata
         )
       }
+      if (selectedGuild.kind === "team" && chatRuntime.composerDisabled) return false
       // What the welcome composer was set to for this conversation (ADR-0270 §7).
       const draft = await takeNewChatDraft()
       // The scope the welcome on screen was drawn for, as the desktop reads it.
@@ -634,7 +634,16 @@ export function AppShellMobile() {
         turnMetadata
       )
     },
-    [create, select, selectedGuild, setSelectedGuild, sendTo, isTeamSessionId, newChatExecution]
+    [
+      create,
+      select,
+      selectedGuild,
+      setSelectedGuild,
+      sendTo,
+      isTeamSessionId,
+      newChatExecution,
+      chatRuntime.composerDisabled,
+    ]
   )
 
   const openSettings = (tab?: string, params?: Readonly<Record<string, string>>) => {
@@ -1314,7 +1323,7 @@ export function AppShellMobile() {
                 // or a new one in the welcome's scope. A team room routes `@Name`
                 // itself and its send carries no runtime route, so the hero must
                 // not offer one there.
-                heroRouting={activeSession ? !isTeamSession : selectedGuild.kind !== "team"}
+                heroRouting={!teamTarget}
                 // A group chat's welcome names it and hides the engine (ADR-0270 §5).
                 welcomeRoomTeamId={selectedGuild.kind === "team" ? selectedGuild.teamId : undefined}
                 welcomeComposerMore={welcomeComposerMore}
@@ -1343,7 +1352,9 @@ export function AppShellMobile() {
                     />
                   ) : null
                 }
-                composerDisabledPlaceholder={tChatRuntime("strip.placeholder")}
+                composerDisabledPlaceholder={tChatRuntime(
+                  chatRuntime.roomMessageKey ? "strip.states.readOnly" : "strip.placeholder"
+                )}
                 composerDisabled={chatRuntime.composerDisabled}
                 // Same guard as the desktop: only offered when the workspace has
                 // a directory, because "Local" means nothing without one.

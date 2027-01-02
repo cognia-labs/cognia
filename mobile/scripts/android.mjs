@@ -134,42 +134,32 @@ function spawnCommand(command, args, options = {}) {
   })
 }
 
-function stopChild(child) {
-  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return
-  try {
-    if (process.platform === "win32") child.kill("SIGTERM")
-    else process.kill(-child.pid, "SIGTERM")
-  } catch (error) {
-    if (error.code !== "ESRCH") throw error
-  }
-}
-
 async function terminateChild(child) {
-  if (
-    process.platform === "win32" &&
-    child.pid &&
-    child.exitCode === null &&
-    child.signalCode === null
-  ) {
-    await commandRunner("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-      capture: true,
-    }).catch(() => stopChild(child))
+  if (!child.pid) return
+  const exited = child.exitCode !== null || child.signalCode !== null
+  if (process.platform === "win32") {
+    if (!exited)
+      await commandRunner("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        capture: true,
+      }).catch(() => child.kill("SIGTERM"))
     return
   }
-  stopChild(child)
-  for (let i = 0; i < 50 && child.exitCode === null && child.signalCode === null; i++)
-    await delay(100)
-  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return
-  if (process.platform === "win32")
-    await commandRunner("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-      capture: true,
-    }).catch(() => {})
-  else
+  const signalGroup = (signal) => {
     try {
-      process.kill(-child.pid, "SIGKILL")
+      process.kill(-child.pid, signal)
+      return true
     } catch (error) {
+      if (signal === 0 && error.code === "EPERM") return true
       if (error.code !== "ESRCH") throw error
+      return false
     }
+  }
+  if (!signalGroup("SIGTERM")) return
+  for (let i = 0; i < 50; i++) {
+    await delay(100)
+    if (!signalGroup(0)) return
+  }
+  signalGroup("SIGKILL")
 }
 
 /** Spawn a child process with abort-signal support and return captured stdout on exit code 0. */
@@ -182,22 +172,28 @@ export function commandRunner(command, args, options = {}) {
     const child = spawnCommand(command, args, options)
     let stdout = "",
       stderr = ""
-    child.stdout?.on("data", (value) => {
+    child.stdout?.setEncoding("utf8").on("data", (value) => {
       stdout += value
     })
-    child.stderr?.on("data", (value) => {
+    child.stderr?.setEncoding("utf8").on("data", (value) => {
       stderr += value
     })
     const abort = () => {
-      void terminateChild(child).catch(reject)
+      void terminateChild(child)
+        .then(() => reject(options.signal.reason), reject)
+        .finally(() => {
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+        })
     }
     options.signal?.addEventListener("abort", abort, { once: true })
     child.once("error", (error) => {
       options.signal?.removeEventListener("abort", abort)
       reject(error)
     })
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       options.signal?.removeEventListener("abort", abort)
+      if (options.signal?.aborted) return
       if (code === 0) resolve(stdout)
       else
         reject(
@@ -336,7 +332,7 @@ export async function startDevServer(root, env, options, signal, log = console.l
       "--port",
       String(options.port),
     ],
-    { cwd: root, env }
+    { cwd: root, env: { ...env, COGNIA_DEV_LAUNCHER_PID: String(process.pid) } }
   )
   let failure
   child.once("error", (error) => {
@@ -344,6 +340,9 @@ export async function startDevServer(root, env, options, signal, log = console.l
   })
   child.once("exit", (code, reason) => {
     failure ??= new Error(`Mobile dev server stopped (${reason ?? code})`)
+    void stop().catch((error) => {
+      failure = error
+    })
   })
   let stopping
   const stop = () => {

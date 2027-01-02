@@ -45,6 +45,31 @@ function gate(overrides: Partial<ChatRuntimeGate>): ChatRuntimeGate {
 }
 
 describe("<MobileChatRuntimeNotice />", () => {
+  it("offers pairing for a standalone room and names a missing room operation on a paired host", async () => {
+    const user = userEvent.setup()
+    const onNavigate = jest.fn()
+    const props = { onNavigate, onOpenSettings: jest.fn() }
+    const { rerender } = render(
+      <MobileChatRuntimeNotice {...props} gate={gate({ roomMessageKey: "roomRequiresHost" })} />
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("roomRequiresHost")
+    await user.click(screen.getByRole("button", { name: "actions.pair" }))
+    expect(onNavigate).toHaveBeenCalledWith("/pair?mode=add")
+    rerender(
+      <MobileChatRuntimeStrip
+        {...props}
+        gate={gate({
+          roomMessageKey: "roomUnavailable",
+          availability: { state: "read-only", reason: "operation-unavailable" },
+          recovery: { kind: "route", href: "/pair?mode=recover&state=incompatible" },
+        })}
+      />
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("roomUnavailable")
+    await user.click(screen.getByRole("button", { name: "strip.actions.connectionSettings" }))
+    expect(onNavigate).toHaveBeenLastCalledWith("/pair?mode=recover&state=incompatible")
+  })
+
   it("explains a pairing gap and routes to pairing", async () => {
     const user = userEvent.setup()
     const onNavigate = jest.fn()
