@@ -1118,6 +1118,7 @@
                 ? core.isStable(node, {
                     signal: actionControl.abortController.signal,
                     timeout: Math.max(0, actionControl.deadline - performance.now()),
+                    sampleWhenHidden: true,
                   })
                 : true
             )

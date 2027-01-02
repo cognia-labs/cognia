@@ -981,6 +981,33 @@ test("hands a mention request from outside its tree to the composer", async () =
   expect(insertMention).toHaveBeenCalledWith("Research Analyst")
 })
 
+test("a standalone team welcome offers pairing and refuses a stale first send before creation", async () => {
+  mockPlatform = "web"
+  mockRuntimeSnapshotRef = {
+    target: { id: "local", kind: "standalone", platform: "web" },
+    vaultState: "unlocked",
+    connectionState: "online",
+  }
+  selectedGuild = { kind: "team", teamId: "t-1" }
+  await act(async () => {
+    render(<DesktopChatWorkspace />)
+  })
+  const props = paneGroupPropsLog.at(-1) as {
+    roomRuntime: { composerDisabled: boolean; runtimeNotice: React.ReactNode }
+    onHeroSend: (text: string) => Promise<boolean>
+    composerDisabled: boolean
+  }
+  expect(props.composerDisabled).toBe(false)
+  expect(props.roomRuntime?.composerDisabled).toBe(true)
+  render(<>{props.roomRuntime.runtimeNotice}</>)
+  expect(screen.getByRole("status")).toHaveTextContent("roomRequiresHost")
+  fireEvent.click(screen.getByRole("button", { name: "actions.pair" }))
+  expect(routerPush).toHaveBeenCalledWith("/pair?mode=add")
+  await expect(props.onHeroSend("keep this")).resolves.toBe(false)
+  expect(create).not.toHaveBeenCalled()
+  expect(teamChatMock.send).not.toHaveBeenCalled()
+})
+
 test("an ordinary Web browser renders the shared chat workspace", async () => {
   mockPlatform = "web"
   await act(async () => {

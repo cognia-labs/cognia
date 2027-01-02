@@ -322,6 +322,7 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
                 >
                   <div
                     data-find-scope={desktopChrome ? true : undefined}
+                    data-workspace-row={desktopChrome ? true : undefined}
                     className={desktopChrome ? "flex min-h-0 flex-1 overflow-hidden" : "contents"}
                   >
                     {children}

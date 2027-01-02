@@ -6,7 +6,6 @@ import { useElementAxisSize } from "@/hooks/use-element-axis-size"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { useUIStore } from "@/stores/ui/ui-store"
-import { GUILD_RAIL_WIDTH_PX } from "@cognia/plugin-contract/types/shell/sidebar"
 
 jest.mock("@/hooks/use-element-axis-size", () => ({ useElementAxisSize: jest.fn(() => 0) }))
 
@@ -77,7 +76,7 @@ it("floats the dock as the row narrows and docks it again without folding the si
 
 it("releases a previous automatic fold even when the row is narrow", () => {
   useUIStore.setState({ sidebarCollapsed: true, sidebarAutoCollapsed: true })
-  useShellColumnsStore.setState({ widths: { rail: GUILD_RAIL_WIDTH_PX, sidebar: 0, dock: 0 } })
+  useShellColumnsStore.setState({ widths: { rail: 56, sidebar: 0, dock: 0 } })
   setRowWidth(1044)
   const { result } = renderHook(() => useChatRowBudget(options()))
   expect(result.current).toMatchObject({ autoFold: false, overlay: true })
@@ -96,18 +95,27 @@ it("floats the dock when the sidebar is wider than its default", () => {
   expect(result.current?.groupPx).toBe(700)
 })
 
-it("counts the icon rail beside a right-edge sidebar", () => {
+it("keeps the external right rail out of the workspace row", () => {
   useSettingsStore.setState({ settings: { sidebarSide: "right" } as never })
-  useShellColumnsStore.setState({ widths: { rail: GUILD_RAIL_WIDTH_PX, sidebar: 0, dock: 0 } })
-  // 1160 and the rail in all; open, the sidebar takes 260 and the rail itself.
+  useShellColumnsStore.setState({ widths: { rail: 56, sidebar: 0, dock: 0 } })
   setRowWidth(1160)
   const { result } = renderHook(() => useChatRowBudget(options()))
   expect(result.current).toMatchObject({ autoFold: false, groupPx: 900 })
 })
 
+it("keeps the external left rail out of the 900px chat and dock threshold", () => {
+  useShellColumnsStore.setState({ widths: { rail: 56, sidebar: 260, dock: 0 } })
+  setRowWidth(1159)
+  const { result, rerender } = renderHook(() => useChatRowBudget(options()))
+  expect(result.current).toMatchObject({ overlay: true, groupPx: 899 })
+  setRowWidth(1160)
+  rerender()
+  expect(result.current).toMatchObject({ overlay: false, groupPx: 900 })
+})
+
 it("preserves a manually collapsed sidebar through navigation", () => {
   useUIStore.setState({ sidebarCollapsed: true })
-  useShellColumnsStore.setState({ widths: { rail: GUILD_RAIL_WIDTH_PX, sidebar: 0, dock: 0 } })
+  useShellColumnsStore.setState({ widths: { rail: 56, sidebar: 0, dock: 0 } })
   setRowWidth(1100)
   const { result, unmount } = renderHook(() => useChatRowBudget(options()))
   expect(result.current).toMatchObject({ autoFold: false, overlay: false, groupPx: 1100 })

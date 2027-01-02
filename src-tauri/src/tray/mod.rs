@@ -335,6 +335,23 @@ pub fn run_native_action<R: tauri::Runtime>(
 }
 
 #[cfg(desktop)]
+fn pet_recovery_event(
+    result: Result<Option<crate::pet_window::CursorEventConfirmation>, String>,
+) -> (&'static str, &'static str) {
+    use crate::pet_window::CursorEventConfirmation::{Confirmed, Unconfirmed};
+    let outcome = match result {
+        Ok(Some(Confirmed)) => "applied",
+        Ok(Some(Unconfirmed)) => "unconfirmed",
+        Ok(None) => "absent",
+        Err(error) => {
+            log::warn!("pet: click-through recovery failed: {error}");
+            "rejected"
+        }
+    };
+    ("pet://click-through-recovery", outcome)
+}
+
+#[cfg(desktop)]
 fn apply_native<R: tauri::Runtime>(app: &tauri::AppHandle<R>, action: &str) {
     match action {
         "show" => {
@@ -413,11 +430,9 @@ fn apply_native<R: tauri::Runtime>(app: &tauri::AppHandle<R>, action: &str) {
             );
         }
         "pet-disable-click-through" => {
-            // Click-through recovery path — re-enable cursor events so a
-            // pointer-trapped overlay becomes interactive again. Routed
-            // through the shared helper so the renderer hears the
-            // `pet://state-changed` broadcast and its settings store resyncs.
-            let _ = crate::pet_window::set_pet_click_through_inner(app.app_handle(), false);
+            let result = crate::pet_window::recover_pet_click_through(app.app_handle());
+            let (event, outcome) = pet_recovery_event(result);
+            let _ = app.emit(event, outcome);
         }
         "island-toggle" => {
             // Toggle the fleet agent-monitor island (hide if visible, else
@@ -442,6 +457,22 @@ fn apply_native<R: tauri::Runtime>(app: &tauri::AppHandle<R>, action: &str) {
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pet_recovery_reports_a_distinct_outcome_even_without_a_window() {
+        use crate::pet_window::CursorEventConfirmation::{Confirmed, Unconfirmed};
+        for (result, outcome) in [
+            (Ok(Some(Confirmed)), "applied"),
+            (Ok(Some(Unconfirmed)), "unconfirmed"),
+            (Ok(None), "absent"),
+            (Err("cannot update cursor input".into()), "rejected"),
+        ] {
+            assert_eq!(
+                pet_recovery_event(result),
+                ("pet://click-through-recovery", outcome)
+            );
+        }
+    }
 
     #[test]
     fn tray_event_geometry_keeps_the_physical_monitor_lookup_point() {

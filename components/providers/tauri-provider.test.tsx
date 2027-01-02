@@ -10,6 +10,8 @@ import { render, waitFor } from "@testing-library/react"
 
 const isTauriMock = jest.fn(() => true)
 const isMainAppWindowMock = jest.fn(() => true)
+const backgroundSmokeMock = jest.fn(() => false)
+const trayHydrateMock = jest.fn(async () => undefined)
 const getLaunchCliMock = jest.fn(async () => ({
   workspacePath: undefined as string | undefined,
   newChat: false,
@@ -31,7 +33,10 @@ const onNotificationActionMock = jest.fn(async (handler: (href: string) => void)
 })
 
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
-jest.mock("@/lib/platform/window-role", () => ({ isMainAppWindow: () => isMainAppWindowMock() }))
+jest.mock("@/lib/platform/window-role", () => ({
+  isMainAppWindow: () => isMainAppWindowMock(),
+  isBackgroundSmoke: () => backgroundSmokeMock(),
+}))
 jest.mock("@/lib/tauri/cli", () => ({ getLaunchCli: () => getLaunchCliMock() }))
 jest.mock("@/lib/tauri/deep-link", () => ({ getLaunchDeepLink: () => getLaunchDeepLinkMock() }))
 const publishLogtoDeepLinkCallbackMock = jest.fn()
@@ -39,7 +44,7 @@ jest.mock("@/lib/logto/deep-link-callback", () => ({
   publishLogtoDeepLinkCallback: (route: unknown) => publishLogtoDeepLinkCallbackMock(route),
 }))
 jest.mock("@/lib/workspace/open-folder", () => ({
-  openPathAsWorkspace: (path: string) => openPathAsWorkspaceMock(path),
+  openPathAsWorkspaceWhenLoaded: (path: string) => openPathAsWorkspaceMock(path),
 }))
 jest.mock("@/lib/chat/start-session", () => ({
   startNewSession: (...args: unknown[]) => startNewSessionMock(...args),
@@ -65,7 +70,7 @@ jest.mock("@/lib/appearance/shell-sync", () => ({
   getShellColors: (...args: unknown[]) => getShellColorsMock(...args),
 }))
 jest.mock("@/lib/tray/store", () => ({
-  useTrayStore: { getState: () => ({ hydrate: jest.fn(async () => undefined) }) },
+  useTrayStore: { getState: () => ({ hydrate: trayHydrateMock }) },
 }))
 jest.mock("@/lib/tray/sync", () => ({ useSyncTrayToRust: jest.fn() }))
 jest.mock("@/lib/shortcuts/sync", () => ({ useSyncShortcutsToRust: jest.fn() }))
@@ -121,12 +126,33 @@ beforeEach(() => {
   notificationActionHandler = null
   isTauriMock.mockReturnValue(true)
   isMainAppWindowMock.mockReturnValue(true)
+  backgroundSmokeMock.mockReturnValue(false)
   getLaunchCliMock.mockResolvedValue({ workspacePath: undefined, newChat: false })
   getLaunchDeepLinkMock.mockResolvedValue([])
   startNewSessionMock.mockResolvedValue({ id: "s-new" })
 })
 
 describe("<TauriProvider /> native window background", () => {
+  it.each([false, true])(
+    "keeps tray and global shortcut work out of background smoke=%s",
+    (background) => {
+      backgroundSmokeMock.mockReturnValue(background)
+      const { useSyncTrayToRust } = jest.requireMock("@/lib/tray/sync")
+      const { useSyncShortcutsToRust } = jest.requireMock("@/lib/shortcuts/sync")
+      const { rasterizeAndRegisterTrayIcons } = jest.requireMock("@/lib/tray/icon-builder")
+      const { getByText } = render(<TauriProvider>Desktop content</TauriProvider>)
+      expect(getByText("Desktop content")).toBeInTheDocument()
+      for (const call of [
+        useSyncTrayToRust,
+        useSyncShortcutsToRust,
+        trayHydrateMock,
+        rasterizeAndRegisterTrayIcons,
+      ]) {
+        if (background) expect(call).not.toHaveBeenCalled()
+        else expect(call).toHaveBeenCalled()
+      }
+    }
+  )
   it("pushes the shell background with the theme that produced it", async () => {
     const { setWindowBackgroundColor } = jest.requireMock("@/lib/tauri/shell-window") as {
       setWindowBackgroundColor: jest.Mock

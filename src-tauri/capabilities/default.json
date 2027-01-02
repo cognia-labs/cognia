@@ -53,7 +53,6 @@
       "allow": [{ "path": "$APPDATA/backups" }, { "path": "$APPDATA/backups/**" }]
     },
     "global-shortcut:default",
-    "process:allow-restart",
     "updater:allow-check",
     "updater:allow-download",
     "updater:allow-install",

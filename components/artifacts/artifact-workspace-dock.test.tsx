@@ -1855,6 +1855,40 @@ describe("ArtifactWorkspaceDock — narrow row budget (ADR-0214 D5)", () => {
     })
   })
 
+  it("floats over the chat when boxless route wrappers separate the dock from the workspace row", async () => {
+    const { useChatRowBudget: measureBudget } = jest.requireActual<
+      typeof import("@/hooks/shell/use-chat-row-budget")
+    >("@/hooks/shell/use-chat-row-budget")
+    const row = document.createElement("div")
+    row.dataset.workspaceRow = "true"
+    row.getBoundingClientRect = () => ({ width: 968, height: 860 }) as DOMRect
+    document.body.appendChild(row)
+    act(() => useArtifactDockLayoutStore.getState().setDockCollapsed(false))
+    jest.mocked(useChatRowBudget).mockImplementation(measureBudget)
+    try {
+      render(
+        <div style={{ display: "contents" }}>
+          <div style={{ display: "contents" }}>
+            <ArtifactWorkspaceDock>
+              <div data-testid="chat" />
+            </ArtifactWorkspaceDock>
+          </div>
+        </div>,
+        { container: row }
+      )
+      expect(await screen.findByRole("dialog", { name: "Side panel" })).toHaveStyle({
+        width: "480px",
+      })
+      expect(screen.getByTestId("artifact-workspace-dock")).toHaveAttribute(
+        "data-dock-overlay",
+        "true"
+      )
+      expect(useArtifactDockLayoutStore.getState().dockCollapsed).toBe(false)
+    } finally {
+      jest.mocked(useChatRowBudget).mockImplementation(() => mockRowBudget)
+    }
+  })
+
   it("floats an open dock over the chat with a scrim when the row cannot hold it", () => {
     mockRowBudget = OVERLAY
     act(() => useArtifactDockLayoutStore.getState().setDockCollapsed(false))

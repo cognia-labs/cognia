@@ -21,6 +21,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type { OutboundJobRow, ConnectorAuditRow } from "@/lib/db/connector-types"
 import type { MobileOutboundCommand, MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
+import type { TeamDraft } from "@/lib/db/teams"
 import type { SeededWorkflowKind } from "./workflow-fixtures"
 import type { ChatPerfMediaOptions, PerfWorkload } from "./chat-perf-fixtures"
 import type { ReplayResult } from "./replay-turn"
@@ -107,6 +108,7 @@ declare global {
       sessionId?: string
     ) => Promise<Array<ExecutionRun & { events: RunEvent[] }>>
     /** Account-scoped encrypted fixtures for operator recovery checks. */
+    __cogniaE2ETelegram?: () => Promise<typeof import("./e2e-telegram").telegramFixture>
     __cogniaE2EOutbound?: {
       seed(rows: OutboundJobRow[]): Promise<void>
       read(): Promise<{ jobs: OutboundJobRow[]; audit: ConnectorAuditRow[] }>
@@ -116,7 +118,7 @@ declare global {
       role?: string
       systemPrompt?: string
     }) => Promise<string>
-    __cogniaSeedTeam?: (draft: { name: string; description?: string }) => Promise<string>
+    __cogniaSeedTeam?: (draft: TeamDraft) => Promise<string>
     /**
      * Seed a Squad definition (ADR-0169) with no bindings, so its readiness
      * card has blockers to show. Returns the team id.
@@ -133,6 +135,9 @@ declare global {
       review?: "budget_extension" | "team_recovery"
       seedActiveChild?: boolean
     }) => Promise<{ runId: string; executionRunId: string }>
+    __cogniaSeedSidebarHistory?: (
+      rows: readonly { title: string; folderId?: string }[]
+    ) => Promise<string[]>
     /**
      * Seed a conversation of `turns` user/assistant pairs and return its id.
      * Long enough to exercise the virtualized path and the timeline minimap,
@@ -147,6 +152,7 @@ declare global {
     __cogniaSeedConversation?: (draft: {
       turns: number
       title?: string
+      teamId?: string
       /** File it into this conversation folder. */
       folderId?: string
       media?: ChatPerfMediaOptions
@@ -224,13 +230,6 @@ declare global {
      */
     __cogniaE2EOpenUrl?: (url: string) => void
     __cogniaE2EOpenUrlCalls?: string[]
-    /**
-     * Wipe every persisted subscription account across all providers and
-     * clear the active-account pointer. Keyring entries survive
-     * `__cogniaResetDb` because they live outside Dexie, so subscription
-     * specs call this to keep the in-process vault clean between tests.
-     */
-    __cogniaResetSubscriptionState?: () => Promise<void>
     /**
      * E2E override consulted by `discoverCodexAuth`. When set (even to
      * `null`) the renderer skips the Rust `codex_oauth_discover` command
@@ -339,8 +338,8 @@ declare global {
       getState(): string
       getSelectedCandidateKind(): Promise<string>
       call(method: string, params?: Record<string, unknown>): Promise<unknown>
-      /** Begin collecting `event` frames into `__cogniaE2EWebRtcEvents`. */
-      subscribe(event: string): void
+      /** Resolves once the Host accepts the channel on this connection. */
+      subscribe(event: string): Promise<void>
       reconnectNow(): "started" | "busy" | "throttled" | "no-instance"
       close(): void
     }
@@ -348,7 +347,9 @@ declare global {
     __cogniaE2EWebRtcEvents?: Record<string, Array<{ seq: number; payload: unknown; at: number }>>
     /** WebRTC-only seam readiness, independent of the much larger Dexie fixture bridge. */
     __cogniaE2EWebRtcReady?: boolean
+    __cogniaE2ECpuSlowdown?: number
     __cogniaTestGlobalsReady?: boolean
+    __cogniaTestGlobalsFailure?: "account" | "plugin-runtime" | "bridge"
   }
 }
 
@@ -369,6 +370,8 @@ export function ExposeTestGlobals(): null {
         ownedConsentGate = undefined
       }
       let detachCompanionE2E = () => {}
+      let unsubscribeAccountUnlocked: (() => void) | undefined
+      delete window.__cogniaTestGlobalsFailure
 
       void (async () => {
         // Install the real-pair WebRTC seam before opening Dexie. The broader
@@ -376,14 +379,18 @@ export function ExposeTestGlobals(): null {
         // upgrade, but that unrelated database work must not block a transport-
         // only smoke test from opening a DataChannel.
         {
-          const { TransportRtc } = await import("@/lib/tauri/transport-rtc")
-          const { importSigningPrivateKey } = await import("@/lib/signaling/crypto")
+          const [{ TransportRtc }, { importSigningPrivateKey }] = await Promise.all([
+            import("@/lib/tauri/transport-rtc"),
+            import("@/lib/signaling/crypto"),
+          ])
+          if (cancelled) return
           let rtc: InstanceType<typeof TransportRtc> | null = null
           window.__cogniaE2EWebRtcEvents = {}
           window.__cogniaE2EWebRtc = {
             async connect(opts) {
               rtc?.close()
               const signalingPrivateKey = await importSigningPrivateKey(opts.signalingPrivateKeyJwk)
+              if (cancelled) throw new Error("E2E transport was unmounted")
               rtc = new TransportRtc({
                 signalingUrl: opts.signalingUrl,
                 rendezvousId: opts.rendezvousId,
@@ -407,13 +414,19 @@ export function ExposeTestGlobals(): null {
               if (!rtc) throw new Error("__cogniaE2EWebRtc: not connected")
               return rtc.call(method, params)
             },
-            subscribe(event) {
-              if (!rtc) throw new Error("__cogniaE2EWebRtc: not connected")
+            async subscribe(event) {
+              const connection = rtc
+              if (!connection) throw new Error("__cogniaE2EWebRtc: not connected")
               const log = (window.__cogniaE2EWebRtcEvents![event] ??= [])
-              rtc.subscribe(event, (payload) => {
-                const seq = rtc?.getSeqCursor()[event] ?? 0
+              const unsubscribe = connection.subscribe(event, (payload) => {
+                const seq = connection.getSeqCursor()[event] ?? 0
                 log.push({ seq, payload, at: Date.now() })
               })
+              await connection.whenSubscribed([event])
+              if (connection !== rtc || !connection.hasSubscribedChannels([event])) {
+                unsubscribe()
+                throw new Error(`WebRTC subscription not accepted for ${event}`)
+              }
             },
             reconnectNow() {
               return rtc ? rtc.reconnectNow() : "no-instance"
@@ -449,39 +462,41 @@ export function ExposeTestGlobals(): null {
           await new Promise((resolve) => window.setTimeout(resolve, 25))
         }
         if (cancelled) return
-        window.__cogniaAccountUnlocked = Boolean(useAccountStore.getState().unlockedAccountId)
-        const unsubscribeAccountUnlocked = useAccountStore.subscribe((state) => {
+        const account = useAccountStore.getState()
+        if (!account.loaded || account.loading) {
+          window.__cogniaTestGlobalsFailure = "account"
+          return
+        }
+        window.__cogniaAccountUnlocked = Boolean(account.unlockedAccountId)
+        unsubscribeAccountUnlocked = useAccountStore.subscribe((state) => {
           window.__cogniaAccountUnlocked = Boolean(state.unlockedAccountId)
         })
         const routeCaps = resolveRouteBootCapabilities(
           window.location.pathname,
           window.location.search
         )
+        const pluginRequested = isBootCapabilityRequested("plugin-runtime")
         const routeNeedsPluginRuntime =
-          getBootProfile() === "eager" ||
-          isBootCapabilityRequested("plugin-runtime") ||
-          routeCaps.length > 0
-        if (useAccountStore.getState().unlockedAccountId && routeNeedsPluginRuntime) {
-          const pluginDeadline = Date.now() + 20_000
-          while (
-            window.__cogniaPluginRuntimeReady !== true &&
-            !cancelled &&
-            Date.now() < pluginDeadline
-          ) {
-            await new Promise((resolve) => window.setTimeout(resolve, 25))
-          }
-        } else {
-          while (window.__cogniaPluginRuntimeReady === false && !cancelled) {
-            await new Promise((resolve) => window.setTimeout(resolve, 25))
-          }
+          getBootProfile() === "eager" || pluginRequested || routeCaps.length > 0
+        const waitingForPlugin = () =>
+          window.__cogniaPluginRuntimeReady === false ||
+          (account.unlockedAccountId &&
+            routeNeedsPluginRuntime &&
+            window.__cogniaPluginRuntimeReady !== true)
+        const pluginDeadline = Date.now() + (window.__cogniaE2ECpuSlowdown === 4 ? 80_000 : 20_000)
+        while (!cancelled && waitingForPlugin() && Date.now() < pluginDeadline) {
+          const started = pluginRequested || window.__cogniaPluginRuntimeReady === false
+          if (started && !isBootCapabilityRequested("plugin-runtime")) break
+          await new Promise((resolve) => window.setTimeout(resolve, 25))
         }
-        if (cancelled) {
-          unsubscribeAccountUnlocked()
+        if (cancelled) return
+        if (waitingForPlugin()) {
+          window.__cogniaTestGlobalsFailure = "plugin-runtime"
           return
         }
 
         const [
-          { __resetDbForTesting, getDb, whenSeeded, activateAccountDatabase },
+          { __resetDbForTesting, getDb, whenSeeded, activateAccountDatabase, captureDatabaseScope },
           // Route through the transport module, NOT companionStorage() directly:
           // the transport's hot path reads a module-level in-memory cache that
           // only saveCompanionConfig/clearCompanionConfig update. A raw storage
@@ -491,12 +506,16 @@ export function ExposeTestGlobals(): null {
           { buildWorkflowFixture },
           transportModule,
           { desktop },
+          { useProjectStore },
+          { createE2EIssueFixtures },
         ] = await Promise.all([
           import("@/lib/db/schema"),
           import("@/lib/tauri/transport-companion"),
           import("./workflow-fixtures"),
           import("@/lib/tauri/transport-instance"),
           import("@/lib/automation/client"),
+          import("@/stores/project/project-store"),
+          import("./issue-fixtures"),
         ])
 
         if (cancelled) return
@@ -563,7 +582,8 @@ export function ExposeTestGlobals(): null {
           },
         }
         window.__cogniaE2ERestartLocalTransport = async (options) => {
-          if (cancelled || restartInFlight || !window.__TAURI_INTERNALS__) return false
+          if (cancelled || restartInFlight) return false
+          if (!("__TAURI_INTERNALS__" in window) || !window.__TAURI_INTERNALS__) return false
           restartInFlight = true
           try {
             const { getActiveRemoteTransport, RoutingTransport } =
@@ -761,6 +781,7 @@ export function ExposeTestGlobals(): null {
           }))
         }
 
+        window.__cogniaE2ETelegram = async () => (await import("./e2e-telegram")).telegramFixture
         window.__cogniaE2EOutbound = {
           async seed(rows) {
             await getDb().outboundQueue.bulkPut(rows)
@@ -784,21 +805,49 @@ export function ExposeTestGlobals(): null {
           return c.id
         }
 
-        const { useProjectStore } = await import("@/stores/project/project-store")
-        window.__cogniaE2EIssues = (await import("./issue-fixtures")).createE2EIssueFixtures({
+        window.__cogniaE2EIssues = createE2EIssueFixtures({
           activeWorkspaceId: () => useProjectStore.getState().activeProjectId,
         })
 
+        window.__cogniaSeedSidebarHistory = async (rows) => {
+          const last = rows.at(-1)
+          if (!last) return []
+          const scope = { ...captureDatabaseScope(), db: getDb() }
+          const [{ createSession }, { newRowId }] = await Promise.all([
+            import("@/lib/db/sessions"),
+            import("@/lib/db/row-id"),
+          ])
+          const newest = await createSession(
+            { title: last.title, folderId: last.folderId, programmaticCreator: "dev-fixture" },
+            scope
+          )
+          const history = rows.slice(0, -1).map(({ title, folderId }, index) => {
+            const time = newest.createdAt - (rows.length - 1 - index)
+            return {
+              ...newest,
+              id: newRowId("s", time),
+              title,
+              folderId,
+              createdAt: time,
+              updatedAt: time,
+            }
+          })
+          scope.assertActive()
+          if (history.length) await scope.db.sessions.bulkAdd(history)
+          scope.assertActive()
+          return [...history.map((row) => row.id), newest.id]
+        }
+
         window.__cogniaSeedConversation = async (draft) => {
-          const { assignSessionToFolder, createSession } = await import("@/lib/db/sessions")
-          const { persistMessages } = await import("@/lib/db/messages")
+          const { createSession } = await import("@/lib/db/sessions")
           const { buildPerfConversation, createNoiseImageDataUrl, measurePerfWorkload } =
             await import("./chat-perf-fixtures")
           const session = await createSession({
             title: draft.title ?? "Anchors spec",
+            ...(draft.folderId ? { folderId: draft.folderId } : {}),
+            ...(draft.teamId ? { kind: "team" as const, teamId: draft.teamId } : {}),
             programmaticCreator: "dev-fixture",
           })
-          if (draft.folderId) await assignSessionToFolder(session.id, draft.folderId)
           const longEdge = draft.media?.imageLongEdge ?? 1568
           const { messages } = buildPerfConversation({
             sessionId: session.id,
@@ -807,7 +856,10 @@ export function ExposeTestGlobals(): null {
             makeImage: (index) => createNoiseImageDataUrl(longEdge, index + 1),
             baseTime: Date.now(),
           })
-          await persistMessages(session.id, messages as never)
+          if (messages.length > 0) {
+            const { persistMessages } = await import("@/lib/db/messages")
+            await persistMessages(session.id, messages as never)
+          }
           return {
             sessionId: session.id,
             messageIds: messages.map((m) => m.id),
@@ -928,11 +980,7 @@ export function ExposeTestGlobals(): null {
 
         window.__cogniaSeedTeam = async (draft) => {
           const { createTeam } = await import("@/lib/db/teams")
-          const t = await createTeam({
-            name: draft.name,
-            description: draft.description ?? "",
-          } as Parameters<typeof createTeam>[0])
-          return t.id
+          return (await createTeam(draft)).id
         }
 
         window.__cogniaSeedSquad = async (draft) => {
@@ -1363,40 +1411,10 @@ export function ExposeTestGlobals(): null {
           await useSettingsStore.getState().save(patch as SavePatch)
         }
 
-        // Subscription cleanup helper — wipes every per-provider account in the
-        // OS keyring. Specs call this from `beforeEach` (after the Dexie reset)
-        // so each test sees an empty vault even though the keyring sits outside
-        // of Dexie's transactional reset.
         window.__cogniaE2EOpenUrlCalls = []
         window.__cogniaE2EOpenUrl = (url) => {
           window.__cogniaE2EOpenUrlCalls!.push(url)
         }
-        window.__cogniaResetSubscriptionState = async () => {
-          const { listAccounts, deleteAccount, setActiveAccount } =
-            await import("@/lib/subscription/core/transport")
-          const { ALL_PROVIDER_IDS } =
-            await import("@cognia/plugin-contract/types/subscription/index")
-          for (const provider of ALL_PROVIDER_IDS) {
-            try {
-              await setActiveAccount(provider, null)
-            } catch {
-              // best-effort — provider may have no active pointer yet
-            }
-            try {
-              const accounts = await listAccounts(provider)
-              for (const acct of accounts) {
-                try {
-                  await deleteAccount(provider, acct.id)
-                } catch {
-                  // best-effort
-                }
-              }
-            } catch {
-              // best-effort — provider may not be initialized
-            }
-          }
-        }
-
         // Rehydrate any previously-set mock base URLs so a navigation that
         // re-mounts the bridge doesn't drop the configuration.
         try {
@@ -1410,11 +1428,15 @@ export function ExposeTestGlobals(): null {
           window.__cogniaTestGlobalsReady = true
         }
       })().catch((err) => {
+        if (cancelled) return
+        window.__cogniaTestGlobalsFailure = "bridge"
         console.error("expose-test-globals failed to wire", err)
       })
 
       return () => {
         cancelled = true
+        unsubscribeAccountUnlocked?.()
+        delete window.__cogniaTestGlobalsFailure
         detachCompanionE2E()
         delete window.__cogniaE2EAutomation
         delete window.__cogniaE2ERegionPicker
@@ -1427,8 +1449,10 @@ export function ExposeTestGlobals(): null {
         delete window.__cogniaReadSessions
         delete window.__cogniaReadExecutionRuns
         delete window.__cogniaE2EOutbound
+        delete window.__cogniaE2ETelegram
         delete window.__cogniaSeedCharacter
         delete window.__cogniaSeedConversation
+        delete window.__cogniaSeedSidebarHistory
         delete window.__cogniaStreamReply
         delete window.__cogniaSeedPlan
         delete window.__cogniaSeedTeam
@@ -1449,7 +1473,6 @@ export function ExposeTestGlobals(): null {
         delete window.__cogniaSetSettings
         delete window.__cogniaE2EOpenUrl
         delete window.__cogniaE2EOpenUrlCalls
-        delete window.__cogniaResetSubscriptionState
         delete window.__cogniaE2ECodexDiscovery
         delete window.__cogniaE2EOcrMock
         delete window.__cogniaE2EIssues

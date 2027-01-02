@@ -13,7 +13,7 @@ type AutomationCore = {
   receivesEvents: (element: Element) => boolean
   isStable: (
     element: Element,
-    options?: { signal?: AbortSignal; timeout?: number }
+    options?: { signal?: AbortSignal; timeout?: number; sampleWhenHidden?: boolean }
   ) => Promise<boolean>
   isEditable: (element: Element) => boolean
   setValue: (element: Element, value: string, append?: boolean) => void
@@ -208,6 +208,49 @@ test("a stability deadline releases a frame that never arrives", async () => {
   } finally {
     request.mockRestore()
     cancel.mockRestore()
+    jest.useRealTimers()
+  }
+})
+
+test("only opted-in hidden windows sample layout with suspended frames and still reject movement", async () => {
+  jest.useFakeTimers()
+  const hidden = jest.spyOn(document, "hidden", "get").mockReturnValue(true)
+  const frames = jest.spyOn(window, "requestAnimationFrame").mockReturnValue(42)
+  document.body.innerHTML = "<button>Test</button>"
+  const button = document.querySelector("button")!
+  try {
+    const api = core()
+    const options = { sampleWhenHidden: true, timeout: 1000 }
+    const stable = api.isStable(button, options)
+    const ordinary = api.isStable(button, { timeout: 1000 })
+    jest.advanceTimersByTime(1000)
+    await expect(stable).resolves.toBe(true)
+    await expect(ordinary).resolves.toBe(false)
+
+    hidden.mockReturnValue(false)
+    const moving = api.isStable(button, options)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event("visibilitychange"))
+    jest.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(1, 0, 20, 20))
+    jest.advanceTimersByTime(100)
+    await expect(moving).resolves.toBe(false)
+
+    const restored = api.isStable(button, options)
+    jest.advanceTimersByTime(16)
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event("visibilitychange"))
+    jest.advanceTimersByTime(1000)
+    await expect(restored).resolves.toBe(false)
+
+    hidden.mockReturnValue(true)
+    const controller = new AbortController()
+    const stopped = api.isStable(button, { ...options, signal: controller.signal })
+    controller.abort()
+    await expect(stopped).resolves.toBe(false)
+    expect(jest.getTimerCount()).toBe(0)
+  } finally {
+    frames.mockRestore()
+    hidden.mockRestore()
     jest.useRealTimers()
   }
 })

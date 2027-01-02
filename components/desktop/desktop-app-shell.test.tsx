@@ -710,6 +710,9 @@ describe("navigation rail placement", () => {
     renderShell()
     const rail = screen.getByTestId("guild-rail-stub")
     expect(rail.parentElement?.[position]).toBe(rail)
+    const row = screen.getByTestId("route-content").closest("[data-workspace-row]")
+    expect(row).toHaveClass("flex", "flex-1")
+    expect(row).not.toContainElement(rail)
   })
 })
 

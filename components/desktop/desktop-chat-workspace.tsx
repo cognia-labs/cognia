@@ -105,12 +105,8 @@ export function DesktopChatWorkspace() {
   }, [workspaceT])
   // Whether the composer can send, and the notice + recovery route when it
   // cannot — the same gate the phone shell uses, so the two cannot drift.
-  const {
-    availability: chatAvailability,
-    composerDisabled,
-    recovery: runtimeRecovery,
-    connecting: runtimeConnecting,
-  } = useChatRuntimeGate()
+  const chatRuntime = useChatRuntimeGate()
+  const roomRuntime = useChatRuntimeGate("room_send")
   // Two independent reasons to load every workspace's conversations: grouping
   // BY workspace, and a search told to reach them. Binding the second to the
   // first is what used to make "can I find this chat?" depend on how the list
@@ -431,10 +427,12 @@ export function DesktopChatWorkspace() {
       // not in the list yet, and misreading it as a direct chat would route its
       // send / close through the wrong hook.
       const s =
-        (activeSession?.id === sid ? activeSession : null) ?? sessions.find((x) => x.id === sid)
+        (activeSession?.id === sid ? activeSession : null) ??
+        paneSessions?.find((x) => x.id === sid) ??
+        sessions.find((x) => x.id === sid)
       return s?.kind === "team" && Boolean(s.teamId)
     },
-    [sessions, activeSession]
+    [sessions, activeSession, paneSessions]
   )
 
   // Workspace Trust: bump a nonce on each send so the trust gate can lazily
@@ -637,6 +635,7 @@ export function DesktopChatWorkspace() {
       // Quick-start respects the selected guild, same as the welcome CTA. A
       // bare `create()` auto-applies the default preset, so a direct
       // quick-start needs no character pick.
+      if (selectedGuild.kind === "team" && roomRuntime.composerDisabled) return false
       // What the welcome composer was set to for this conversation (ADR-0270 §7).
       const draft = await takeNewChatDraft()
       if (selectedGuild.kind === "team") {
@@ -675,6 +674,7 @@ export function DesktopChatWorkspace() {
       create,
       selectedGuild,
       createTeamConversation,
+      roomRuntime.composerDisabled,
       resolveNewChatExecution,
     ]
   )
@@ -733,6 +733,56 @@ export function DesktopChatWorkspace() {
     },
     [pickWelcomeCharacter]
   )
+
+  function runtimeNotice(gate: typeof chatRuntime) {
+    const {
+      availability: chatAvailability,
+      composerDisabled,
+      recovery: runtimeRecovery,
+      connecting: runtimeConnecting,
+    } = gate
+    return composerDisabled ? (
+      <div
+        className="flex flex-wrap items-center gap-3 rounded-xl border border-border/70 bg-muted/20 p-4 text-sm"
+        role="status"
+        data-testid="chat-runtime-notice"
+      >
+        <div className="min-w-0 flex-1 basis-56">
+          <p className="font-medium">
+            {runtimeT(chatAvailability.state === "offline" ? "connectionTitle" : "title")}
+          </p>
+          <p className="text-muted-foreground">
+            {runtimeT(
+              runtimeConnecting && chatAvailability.state === "offline"
+                ? "connecting"
+                : (gate.roomMessageKey ??
+                    `states.${runtimeAvailabilityMessageKey(chatAvailability.state)}`)
+            )}
+          </p>
+        </div>
+        {runtimeRecovery.kind !== "none" ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              if (runtimeRecovery.kind === "route") {
+                router.push(runtimeRecovery.href)
+              } else if (runtimeRecovery.kind === "local-settings") {
+                openSettings(runtimeRecovery.section)
+              }
+            }}
+          >
+            {runtimeT(
+              chatAvailability.state === "requires-pairing"
+                ? "actions.pair"
+                : "actions.connectionSettings"
+            )}
+          </Button>
+        ) : null}
+      </div>
+    ) : null
+  }
 
   // The conversation sidebar takes the same edge as the nav rail
   // (`settings.sidebarSide`), so the two chat columns stay together. Built
@@ -845,51 +895,13 @@ export function DesktopChatWorkspace() {
                     welcomeComposerMore={welcomeComposerMore}
                     welcomeExtras={welcomeExtras}
                     composerRef={composerRef}
-                    runtimeNotice={
-                      composerDisabled ? (
-                        <div
-                          className="flex flex-wrap items-center gap-3 rounded-xl border border-border/70 bg-muted/20 p-4 text-sm"
-                          role="status"
-                          data-testid="chat-runtime-notice"
-                        >
-                          <div className="min-w-0 flex-1 basis-56">
-                            <p className="font-medium">
-                              {runtimeT(
-                                chatAvailability.state === "offline" ? "connectionTitle" : "title"
-                              )}
-                            </p>
-                            <p className="text-muted-foreground">
-                              {runtimeT(
-                                runtimeConnecting && chatAvailability.state === "offline"
-                                  ? "connecting"
-                                  : `states.${runtimeAvailabilityMessageKey(chatAvailability.state)}`
-                              )}
-                            </p>
-                          </div>
-                          {runtimeRecovery.kind !== "none" ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => {
-                                if (runtimeRecovery.kind === "route") {
-                                  router.push(runtimeRecovery.href)
-                                } else if (runtimeRecovery.kind === "local-settings") {
-                                  openSettings(runtimeRecovery.section)
-                                }
-                              }}
-                            >
-                              {runtimeT(
-                                chatAvailability.state === "requires-pairing"
-                                  ? "actions.pair"
-                                  : "actions.connectionSettings"
-                              )}
-                            </Button>
-                          ) : null}
-                        </div>
-                      ) : null
-                    }
-                    composerDisabled={composerDisabled}
+                    runtimeNotice={runtimeNotice(chatRuntime)}
+                    composerDisabled={chatRuntime.composerDisabled}
+                    roomRuntime={{
+                      composerDisabled: roomRuntime.composerDisabled,
+                      runtimeNotice: runtimeNotice(roomRuntime),
+                      composerDisabledPlaceholder: runtimeT("strip.states.readOnly"),
+                    }}
                   />
                   {/* Reports the missing-model notice to every pane's welcome
                       (ADR-0270 amendment A1); renders nothing. */}

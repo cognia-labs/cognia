@@ -12,6 +12,9 @@ use tauri::{App, Emitter, Manager};
 /// builder's handler in `lib.rs` (delegates to `ShortcutRegistry::dispatch`).
 #[cfg(all(desktop, not(any(target_os = "android", target_os = "ios"))))]
 pub(crate) fn shortcuts(app: &App) {
+    if crate::window_behavior::background_smoke() {
+        return;
+    }
     let registry = app
         .state::<std::sync::Arc<crate::shortcuts::ShortcutRegistry>>()
         .inner()
@@ -34,6 +37,9 @@ pub(crate) fn region_picker(app: &App) {
 pub(crate) fn deep_links(app: &App) {
     use tauri_plugin_deep_link::DeepLinkExt;
 
+    if crate::window_behavior::background_smoke() {
+        return;
+    }
     #[cfg(any(target_os = "linux", all(debug_assertions, target_os = "windows")))]
     {
         if let Err(e) = app.deep_link().register_all() {
@@ -68,6 +74,9 @@ pub(crate) fn cli_matches(app: &App) {
 /// subscribes to.
 #[cfg(desktop)]
 pub(crate) fn menu_and_tray(app: &App) {
+    if crate::window_behavior::background_smoke() {
+        return;
+    }
     if let Err(e) = crate::menu::install(app) {
         log::warn!("failed to install application menu: {e}");
     }

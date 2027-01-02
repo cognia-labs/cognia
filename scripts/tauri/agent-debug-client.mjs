@@ -35,6 +35,14 @@ const budget = (options, fallback) => {
     throw new TypeError("timeout must be between 0 and 120000 milliseconds")
   return { ...options, _deadline: options._deadline ?? performance.now() + Math.max(1, timeout) }
 }
+async function waitForNextPoll(options, interval = 100) {
+  options.signal?.throwIfAborted()
+  const left = remaining(options, 0)
+  if (left <= 0) return false
+  await sleep(Math.min(interval, left), options.signal)
+  options.signal?.throwIfAborted()
+  return left > interval && remaining(options, 0) > 0
+}
 const preDispatchErrors = new Set([
   "not_found",
   "not_attached",
@@ -358,37 +366,11 @@ export class TauriLocator {
     return payload.locator.nodes
   }
 
-  async _resolve({
-    strict = true,
-    timeout = this.page.defaultTimeout,
-    visible = false,
-    enabled = false,
-    editable = false,
-  } = {}) {
-    const deadline = Date.now() + timeout
-    let lastNodes = []
-    do {
-      const allNodes = await this._nodes({ includeHidden: true })
-      if (strict && this.index === null && allNodes.length > 1) {
-        throw new Error(
-          `strict locator resolved to ${allNodes.length} elements: ${JSON.stringify(this.query)}`
-        )
-      }
-      lastNodes = allNodes
-      const node = lastNodes[0]
-      if (
-        node &&
-        (!visible || node.visible) &&
-        (!enabled || !node.disabled) &&
-        (!editable || node.editable)
-      )
-        return node
-      if (Date.now() >= deadline) break
-      await sleep(100)
-    } while (true)
-    throw new TauriDebugTimeoutError(
-      `locator timed out after ${timeout}ms: ${JSON.stringify(this.query)}; last count: ${lastNodes.length}`
-    )
+  async _stateFlag(property, options) {
+    const [node] = await this._nodes({ ...options, strict: true })
+    if (!node)
+      throw new TauriDebugTimeoutError(`locator matched no element: ${JSON.stringify(this.query)}`)
+    return Boolean(node[property])
   }
 
   async _atomic(operation, name, args = {}, options = {}, requirements = {}) {
@@ -511,7 +493,9 @@ export class TauriLocator {
       try {
         return await this._atomic("action", action, args, options, requirements)
       } catch (error) {
-        lastError = error
+        if (lastError && error instanceof TauriDebugTimeoutError) {
+          error.message += ` (previous ${action} check: ${lastError.code})`
+        }
         if (
           !(error instanceof TauriDebugLocatorError) ||
           !error.retryable ||
@@ -519,6 +503,7 @@ export class TauriLocator {
           !preDispatchErrors.has(error.code)
         )
           throw error
+        lastError = error
         if (remaining(options, timeout) <= 0)
           throw new TauriDebugTimeoutError(
             `locator action ${action} timed out after ${timeout}ms: ${error.message}`
@@ -685,8 +670,8 @@ export class TauriLocator {
     return this._act("setInputFiles", { files: payload }, options, { enabled: true })
   }
 
-  async count() {
-    return this._collection("count")
+  async count(options) {
+    return this._collection("count", options)
   }
   async all() {
     if (this.index !== null) return (await this.count()) === 0 ? [] : [this]
@@ -699,17 +684,21 @@ export class TauriLocator {
     return this._collection("allInnerTexts")
   }
 
-  async _collection(name) {
-    await this.page._ensureLocatorQuery(this.query, this.predicates)
-    const payload = await this.page._post("/api/dev/agent/locator", {
-      window: this.page.windowLabel,
-      query: this.query,
-      index: this.index,
-      filters: this.predicates,
-      operation: "query",
-      strict: false,
-      args: { collection: name },
-    })
+  async _collection(name, options = {}) {
+    await this.page._ensureLocatorQuery(this.query, this.predicates, options)
+    const payload = await this.page._post(
+      "/api/dev/agent/locator",
+      {
+        window: this.page.windowLabel,
+        query: this.query,
+        index: this.index,
+        filters: this.predicates,
+        operation: "query",
+        strict: false,
+        args: { collection: name },
+      },
+      options
+    )
     const result = payload.locator
     if (!result?.ok)
       throw new TauriDebugLocatorError(
@@ -776,15 +765,9 @@ export class TauriLocator {
         throw options.signal.reason || new Error("locator.waitForFunction aborted")
       lastValue = await this.evaluate(pageFunction, arg, options)
       if (lastValue) return lastValue
-      if (remaining(options, timeout) <= 0) break
-      await sleep(
-        Math.min(
-          typeof options.polling === "number" ? options.polling : 100,
-          remaining(options, timeout)
-        ),
-        options.signal
-      )
-    } while (true)
+    } while (
+      await waitForNextPoll(options, typeof options.polling === "number" ? options.polling : 100)
+    )
     throw new TauriDebugTimeoutError(
       `locator.waitForFunction timed out after ${timeout}ms; last value: ${JSON.stringify(lastValue)}`
     )
@@ -794,26 +777,26 @@ export class TauriLocator {
     return this._inspect("ariaSnapshot", { options }, options)
   }
 
-  async isVisible() {
-    return Boolean((await this._nodes({ strict: true }))[0]?.visible)
+  async isVisible(options) {
+    return Boolean((await this._nodes({ ...options, strict: true }))[0]?.visible)
   }
-  async isHidden() {
-    return !(await this.isVisible())
+  async isHidden(options) {
+    return !(await this.isVisible(options))
   }
-  async isEnabled() {
-    return !(await this.isDisabled())
+  async isEnabled(options) {
+    return !(await this.isDisabled(options))
   }
-  async isDisabled() {
-    return Boolean((await this._resolve({ timeout: 0 })).disabled)
+  isDisabled(options) {
+    return this._stateFlag("disabled", options)
   }
-  async isEditable() {
-    return Boolean((await this._resolve({ timeout: 0 })).editable)
+  isEditable(options) {
+    return this._stateFlag("editable", options)
   }
-  async isChecked() {
-    return Boolean((await this._resolve({ timeout: 0 })).checked)
+  isChecked(options) {
+    return this._stateFlag("checked", options)
   }
-  async isFocused() {
-    return Boolean((await this._resolve({ timeout: 0 })).focused)
+  isFocused(options) {
+    return this._stateFlag("focused", options)
   }
 
   async waitFor(options = {}) {
@@ -836,9 +819,7 @@ export class TauriLocator {
         (state === "hidden" && !visible)
       )
         return
-      if (remaining(options, timeout) <= 0) break
-      await sleep(Math.min(100, remaining(options, timeout)), options.signal)
-    } while (true)
+    } while (await waitForNextPoll(options))
     throw new TauriDebugTimeoutError(
       `locator.waitFor(${state}) timed out after ${timeout}ms; last count: ${lastCount}`
     )
@@ -1421,9 +1402,7 @@ export class TauriPage {
           throw error
         lastError = error
       }
-      if (remaining(options, timeout) <= 0) break
-      await sleep(Math.min(100, remaining(options, timeout)), options.signal)
-    } while (true)
+    } while (await waitForNextPoll(options))
     throw new TauriDebugTimeoutError(
       `page.waitForRenderer timed out after ${timeout}ms${lastError ? `: ${lastError.message}` : ""}`
     )
@@ -1459,13 +1438,13 @@ export class TauriPage {
     return payload.value
   }
 
-  url() {
-    if (this._clientSession) return this._typedHelper("url")
-    return this.evaluate(() => location.href)
+  url(options) {
+    if (this._clientSession) return this._typedHelper("url", [], options)
+    return this.evaluate(() => location.href, undefined, options)
   }
-  title() {
-    if (this._clientSession) return this._typedHelper("title")
-    return this.evaluate(() => document.title)
+  title(options) {
+    if (this._clientSession) return this._typedHelper("title", [], options)
+    return this.evaluate(() => document.title, undefined, options)
   }
   content() {
     if (this._clientSession) return this._typedHelper("content")
@@ -1584,9 +1563,7 @@ export class TauriPage {
           await this.waitForLoadState(options.waitUntil || "load", options)
           return
         }
-        if (remaining(options, this.defaultTimeout) <= 0) break
-        await sleep(Math.min(100, remaining(options, this.defaultTimeout)), options.signal)
-      } while (true)
+      } while (await waitForNextPoll(options))
       throw new TauriDebugTimeoutError(`page.waitForURL timed out: ${pattern}`)
     }
     // Strings are exact URLs. Use a RegExp for partial matching.
@@ -1611,15 +1588,9 @@ export class TauriPage {
     do {
       lastValue = await this.evaluate(pageFunction, arg, options)
       if (lastValue) return lastValue
-      if (remaining(options, timeout) <= 0) break
-      await sleep(
-        Math.min(
-          typeof options.polling === "number" ? options.polling : 100,
-          remaining(options, timeout)
-        ),
-        options.signal
-      )
-    } while (true)
+    } while (
+      await waitForNextPoll(options, typeof options.polling === "number" ? options.polling : 100)
+    )
     throw new TauriDebugTimeoutError(
       `page.waitForFunction timed out after ${timeout}ms; last value: ${JSON.stringify(lastValue)}`
     )
@@ -1633,16 +1604,24 @@ export class TauriPage {
     do {
       if (options.signal?.aborted)
         throw options.signal.reason || new Error(`page.waitForLoadState(${state}) aborted`)
-      const health = await this._pageState(options)
-      const documentChanged = health.documentId !== options.previousDocumentId
-      const urlChanged = health.url !== options.previousUrl
+      const health = await this._pageState(options).catch((error) => {
+        if (
+          !documentError(error) ||
+          (!options.requireNewDocument && !options.requireNavigation) ||
+          this._pinnedDocument
+        )
+          throw error
+        return null
+      })
+      const documentChanged = health?.documentId !== options.previousDocumentId
+      const urlChanged = health?.url !== options.previousUrl
       const navigationSettled = options.requireNewDocument
         ? documentChanged
         : !options.requireNavigation || documentChanged || urlChanged
       const domReady =
         state === "domcontentloaded"
-          ? ["interactive", "complete"].includes(health.readyState)
-          : health.readyState === "complete"
+          ? ["interactive", "complete"].includes(health?.readyState)
+          : health?.readyState === "complete"
       if (state !== "networkidle" && navigationSettled && domReady) return
       if (
         state === "networkidle" &&
@@ -1653,9 +1632,7 @@ export class TauriPage {
         idleSince ??= performance.now()
         if (performance.now() - idleSince >= 500) return
       } else idleSince = null
-      if (remaining(options, timeout) <= 0) break
-      await sleep(Math.min(100, remaining(options, timeout)), options.signal)
-    } while (true)
+    } while (await waitForNextPoll(options))
     throw new TauriDebugTimeoutError(`page.waitForLoadState(${state}) timed out after ${timeout}ms`)
   }
 
@@ -1854,18 +1831,17 @@ export class TauriPage {
   get targetWindow() {
     return this.windowLabel
   }
-  async listWindows() {
-    return (await this._request("/api/dev/agent/windows")).windows
+  async listWindows(options = {}) {
+    return (await this._request("/api/dev/agent/windows", options)).windows
   }
   async waitForWindow(predicate, options = {}) {
+    options = budget(options, this.defaultTimeout)
     const timeout = options.timeout ?? this.defaultTimeout
-    const deadline = Date.now() + timeout
     do {
-      const match = (await this.listWindows()).find(predicate)
+      const match = (await this.listWindows(options)).find(predicate)
+      options.signal?.throwIfAborted()
       if (match) return this.window(match.label)
-      if (Date.now() >= deadline) break
-      await sleep(50)
-    } while (true)
+    } while (await waitForNextPoll(options, 50))
     throw new Error(`waitForWindow: no matching window within ${timeout}ms`)
   }
   async close() {
@@ -1874,19 +1850,18 @@ export class TauriPage {
   }
 }
 
-async function pollAssertion(read, predicate, timeout) {
-  const deadline = Date.now() + timeout
+async function pollAssertion(read, predicate, timeout, signal) {
+  const scope = budget({ timeout, signal }, timeout)
   let value
   do {
+    signal?.throwIfAborted()
     try {
-      value = await read()
-      if (predicate(value)) return { pass: true, value }
+      value = await read(scope)
+      if (!signal?.aborted && predicate(value)) return { pass: true, value }
     } catch (error) {
       value = error
     }
-    if (Date.now() >= deadline) break
-    await sleep(100)
-  } while (true)
+  } while (await waitForNextPoll(scope))
   return { pass: false, value }
 }
 
@@ -1897,7 +1872,8 @@ function assertionApi(subject, negated = false) {
     const result = await pollAssertion(
       read,
       (value) => (negated ? !predicate(value) : predicate(value)),
-      timeout
+      timeout,
+      options.signal
     )
     if (!result.pass)
       throw new Error(
@@ -1909,23 +1885,23 @@ function assertionApi(subject, negated = false) {
       return assertionApi(subject, !negated)
     },
     toBeVisible: (options) =>
-      run("toBeVisible", () => subject.isVisible(), Boolean, "visible", options),
+      run("toBeVisible", (scope) => subject.isVisible(scope), Boolean, "visible", options),
     toBeHidden: (options) =>
-      run("toBeHidden", () => subject.isHidden(), Boolean, "hidden", options),
+      run("toBeHidden", (scope) => subject.isHidden(scope), Boolean, "hidden", options),
     toBeEnabled: (options) =>
-      run("toBeEnabled", () => subject.isEnabled(), Boolean, "enabled", options),
+      run("toBeEnabled", (scope) => subject.isEnabled(scope), Boolean, "enabled", options),
     toBeDisabled: (options) =>
-      run("toBeDisabled", () => subject.isDisabled(), Boolean, "disabled", options),
+      run("toBeDisabled", (scope) => subject.isDisabled(scope), Boolean, "disabled", options),
     toBeEditable: (options) =>
-      run("toBeEditable", () => subject.isEditable(), Boolean, "editable", options),
+      run("toBeEditable", (scope) => subject.isEditable(scope), Boolean, "editable", options),
     toBeChecked: (options) =>
-      run("toBeChecked", () => subject.isChecked(), Boolean, "checked", options),
+      run("toBeChecked", (scope) => subject.isChecked(scope), Boolean, "checked", options),
     toBeFocused: (options) =>
-      run("toBeFocused", () => subject.isFocused(), Boolean, "focused", options),
+      run("toBeFocused", (scope) => subject.isFocused(scope), Boolean, "focused", options),
     toBeAttached: (options) =>
       run(
         "toBeAttached",
-        () => subject.count(),
+        (scope) => subject.count(scope),
         (value) => value > 0,
         "attached",
         options
@@ -1933,11 +1909,12 @@ function assertionApi(subject, negated = false) {
     toBeEmpty: (options) =>
       run(
         "toBeEmpty",
-        async () => {
+        async (scope) => {
           try {
-            return await subject.inputValue()
+            return await subject.inputValue(scope)
           } catch {
-            return (await subject.textContent()) ?? ""
+            scope.signal?.throwIfAborted()
+            return (await subject.textContent(scope)) ?? ""
           }
         },
         (value) => String(value).trim() === "",
@@ -1947,7 +1924,7 @@ function assertionApi(subject, negated = false) {
     toHaveCount: (expected, options) =>
       run(
         "toHaveCount",
-        () => subject.count(),
+        (scope) => subject.count(scope),
         (value) => value === expected,
         expected,
         options
@@ -1955,7 +1932,7 @@ function assertionApi(subject, negated = false) {
     toContainText: (expected, options) =>
       run(
         "toContainText",
-        () => subject.textContent(),
+        (scope) => subject.textContent(scope),
         (value) => matches(value, expected),
         expected,
         options
@@ -1963,7 +1940,7 @@ function assertionApi(subject, negated = false) {
     toHaveText: (expected, options) =>
       run(
         "toHaveText",
-        () => subject.textContent(),
+        (scope) => subject.textContent(scope),
         (value) => matches(value, expected, true),
         expected,
         options
@@ -1971,7 +1948,7 @@ function assertionApi(subject, negated = false) {
     toHaveValue: (expected, options) =>
       run(
         "toHaveValue",
-        () => subject.inputValue(),
+        (scope) => subject.inputValue(scope),
         (value) => matches(value, expected, true),
         expected,
         options
@@ -1979,7 +1956,7 @@ function assertionApi(subject, negated = false) {
     toHaveAttribute: (name, expected, options) =>
       run(
         "toHaveAttribute",
-        () => subject.getAttribute(name),
+        (scope) => subject.getAttribute(name, scope),
         (value) => matches(value, expected, true),
         `${name}=${expected}`,
         options
@@ -1987,7 +1964,7 @@ function assertionApi(subject, negated = false) {
     toHaveClass: (expected, options) =>
       run(
         "toHaveClass",
-        () => subject.getAttribute("class"),
+        (scope) => subject.getAttribute("class", scope),
         (value) => matches(value, expected, true),
         `class=${expected}`,
         options
@@ -1995,7 +1972,7 @@ function assertionApi(subject, negated = false) {
     toHaveId: (expected, options) =>
       run(
         "toHaveId",
-        () => subject.getAttribute("id"),
+        (scope) => subject.getAttribute("id", scope),
         (value) => matches(value, expected, true),
         `id=${expected}`,
         options
@@ -2003,7 +1980,7 @@ function assertionApi(subject, negated = false) {
     toHaveCSS: (property, expected, options) =>
       run(
         "toHaveCSS",
-        () => subject.getComputedStyle(property),
+        (scope) => subject.getComputedStyle(property, scope),
         (value) => matches(value, expected, true),
         `${property}=${expected}`,
         options
@@ -2011,7 +1988,7 @@ function assertionApi(subject, negated = false) {
     toHaveURL: (expected, options) =>
       run(
         "toHaveURL",
-        () => subject.url(),
+        (scope) => subject.url(scope),
         (value) => matches(value, expected, true),
         expected,
         options
@@ -2019,7 +1996,7 @@ function assertionApi(subject, negated = false) {
     toHaveTitle: (expected, options) =>
       run(
         "toHaveTitle",
-        () => subject.title(),
+        (scope) => subject.title(scope),
         (value) => matches(value, expected, true),
         expected,
         options
@@ -2087,7 +2064,7 @@ export class TauriClientSession {
     this.defaultTimeout = defaultTimeout
     this.lease = lease && { ...lease }
     this.closed = false
-    this._identityCheck = null
+    this._verifiedHealth = null
     this._workflowScopes = new Set()
   }
   toJSON() {
@@ -2101,30 +2078,29 @@ export class TauriClientSession {
   }
   async verifyIdentity(options = {}) {
     if (this.closed) throw new TauriDebugSessionError("session_closed", "session is closed")
-    if (!this._identityCheck) {
-      this._identityCheck = request(
-        `/api/dev/agent/health?nativeOnly=true&window=${encodeURIComponent(this.windows[0])}`,
-        {
-          endpoint: this.endpoint,
-          fetchImpl: this.fetchImpl,
-          timeout: options.timeout ?? this.defaultTimeout,
-          signal: options.signal,
-        }
-      )
-        .then((health) => {
-          try {
-            reconcileDebugSession(this.endpoint.debugSession, health, this.endpoint)
-          } catch (error) {
-            throw new TauriDebugSessionError("debug_session_mismatch", error.message, error)
-          }
-          return health
-        })
-        .catch((error) => {
-          this._identityCheck = null
-          throw error
-        })
+    options.signal?.throwIfAborted()
+    if (this._verifiedHealth) return this._verifiedHealth
+    const timeout = remaining(options, this.defaultTimeout)
+    if (timeout <= 0)
+      throw new TauriDebugTimeoutError("operation deadline exceeded before session verification")
+    const health = await request(
+      `/api/dev/agent/health?nativeOnly=true&window=${encodeURIComponent(this.windows[0])}`,
+      {
+        endpoint: this.endpoint,
+        fetchImpl: this.fetchImpl,
+        timeout,
+        signal: options.signal,
+      }
+    )
+    options.signal?.throwIfAborted()
+    if (this.closed) throw new TauriDebugSessionError("session_closed", "session is closed")
+    try {
+      reconcileDebugSession(this.endpoint.debugSession, health, this.endpoint)
+    } catch (error) {
+      throw new TauriDebugSessionError("debug_session_mismatch", error.message, error)
     }
-    return this._identityCheck
+    this._verifiedHealth = health
+    return health
   }
   page(window = this.windows[0]) {
     if (this.closed || !this.windows.includes(window))

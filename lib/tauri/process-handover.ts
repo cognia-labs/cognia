@@ -26,10 +26,10 @@ async function announce(plan: Record<string, unknown>): Promise<void> {
 }
 
 /** Restart the app. Persistent processes go on, and the next start takes them back. */
-export async function relaunchKeepingProcesses(relaunch: () => Promise<void>): Promise<void> {
+export async function relaunchKeepingProcesses(): Promise<void> {
   await announce({ kind: "restart" })
   try {
-    await relaunch()
+    await invoke("app_restart")
   } catch (error) {
     // The app is still here, so its next end is an ordinary quit.
     await announce({ kind: "cancelRestart" })

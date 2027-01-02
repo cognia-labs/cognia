@@ -1,6 +1,17 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { EventEmitter } from "node:events"
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -14,6 +25,7 @@ import {
   editorPrepareCommand,
   isDevLaunch,
   resolveBeforeDevCommand,
+  runPnpmScript,
   runTauri,
   withDefaultFeatures,
   withFailFastDev,
@@ -94,6 +106,31 @@ if [ "$1" = "$FAIL" ]; then exit 13; fi
     assert.match(await readFile(log, "utf8"), /sidecar:tauri:stage\n$/)
   }
 )
+
+test("Windows Tauri suppresses pnpm command windows only for background tests", async () => {
+  for (const [env, expected] of [
+    [{ COGNIA_AGENT_DEBUG_BACKGROUND: "1" }, true],
+    [{}, false],
+  ]) {
+    let launched
+    await runPnpmScript("plugin-node:prepare", {
+      cwd: root,
+      env,
+      platform: "win32",
+      spawnChild: (command, args, options) => {
+        launched = { command, args, windowsHide: options.windowsHide }
+        const child = new EventEmitter()
+        queueMicrotask(() => child.emit("close", 0, null))
+        return child
+      },
+    })
+    assert.deepEqual(launched, {
+      command: "pnpm.cmd",
+      args: ["run", "plugin-node:prepare"],
+      windowsHide: expected,
+    })
+  }
+})
 
 test("checks the configured frontend port before Tauri's readiness probe", () => {
   assert.equal(devPreparePort(["dev"], root), 3000)
@@ -196,12 +233,53 @@ test("pnpm tauri:dev:nowatch keeps the frontend live but never restarts the app"
   assert.deepEqual(withFailFastDev(["dev", "--no-watch"]), ["dev", "--no-watch"])
 })
 
+// The shutdown deadline must exclude contention on the app's Cargo workspace
+// and plugin staging lock. Run both wrappers with the installed Tauri CLI.
+async function createLifecycleProject(directory) {
+  const access = path.join(directory, ".cache/plugin-artifact-access")
+  for (const dir of [
+    access,
+    "scripts/dev",
+    "scripts/build",
+    "src-tauri/src",
+    "node_modules/@tauri-apps",
+  ]) {
+    await mkdir(path.resolve(directory, dir), { recursive: true })
+  }
+  for (const script of ["scripts/dev/tauri.mjs", "scripts/build/run-tauri-system-node.mjs"]) {
+    await copyFile(path.join(root, script), path.join(directory, script))
+  }
+  for (const file of [
+    "node_modules/@tauri-apps/cli",
+    "scripts/dev/free-port.mjs",
+    "scripts/dev/ensure-cognia-cli.mjs",
+    "scripts/build/with-plugin-artifacts.mjs",
+  ]) {
+    await symlink(path.join(root, file), path.join(directory, file))
+  }
+  await writeFile(path.join(directory, "package.json"), '{"private":true}')
+  await copyFile(
+    path.join(root, "src-tauri/tauri.conf.json"),
+    path.join(directory, "src-tauri/tauri.conf.json")
+  )
+  await writeFile(
+    path.join(directory, "src-tauri/Cargo.toml"),
+    '[package]\nname="lifecycle"\nversion="0.1.0"\nedition="2021"\n'
+  )
+  await writeFile(path.join(directory, "src-tauri/src/main.rs"), "fn main() {}\n")
+  const lease = { root: directory, artifactSha256: "a".repeat(64), mobile: false }
+  await writeFile(path.join(access, "receipt.json"), JSON.stringify(lease))
+  return JSON.stringify(lease)
+}
+
 for (const entry of ["./tauri.mjs", "../build/run-tauri-system-node.mjs"])
   test(
     `${entry} stops beforeDevCommand after a watched Rust compilation failure`,
     { skip: process.platform === "win32", timeout: 15_000 },
     async (t) => {
-      const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "cognia-tauri-lifecycle-"))
+      const fixtureRoot = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), "cognia-tauri-lifecycle-"))
+      )
       const frontendPath = path.join(fixtureRoot, "frontend.mjs")
       const runnerPath = path.join(fixtureRoot, "runner.mjs")
       const configPath = path.join(fixtureRoot, "tauri.override.json")
@@ -217,6 +295,7 @@ for (const entry of ["./tauri.mjs", "../build/run-tauri-system-node.mjs"])
         await rm(fixtureRoot, { recursive: true, force: true })
       })
 
+      const lease = await createLifecycleProject(fixtureRoot)
       await writeFile(
         frontendPath,
         `import http from "node:http"
@@ -229,8 +308,10 @@ process.on("SIGINT", () => server.close(() => process.exit(0)))
       await writeFile(
         runnerPath,
         `#!/usr/bin/env node
+const response = await fetch("http://127.0.0.1:${port}", { signal: AbortSignal.timeout(3000) })
+if (await response.text() !== "ready") throw new Error("Wrong beforeDevCommand server")
 process.stderr.write("error: could not compile cognia-next due to 1 previous error\\n")
-setTimeout(() => process.exit(101), 100)
+process.exitCode = 101
 `
       )
       await chmod(runnerPath, 0o755)
@@ -251,7 +332,7 @@ setTimeout(() => process.exit(101), 100)
       wrapper = spawn(
         process.execPath,
         [
-          fileURLToPath(new URL(entry, import.meta.url)),
+          path.resolve(fixtureRoot, "scripts/dev", entry),
           "dev",
           "--runner",
           runnerPath,
@@ -259,11 +340,9 @@ setTimeout(() => process.exit(101), 100)
           configPath,
         ],
         {
-          cwd: root,
+          cwd: fixtureRoot,
           detached: true,
-          // The wrapper warms the plugin-author CLI before a dev launch; the
-          // fixture exercises the lifecycle only.
-          env: { ...process.env, COGNIA_SKIP_CLI_BUILD: "1" },
+          env: { ...process.env, COGNIA_SKIP_CLI_BUILD: "1", COGNIA_PLUGIN_ACTIVE_LEASE: lease },
           stdio: ["ignore", "pipe", "pipe"],
         }
       )
@@ -275,17 +354,19 @@ setTimeout(() => process.exit(101), 100)
         wrapper.once("close", (code, signal) => resolve({ code, signal }))
       })
 
+      let timer
       const timeout = new Promise((_, reject) => {
-        const timer = setTimeout(
+        timer = setTimeout(
           () => reject(new Error(`Tauri wrapper did not exit.\n${output}`)),
           10_000
         )
         timer.unref()
       })
-      const result = await Promise.race([closed, timeout])
+      const result = await Promise.race([closed, timeout]).finally(() => clearTimeout(timer))
 
       assert.equal(result.code, 101, output)
       assert.equal(result.signal, null, output)
+      assert.match(output, /error: could not compile cognia-next/)
       assert.equal(await canConnect(port), false, output)
     }
   )
@@ -370,10 +451,10 @@ test("the desktop terminal host shares every cargo unit with tauri dev", async (
   }
 })
 
-test("the real dev chain pre-builds every cargo helper ahead of the frontend wait", async () => {
+test("the real dev chain warms native helpers and the bundled runtime before the frontend wait", async () => {
   const scripts = devPrepareScripts(["dev"], root)
 
-  assert.deepEqual(scripts, ["desktop:helpers:dev"])
+  assert.deepEqual(scripts, ["desktop:helpers:dev", "plugin-node:prepare"])
   assert.deepEqual(
     devPrepareScripts(["dev", "--config", "src-tauri/tauri.agent-debug.conf.json"], root),
     scripts
@@ -384,6 +465,13 @@ test("the real dev chain pre-builds every cargo helper ahead of the frontend wai
     "cargo build -p cognia-terminal -p cognia-exec-sandbox -p cognia-bootstrap-agent --bin cognia-terminal-host --bin cognia-external-agent-launcher --bin cognia-bootstrap"
   )
   assert.deepEqual(devPrepareScripts(["dev", "--", "--profile", "dev-full"], root), scripts)
+  assert.deepEqual(devPrepareScripts(["dev", "--target", "x86_64-apple-darwin"], root), [
+    "desktop:helpers:dev",
+  ])
+  const config = JSON.stringify({
+    build: { beforeDevCommand: "pnpm desktop:helpers:dev && pnpm dev" },
+  })
+  assert.deepEqual(devPrepareScripts(["dev", "--config", config], root), ["desktop:helpers:dev"])
 })
 
 test("warms native helpers only for a dev launch", () => {

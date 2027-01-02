@@ -584,12 +584,12 @@ function ArtifactWorkspaceDockShell({
   /**
    * The chat row's width budget (ADR-0214, D5): when the window cannot hold
    * the chat's minimum beside the dock's floor, the dock floats over the chat
-   * and preserves the sidebar's visibility. The row is this host's parent — the
-   * element the conversation sidebar shares with it.
+   * and preserves the sidebar's visibility. SurfaceAvailabilityBoundary can
+   * switch its wrappers to display: contents without remounting this dock.
    */
   const [row, setRow] = useState<HTMLElement | null>(null)
   const bindRoot = useCallback((element: HTMLDivElement | null) => {
-    setRow(element?.parentElement ?? null)
+    setRow(element?.closest<HTMLElement>("[data-workspace-row]") ?? element?.parentElement ?? null)
   }, [])
   const budget = useChatRowBudget({
     row: isDesktopDock ? row : null,

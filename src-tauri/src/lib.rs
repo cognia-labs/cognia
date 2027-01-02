@@ -345,6 +345,23 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default().manage(shutdown::ExitState::default());
 
+    #[cfg(all(desktop, feature = "agent-debug"))]
+    if window_behavior::background_smoke() {
+        builder = builder
+            .manage(agent_debug::SmokeFocus::default())
+            .on_window_event(|window, event| {
+                window.state::<agent_debug::SmokeFocus>().observe(event);
+            });
+        // Install before each document starts, even if the host-mode IPC read would fail.
+        builder = builder.append_invoke_initialization_script(
+            ";Object.defineProperty(window,'__COGNIA_BACKGROUND_SMOKE__',{value:true});",
+        );
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.activate_ignoring_other_apps(false);
+        }
+    }
+
     // single-instance MUST be registered first per Tauri docs. When a duplicate
     // launch is attempted, focus the existing window and forward args/cwd. The
     // `deep-link` cargo feature also forwards URL args so the running instance
@@ -356,7 +373,10 @@ pub fn run() {
             // A login entry firing while the app already runs is not the
             // user asking for the window.
             let at_login = window_behavior::launched_at_login(&args);
-            if let Some(window) = app.get_webview_window("main").filter(|_| !at_login) {
+            if let Some(window) = app
+                .get_webview_window("main")
+                .filter(|_| !at_login && !window_behavior::background_smoke())
+            {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
@@ -454,10 +474,9 @@ pub fn run() {
         });
     }
 
-    builder
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -1876,6 +1895,8 @@ pub fn run() {
             automation::commands::automation_kill_switch,
             automation::commands::automation_consent_respond,
             automation::commands::automation_consent_pending,
+            #[cfg(debug_assertions)]
+            automation::commands::automation_e2e_consent_probe,
             automation::commands::automation_ask_person,
             // ADR-0153 — the desktop operator answers a paired device's
             // escalation from their own screen. The `_rpc` arms in
@@ -2184,6 +2205,8 @@ pub fn run() {
             // Native document parsing (liteparse / PDFium) — feature-gated;
             // the default build answers `unsupported` and TS falls back.
             parse::parse_document_native,
+            // Restart after an update, once everything has ended.
+            shutdown::app_restart,
             // Performance panel — process/runtime/span sampling + hotspots.
             perf::commands::perf_snapshot,
             perf::commands::perf_open_lease,
@@ -2204,11 +2227,20 @@ pub fn run() {
         // keeps only the last closure handed to `Builder::setup`).
         .setup(startup::run)
         .build(application_context())
-        .expect("error while building tauri application")
-        .run(|app, event| {
-            window_behavior::handle_run_event(app, &event);
-            shutdown::handle_run_event(app, event);
-        });
+        .expect("error while building tauri application");
+    #[cfg(all(feature = "agent-debug", target_os = "macos"))]
+    let app = {
+        let mut app = app;
+        if window_behavior::background_smoke() {
+            // Wry also requests activation when it creates a hidden WKWebView.
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
+    app.run(|app, event| {
+        window_behavior::handle_run_event(app, &event);
+        shutdown::handle_run_event(app, event);
+    });
 }
 
 #[cfg(test)]
@@ -2273,7 +2305,9 @@ mod tests {
     fn exit_cleanup_keeps_the_ui_event_loop_available() {
         let source = include_str!("lib.rs").split("#[cfg(test)]").next().unwrap();
         assert!(source.contains("shutdown::handle_run_event"));
-        assert!(!source.contains("block_on(process_registry::teardown"));
+        for source in [source, include_str!("shutdown.rs")] {
+            assert!(!source.contains("block_on("), "the main thread must stay free");
+        }
     }
 
     #[test]
@@ -2480,7 +2514,7 @@ mod tests {
     /// silently regress into a runtime "not allowed. Command not found".
     #[test]
     fn every_registered_command_is_granted_by_the_app_acl() {
-        let source = include_str!("lib.rs");
+        let source = include_str!("lib.rs").replace("#[cfg(debug_assertions)]", "");
         let grant = include_str!("../permissions/all-app-commands.toml");
 
         let marker = ["generate_handler!", "["].concat();
@@ -2492,6 +2526,8 @@ mod tests {
             .find(']')
             .expect("generate_handler! block is terminated");
         let block = &source[start..start + end];
+        assert!(block.contains("automation::commands::automation_e2e_consent_probe,"));
+        assert!(block.contains("perf::commands::perf_open_trace_dir,"));
 
         let mut registered = 0usize;
         let mut missing: Vec<&str> = Vec::new();

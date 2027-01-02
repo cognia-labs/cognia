@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import process from "node:process"
 import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { fileURLToPath } from "node:url"
 import { createHash, randomUUID } from "node:crypto"
 import { createServer } from "node:net"
@@ -19,8 +20,8 @@ export const DEFAULT_LAUNCH_TIMEOUT_MS = 1_200_000
 export const AGENT_DEBUG_TAURI_CONFIG = "src-tauri/tauri.agent-debug.conf.json"
 /** Read by `cognia_core::sandbox_home` in the `agent-debug` desktop build. */
 export const SANDBOX_ENV = "COGNIA_AGENT_DEBUG_SANDBOX"
-const NATIVE_SMOKE_FILE = "cognia-native-automation-smoke.html"
-const NATIVE_SMOKE_HTML =
+export const NATIVE_SMOKE_FILE = "cognia-native-automation-smoke.html"
+export const NATIVE_SMOKE_HTML =
   '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cognia native automation verification</title><body><main><h1>Native automation verification</h1><p>Local test document for the current Tauri backend.</p></main></body></html>\n'
 
 function smokeFileOwner(stat) {
@@ -97,7 +98,7 @@ export function nativeSmokeUrl(devUrl) {
 /** The OS owns this mutex: a dead launcher cannot leave a stale file lock. */
 export async function withLifecycleLock(
   callback,
-  { workspace = REPO_ROOT, timeout = DEFAULT_LAUNCH_TIMEOUT_MS, signal } = {}
+  { workspace = REPO_ROOT, timeout = DEFAULT_LAUNCH_TIMEOUT_MS, signal, wait = true } = {}
 ) {
   const identity = fs.realpathSync(workspace)
   const port = 40000 + (createHash("sha256").update(identity).digest().readUInt32BE(0) % 20000)
@@ -113,7 +114,7 @@ export async function withLifecycleLock(
     } catch (error) {
       if (error.code !== "EADDRINUSE") throw error
       const remaining = deadline - performance.now()
-      if (remaining <= 0)
+      if (!wait || remaining <= 0)
         throw Object.assign(new Error("another workspace lifecycle operation holds the mutex"), {
           code: "debug_lifecycle_busy",
         })
@@ -149,13 +150,49 @@ export function tauriDevArgs(
   ]
 }
 
+export async function staticSmokeArgs(args) {
+  const { devPreparePort, resolveBeforeDevCommand } = await import("../dev/tauri.mjs")
+  const base = readJson(path.join(REPO_ROOT, "src-tauri/tauri.conf.json"))
+  const origin = new URL(base.build.devUrl)
+  const devArgs = args.slice(1)
+  const port = devPreparePort(devArgs, REPO_ROOT)
+  const hook = resolveBeforeDevCommand(devArgs, base, REPO_ROOT)
+  if (
+    origin.protocol !== "http:" ||
+    !["localhost", "127.0.0.1"].includes(origin.hostname) ||
+    String(port) !== origin.port ||
+    !hook?.endsWith(`node scripts/dev/free-port.mjs ${port} && pnpm dev`)
+  ) {
+    throw new Error(
+      "Expected the Tauri dev hook to check the configured local port before pnpm dev"
+    )
+  }
+  const server = `node scripts/e2e/serve-out.mjs --native-smoke --port ${port}`
+  const beforeDevCommand = hook.replace(/pnpm dev$/, server)
+  return [...args, "--config", JSON.stringify({ build: { beforeDevCommand } })]
+}
+
+export function tauriLaunchCommand(args, background, platform = process.platform) {
+  if (background && platform === "win32") {
+    return [process.execPath, [path.join(REPO_ROOT, "scripts/dev/tauri.mjs"), ...args.slice(1)]]
+  }
+  return ["pnpm", args]
+}
+
 export function agentDebugEnvironment(baseEnv = process.env, repoRoot = REPO_ROOT, session) {
   // The app enters a data sandbox only when this launch asked for one
   // (`--sandbox`); an inherited value would silently move a normal run.
-  const { [SANDBOX_ENV]: _inheritedSandbox, ...inherited } = baseEnv
+  const {
+    [SANDBOX_ENV]: _inheritedSandbox,
+    COGNIA_AGENT_DEBUG_BACKGROUND: _inheritedBackground,
+    ...inherited
+  } = baseEnv
   return {
     ...inherited,
     ...(session?.sandbox ? { [SANDBOX_ENV]: session.sandbox } : {}),
+    ...(session?.background && session.nativeSmoke && session.sandbox
+      ? { COGNIA_AGENT_DEBUG_BACKGROUND: "1" }
+      : {}),
     COGNIA_AGENT_DEBUG: "1",
     COGNIA_DISABLE_WEBPACK_CACHE: "1",
     COGNIA_AGENT_DEBUG_WORKSPACE: repoRoot,
@@ -532,10 +569,12 @@ export function assertResolvedStartup(session) {
     )
 }
 
-function terminateProcessTree(pid, signal = "SIGTERM") {
+async function terminateProcessTree(pid, signal = "SIGTERM", appPid) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return
   if (process.platform === "win32") {
-    spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+    const { stopWindowsProcessTree } = await import("../dev/windows-process-tree.mjs")
+    if (processAlive(pid)) await stopWindowsProcessTree(pid)
+    else if (processAlive(appPid)) await stopWindowsProcessTree(appPid)
     return
   }
   try {
@@ -555,19 +594,29 @@ export function canRecoverInitialNavigation(health, frontendReady, reusing) {
   )
 }
 
+export function isDesktopDocument(html) {
+  return html.includes("<html") && html.includes("Cognia")
+}
+
 export async function warmDevFrontend(url, { timeout, signal, fetchImpl = fetch }) {
-  const deadline = Date.now() + timeout
+  const deadline = Date.now() + Math.ceil(timeout)
   while (Date.now() < deadline && !signal.aborted) {
+    const attempt = AbortSignal.timeout(Math.max(1, deadline - Date.now()))
     try {
-      const response = await fetchImpl(url, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]),
-      })
+      const response = await fetchImpl(url, { signal: AbortSignal.any([signal, attempt]) })
       const html = await response.text()
-      if (response.ok && html.includes("<html") && html.includes("Cognia")) return true
+      if (response.ok && isDesktopDocument(html)) return true
     } catch {
       // beforeDevCommand may still be preparing assets or binding the port.
     }
-    if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, 500))
+    const remaining = deadline - Date.now()
+    if (remaining <= 0 || signal.aborted) return false
+    try {
+      await delay(Math.min(500, remaining), undefined, { signal })
+    } catch (error) {
+      if (!signal.aborted) throw error
+      return false
+    }
   }
   return false
 }
@@ -578,7 +627,8 @@ export async function waitForAgent(
   childPid,
   logFile,
   session,
-  reusing = false
+  reusing = false,
+  signal
 ) {
   const deadline = Date.now() + timeoutMs
   let lastError = "endpoint not written"
@@ -589,6 +639,7 @@ export async function waitForAgent(
   const warmup = new AbortController()
   try {
     while (Date.now() < deadline) {
+      signal?.throwIfAborted()
       const terminalFailure = terminalFailureFromFile(logFile)
       if (terminalFailure && !reusing) throw new Error(`Tauri launch failed: ${terminalFailure}`)
       if (childPid && !processAlive(childPid)) {
@@ -601,13 +652,13 @@ export async function waitForAgent(
         const endpoint = loadEndpoint(file)
         const health = await request("/api/dev/agent/health", {
           endpoint,
+          signal,
           timeout: Math.max(1, Math.min(15_000, deadline - Date.now())),
         })
         if (session?.sessionId)
           reconcileDebugSession(session, health, endpoint, fs.realpathSync(REPO_ROOT))
         if (!reusing && !warmupStarted) {
-          // The wrapper clears old frontend listeners before this endpoint
-          // exists. Do not let an older server satisfy this run's warmup.
+          // Warm the frontend only after verifying the new native endpoint.
           warmupStarted = true
           frontendUrl = readJson(path.join(REPO_ROOT, "src-tauri/tauri.conf.json"))?.build?.devUrl
           if (session?.nativeSmoke) frontendUrl = nativeSmokeUrl(frontendUrl)
@@ -634,6 +685,7 @@ export async function waitForAgent(
               method: "POST",
               body: { window: "main", url: frontendUrl },
               endpoint,
+              signal,
               timeout: Math.max(1, Math.min(15_000, deadline - Date.now())),
             })
             console.error(
@@ -644,11 +696,11 @@ export async function waitForAgent(
         }
         return { endpoint, health }
       } catch (error) {
-        if (error.code === "debug_session_mismatch") throw error
+        signal?.throwIfAborted()
+        if (error.code === "debug_session_mismatch" || error.code === "debug_sandbox_mismatch")
+          throw error
         lastError = error.message
-        await new Promise((resolve) =>
-          setTimeout(resolve, Math.max(0, Math.min(500, deadline - Date.now())))
-        )
+        await delay(Math.max(1, Math.min(500, deadline - Date.now())), undefined, { signal })
       }
     }
     throw new Error(`timed out waiting for agent-debug bridge: ${lastError}`)
@@ -657,10 +709,35 @@ export async function waitForAgent(
   }
 }
 
-async function launch(options) {
+function trackedNativePids(session) {
+  const pids = new Set()
+  if (session?.healthPid) pids.add(session.healthPid)
+  const identity =
+    session?.sessionId && session.endpointFile
+      ? readJson(session.endpointFile)?.debugSession
+      : undefined
+  if (
+    identity &&
+    identity.sessionId === session.sessionId &&
+    identity.workspace === session.workspace &&
+    (identity.sandboxHome ?? null) === (session.sandbox ?? null)
+  )
+    pids.add(identity.pid)
+  return [...pids].filter((pid) => Number.isSafeInteger(pid) && pid > 1)
+}
+
+function trackedSessionAlive(session, alive = processTreeAlive) {
+  return alive(session?.pid) || trackedNativePids(session).some((pid) => alive(pid))
+}
+
+async function launch(options, { fresh = false, signal, env = process.env } = {}) {
   const existing = readJson(SESSION_FILE)
   assertResolvedStartup(existing)
-  if (existing && (processTreeAlive(existing.pid) || processAlive(existing.healthPid))) {
+  if (existing && trackedSessionAlive(existing)) {
+    if (fresh)
+      throw Object.assign(new Error("The desktop smoke requires its own Tauri session"), {
+        code: "debug_session_busy",
+      })
     if (Boolean(options["native-smoke"]) !== Boolean(existing.nativeSmoke))
       throw new Error(
         "the existing run uses a different frontend; stop that owned run before relaunching"
@@ -692,7 +769,7 @@ async function launch(options) {
       fs.realpathSync(REPO_ROOT)
     )
     saveSession(updated, existing)
-    return output({ ok: true, reused: true, session: updated, health: ready.health })
+    return { ok: true, reused: true, session: updated, health: ready.health }
   }
 
   // A dead run cannot retain ownership of its temporary frontend document.
@@ -708,9 +785,10 @@ async function launch(options) {
     endpointFile: path.join(artifactDir, "cli-endpoint.json"),
     noWatch: options["no-watch"] === true,
     nativeSmoke: options["native-smoke"] === true,
+    background: fresh && options["native-smoke"] === true,
     shared: options.shared === true,
     // A throwaway home for every per-user location (app data, WebKit storage,
-    // logs, ~/.cognia); kept with the run's artifacts for inspection.
+    // logs, ~/.cognia). Interactive and failed runs keep it for inspection.
     ...(options.sandbox ? { sandbox: path.join(artifactDir, "home") } : {}),
     startedAt: new Date(startedAt).toISOString(),
     artifactDir,
@@ -719,30 +797,31 @@ async function launch(options) {
   let stdout
   let stderr
   let child
-  let spawnAttempted = false
   try {
-    const args = tauriDevArgs(options)
-    fs.mkdirSync(artifactDir, { recursive: true })
+    const useStatic = session.background && env.PLAYWRIGHT_STATIC === "1"
+    const devArgs = tauriDevArgs(options)
+    const args = useStatic ? await staticSmokeArgs(devArgs) : devArgs
+    fs.mkdirSync(CACHE_DIR, { recursive: true })
+    fs.mkdirSync(artifactDir, { mode: 0o700 })
     stdout = fs.openSync(logFile, "a")
     stderr = fs.openSync(logFile, "a")
-    if (session.nativeSmoke) session.nativeSmokeOwner = prepareNativeSmoke()
+    if (session.nativeSmoke && !useStatic) session.nativeSmokeOwner = prepareNativeSmoke()
     // Persist intent before spawn: a launcher killed in the registration gap
     // must never make a successor believe it is safe to create a second app.
     session.startupIntent = true
     session.launcherPid = process.pid
     saveSession(session)
-    spawnAttempted = true
-    child = spawn("pnpm", args, {
+    const [executable, argv] = tauriLaunchCommand(args, session.background)
+    child = spawn(executable, argv, {
       cwd: REPO_ROOT,
       detached: true,
-      env: agentDebugEnvironment(process.env, session.workspace, session),
+      env: agentDebugEnvironment(env, session.workspace, session),
       stdio: ["ignore", stdout, stderr],
-      windowsHide: false,
+      windowsHide: session.background,
     })
+    await once(child, "spawn")
   } catch (error) {
-    // This process can prove no child was attempted. A successor cannot make
-    // that assumption after a crash, so keep post-spawn intent fail-closed.
-    if (!spawnAttempted) {
+    if (!child?.pid) {
       if (session.nativeSmokeOwner) cleanupNativeSmoke(REPO_ROOT, session.nativeSmokeOwner)
       removeSession(session, { cleanupDocument: false })
     }
@@ -752,9 +831,9 @@ async function launch(options) {
     if (stderr !== undefined) fs.closeSync(stderr)
   }
   if (!child.pid) throw new Error("failed to start pnpm tauri dev")
+  let published = { ...session }
   session.pid = child.pid
   session.startupIntent = false
-  saveSession(session)
   if (options.foreground !== true) child.unref()
 
   let rejectOnExit
@@ -772,8 +851,18 @@ async function launch(options) {
     child.once("exit", rejectOnExit)
   })
   try {
+    saveSession(session, published)
+    published = session
     const ready = await Promise.race([
-      waitForAgent(startedAt, launchTimeout(options.timeout), child.pid, logFile, session),
+      waitForAgent(
+        startedAt,
+        launchTimeout(options.timeout),
+        child.pid,
+        logFile,
+        session,
+        false,
+        signal
+      ),
       childExit,
     ])
     child.off("exit", rejectOnExit)
@@ -784,26 +873,34 @@ async function launch(options) {
       fs.realpathSync(REPO_ROOT)
     )
     saveSession(readySession, session)
-    output({
+    return {
       ok: true,
       reused: false,
       session: readySession,
       endpointFile: ready.endpoint.file,
       health: ready.health,
-    })
+    }
   } catch (error) {
     child.off("exit", rejectOnExit)
-    terminateProcessTree(child.pid)
-    for (let attempt = 0; attempt < 20 && processAlive(child.pid); attempt++) await delay(100)
-    if (processAlive(child.pid)) terminateProcessTree(child.pid, "SIGKILL")
-    for (let attempt = 0; attempt < 20 && processAlive(child.pid); attempt++) await delay(100)
-    // A failed startup may already have a native app. Keep its record unless
-    // both recorded processes are confirmed gone.
-    let nativePid = session.healthPid
-    try {
-      nativePid = loadEndpoint(session.endpointFile).debugSession?.pid || nativePid
-    } catch {}
-    if (!processTreeAlive(child.pid) && !processAlive(nativePid)) removeSession(session)
+    child.unref()
+    const nativePids = trackedNativePids(session)
+    if (nativePids.some(processAlive)) {
+      try {
+        await shutdownTrackedSession(session, loadEndpoint(session.endpointFile), {
+          alive: processTreeAlive,
+        })
+      } catch (cleanupError) {
+        if (cleanupError.code === "windows_tree_unconfirmed") throw cleanupError
+        // Only the process group created above is ours without an authenticated bridge.
+      }
+    }
+    for (const termination of ["SIGTERM", "SIGKILL"]) {
+      if (!processTreeAlive(child.pid)) break
+      await terminateProcessTree(child.pid, termination)
+      for (let attempt = 0; attempt < 20 && processTreeAlive(child.pid); attempt++) await delay(100)
+    }
+    if (!trackedSessionAlive(session) && !nativePids.some(processAlive)) removeSession(published)
+    signal?.throwIfAborted()
     throw new Error(`${error.message}; Tauri log: ${logFile}`)
   }
 }
@@ -819,7 +916,7 @@ export async function shutdownTrackedSession(
     workspace = fs.realpathSync(REPO_ROOT),
   } = {}
 ) {
-  if (session?.pid && (alive(session.pid) || alive(session.healthPid))) {
+  if (session?.pid && trackedSessionAlive(session, alive)) {
     let health
     try {
       // Ownership must remain verifiable when the GUI thread cannot evaluate JS.
@@ -830,7 +927,7 @@ export async function shutdownTrackedSession(
         `cannot validate tracked-session ownership; refusing to stop PID ${session.pid}: ${error.message}; session: ${SESSION_FILE}; log: ${session.logFile || "unknown"}`
       )
     }
-    const exited = () => !alive(session.pid) && !alive(health.pid)
+    const exited = () => !alive(health.pid) && !trackedSessionAlive(session, alive)
     const waitForExit = async () => {
       for (let attempt = 0; attempt < 20; attempt++) {
         if (exited()) return true
@@ -845,22 +942,24 @@ export async function shutdownTrackedSession(
     }
     // Even a graceful app exit leaves the dev server/launcher to clean up.
     if (await waitForExit()) return
-    terminate(session.pid, "SIGTERM")
+    await terminate(session.pid, "SIGTERM", health.pid)
     if (await waitForExit()) return
-    terminate(session.pid, "SIGKILL")
+    await terminate(session.pid, "SIGKILL", health.pid)
     if (!(await waitForExit())) throw new Error(`tracked Tauri process ${health.pid} did not stop`)
   }
 }
 
-async function stop() {
+async function stop(expectedSessionId) {
   const session = readJson(SESSION_FILE)
+  if (expectedSessionId && session?.sessionId !== expectedSessionId)
+    throw new Error("The desktop smoke no longer owns the tracked Tauri session")
   assertResolvedStartup(session)
   const endpoint =
-    session && (processAlive(session.pid) || processAlive(session.healthPid))
+    session && trackedSessionAlive(session)
       ? loadEndpoint(session.endpointFile || discoveryFile())
       : undefined
   await shutdownTrackedSession(session, endpoint, { alive: processTreeAlive })
-  if (processTreeAlive(session?.pid))
+  if (trackedSessionAlive(session))
     throw Object.assign(
       new Error("tracked startup process group still exists; preserving its session record"),
       { code: "debug_shutdown_unconfirmed" }
@@ -869,14 +968,52 @@ async function stop() {
   output({ ok: true, stoppedPid: session?.pid || null })
 }
 
+export async function withFreshAgentSandbox(
+  check,
+  { timeout, signal, env, nativeSmoke = false } = {}
+) {
+  return withLifecycleLock(
+    async (remaining) => {
+      const { session, health } = await launch(
+        { sandbox: true, "no-watch": true, "native-smoke": nativeSmoke, timeout: remaining },
+        { fresh: true, signal, env }
+      )
+      let homeOwner
+      let result
+      try {
+        signal?.throwIfAborted()
+        if (session.background) {
+          const home = fs.lstatSync(session.sandbox, { bigint: true })
+          if (!home.isDirectory()) throw new Error("Expected a private desktop smoke home")
+          homeOwner = smokeFileOwner(home)
+        }
+        result = await check(loadEndpoint(session.endpointFile), health)
+      } finally {
+        await stop(session.sessionId)
+      }
+      if (homeOwner) {
+        const home = fs.lstatSync(session.sandbox, { bigint: true, throwIfNoEntry: false })
+        if (home?.isDirectory() && smokeFileOwner(home) === homeOwner) {
+          await fs.promises.rm(session.sandbox, { recursive: true, force: true, maxRetries: 3 })
+        }
+      }
+      return result
+    },
+    { timeout, signal, wait: false }
+  )
+}
+
 export async function run(parsed) {
   if (parsed.options.client) return runScoped(parsed)
   const window = parsed.options.window || "main"
   switch (parsed.command) {
     case "launch":
-      return withLifecycleLock((timeout) => launch({ ...parsed.options, timeout }), {
-        timeout: launchTimeout(parsed.options.timeout),
-      })
+      return withLifecycleLock(
+        async (timeout) => output(await launch({ ...parsed.options, timeout })),
+        {
+          timeout: launchTimeout(parsed.options.timeout),
+        }
+      )
     case "stop":
       return withLifecycleLock(() => stop(), { timeout: launchTimeout(parsed.options.timeout) })
     case "status": {
@@ -886,7 +1023,7 @@ export async function run(parsed) {
         session: SESSION_FILE,
         log: session?.logFile,
       }
-      if (session?.pid && !processAlive(session.pid) && !processAlive(session.healthPid))
+      if (session?.pid && !trackedSessionAlive(session))
         return output({ ok: false, status: "tracked_process_exited", session, paths })
       let endpoint
       try {

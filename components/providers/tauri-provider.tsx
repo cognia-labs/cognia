@@ -24,7 +24,19 @@ import { rasterizeAndRegisterTrayIcons } from "@/lib/tray/icon-builder"
 import { pushCrashContext } from "@/lib/native/crash-context"
 import { installNotificationBridges } from "@/lib/notifications/install"
 import { ensureDesktopReadinessGuard } from "@/lib/updates/desktop-readiness"
-import { isMainAppWindow } from "@/lib/platform/window-role"
+import { isBackgroundSmoke, isMainAppWindow } from "@/lib/platform/window-role"
+
+function TrayAndShortcutSync() {
+  useSyncTrayToRust()
+  useSyncShortcutsToRust()
+  useEffect(() => {
+    if (!isTauri() || !isMainAppWindow()) return
+    // The tray sync waits for hydration to preserve the user's saved layout.
+    void useTrayStore.getState().hydrate()
+    void rasterizeAndRegisterTrayIcons()
+  }, [])
+  return null
+}
 
 /**
  * Single mount point for desktop-runtime concerns:
@@ -51,11 +63,6 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
     installNotificationBridges()
     ensureDesktopReadinessGuard()
   }, [])
-  // System-tray + global-shortcut sync hooks. Each mounts a single
-  // subscription and pushes via the debounced IPC bridge once the user's
-  // persisted layout / bindings have hydrated.
-  useSyncTrayToRust()
-  useSyncShortcutsToRust()
 
   const { theme } = useTheme()
   const locale = useLocale()
@@ -97,17 +104,6 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
     // notification / tray-store / CLI / deep-link. Skip it in pet windows; they
     // start their own presentation-only view.
     if (!isTauri() || !isMainAppWindow()) return
-    // Kick off tray-store hydration as soon as the provider mounts. The
-    // sync hook above only flushes once `hydrated === true`, so the user
-    // never sees the default-flash overwrite their customised layout.
-    void useTrayStore.getState().hydrate()
-
-    // Rasterize and register the four Lucide-based tray icons. Each PNG
-    // is built once via an offscreen canvas, pushed to Rust as raw bytes,
-    // and cached there keyed by state — subsequent state swaps reuse the
-    // cached image without crossing the IPC boundary.
-    void rasterizeAndRegisterTrayIcons()
-
     let unsubNotificationAction: (() => void) | null = null
     let unmounted = false
 
@@ -192,5 +188,10 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  return <>{children}</>
+  return (
+    <>
+      {!isBackgroundSmoke() && <TrayAndShortcutSync />}
+      {children}
+    </>
+  )
 }

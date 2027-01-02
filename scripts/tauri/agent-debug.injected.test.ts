@@ -1079,6 +1079,31 @@ test("the reference action keeps legacy destination indices on the atomic drag p
   }
 })
 
+test("a hidden native window with suspended animation frames dispatches a stable click once", async () => {
+  document.body.innerHTML = '<button id="occluded">Upload</button>'
+  installAgentDebug()
+  const api = (window as unknown as { __cogniaAgentDebug: AgentDebugApi }).__cogniaAgentDebug
+  const clicked = jest.fn()
+  document.querySelector("button")!.addEventListener("click", clicked)
+  const hidden = jest.spyOn(document, "hidden", "get").mockReturnValue(true)
+  const frames = jest.spyOn(window, "requestAnimationFrame").mockReturnValue(1)
+  try {
+    const result = await api.locator({
+      query: { steps: [{ kind: "css", selector: "#occluded" }] },
+      operation: "action",
+      name: "click",
+      requestId: "occluded-click",
+      options: { scroll: "none", timeout: 1000 },
+      requirements: { stable: true, enabled: true },
+    })
+    expect(result).toMatchObject({ ok: true })
+    expect(clicked).toHaveBeenCalledTimes(1)
+  } finally {
+    frames.mockRestore()
+    hidden.mockRestore()
+  }
+})
+
 test("document departure cancels pending input and restored documents cannot alias old refs", async () => {
   document.body.innerHTML = `<button id="incarnation">Run</button>`
   installAgentDebug()

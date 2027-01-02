@@ -23,7 +23,8 @@ jest.mock("@/lib/updates/catalog-client", () => ({
 const checkMock = jest.fn()
 const invokeMock = jest.fn((command: string, args: unknown) => checkMock(command, args))
 jest.mock("@tauri-apps/api/core", () => ({
-  invoke: (command: string, args: unknown) => invokeMock(command, args),
+  invoke: (command: string, args: unknown) =>
+    command === "app_restart" ? relaunchMock() : invokeMock(command, args),
 }))
 jest.mock(
   "@tauri-apps/plugin-updater",
@@ -32,9 +33,6 @@ jest.mock(
 )
 
 const relaunchMock = jest.fn(async () => {})
-jest.mock("@tauri-apps/plugin-process", () => ({ relaunch: () => relaunchMock() }), {
-  virtual: true,
-})
 
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() },

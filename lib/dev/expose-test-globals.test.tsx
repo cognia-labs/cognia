@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import { render, waitFor, cleanup } from "@testing-library/react"
+import { requestEveryBootCapability } from "@/lib/boot/capabilities"
 import { ExposeTestGlobals } from "./expose-test-globals"
 import { activateAccountDatabase, getDb, __resetDbForTesting } from "@/lib/db/schema"
 import { __resetSearchIndexerForTesting } from "@/lib/chat/search/indexer"
@@ -16,6 +17,11 @@ import {
 import { __setRuntimeTargetRegistrarForTests } from "@/lib/tauri/transport-companion"
 import { useAccountStore } from "@/stores/account/account-store"
 
+jest.mock("@/lib/signaling/crypto", () => ({
+  ...jest.requireActual("@/lib/signaling/crypto"),
+  importSigningPrivateKey: jest.fn(async () => ({})),
+}))
+
 const originalEnv = process.env.NEXT_PUBLIC_E2E
 
 const cleanWindowKeys: Array<keyof Window> = [
@@ -26,6 +32,7 @@ const cleanWindowKeys: Array<keyof Window> = [
   "__cogniaReadSessions",
   "__cogniaReadExecutionRuns",
   "__cogniaE2EOutbound",
+  "__cogniaE2ETelegram",
   "__cogniaE2EIssues",
   "__cogniaE2EAutomation",
   "__cogniaE2ERegionPicker",
@@ -40,6 +47,8 @@ const cleanWindowKeys: Array<keyof Window> = [
   "__cogniaSeedSquadRun",
   "__cogniaSeedSkill",
   "__cogniaSeedConnectorDraft",
+  "__cogniaSeedConversation",
+  "__cogniaSeedSidebarHistory",
   "__cogniaSeedStagedConversation",
   "__cogniaStreamReply",
   "__cogniaAdvanceStage",
@@ -53,7 +62,10 @@ const cleanWindowKeys: Array<keyof Window> = [
   "__cogniaE2EWebRtc",
   "__cogniaE2EWebRtcEvents",
   "__cogniaE2EWebRtcReady",
+  "__cogniaE2ECpuSlowdown",
   "__cogniaTestGlobalsReady",
+  "__cogniaTestGlobalsFailure",
+  "__cogniaAccountUnlocked",
 ] as Array<keyof Window>
 
 beforeEach(() => {
@@ -63,6 +75,8 @@ beforeEach(() => {
   delete window.__cogniaPluginRuntimeReady
   useAccountStore.setState({ loaded: true, loading: false, unlockedAccountId: null })
   window.localStorage.clear()
+  // The app asks for the plugin runtime once the first screen has shown.
+  requestEveryBootCapability()
 })
 
 afterEach(async () => {
@@ -93,8 +107,10 @@ describe("ExposeTestGlobals", () => {
     await Promise.resolve()
     expect(window.__cogniaResetDb).toBeUndefined()
     expect(window.__cogniaReadSessions).toBeUndefined()
+    expect(window.__cogniaSeedSidebarHistory).toBeUndefined()
     expect(window.__cogniaReadExecutionRuns).toBeUndefined()
     expect(window.__cogniaE2EOutbound).toBeUndefined()
+    expect(window.__cogniaE2ETelegram).toBeUndefined()
     expect(window.__cogniaE2EIssues).toBeUndefined()
     expect(window.__cogniaE2EAutomation).toBeUndefined()
     expect(window.__cogniaE2ERegionPicker).toBeUndefined()
@@ -132,6 +148,7 @@ describe("ExposeTestGlobals", () => {
     expect(typeof window.__cogniaE2ERestartLocalTransport).toBe("function")
     expect(typeof window.__cogniaE2EOutbound?.seed).toBe("function")
     expect(typeof window.__cogniaE2EOutbound?.read).toBe("function")
+    expect(typeof window.__cogniaE2ETelegram).toBe("function")
     expect(typeof window.__cogniaE2EIssues?.installFakeRunEngine).toBe("function")
     expect(typeof window.__cogniaE2EIssues?.finishActiveRun).toBe("function")
     expect(typeof window.__cogniaSeedCharacter).toBe("function")
@@ -139,6 +156,8 @@ describe("ExposeTestGlobals", () => {
     expect(typeof window.__cogniaSeedSkill).toBe("function")
     expect(typeof window.__cogniaSeedPlan).toBe("function")
     expect(typeof window.__cogniaSeedConnectorDraft).toBe("function")
+    expect(typeof window.__cogniaSeedConversation).toBe("function")
+    expect(typeof window.__cogniaSeedSidebarHistory).toBe("function")
     expect(typeof window.__cogniaSeedStagedConversation).toBe("function")
     expect(typeof window.__cogniaAdvanceStage).toBe("function")
     expect(typeof window.__cogniaStreamReply).toBe("function")
@@ -159,6 +178,57 @@ describe("ExposeTestGlobals", () => {
     expect(typeof window.__cogniaE2EWebRtc?.connect).toBe("function")
     expect(typeof window.__cogniaE2EWebRtc?.reconnectNow).toBe("function")
     expect(window.__cogniaE2EWebRtcEvents).toEqual({})
+  })
+
+  it("waits for the Host to accept the WebRTC event channel and drops unconfirmed listeners", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    const { TransportRtc } = await import("@/lib/tauri/transport-rtc")
+    const connect = jest.spyOn(TransportRtc.prototype, "connect").mockResolvedValue()
+    const detach = jest.fn()
+    const subscribe = jest.spyOn(TransportRtc.prototype, "subscribe").mockReturnValue(detach)
+    let acknowledge!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      acknowledge = resolve
+    })
+    const when = jest.spyOn(TransportRtc.prototype, "whenSubscribed").mockReturnValue(waiting)
+    const accepted = jest
+      .spyOn(TransportRtc.prototype, "hasSubscribedChannels")
+      .mockReturnValueOnce(true)
+      .mockReturnValue(false)
+    try {
+      render(<ExposeTestGlobals />)
+      await waitFor(() => expect(window.__cogniaE2EWebRtcReady).toBe(true))
+      const bridge = window.__cogniaE2EWebRtc!
+      await bridge.connect({
+        signalingUrl: "ws://127.0.0.1:1",
+        rendezvousId: "test",
+        deviceId: "phone",
+        signalingRoomDescriptor: {
+          roomId: "test",
+          roomNonce: "test",
+          notAfter: Date.now() + 60000,
+          desktopSigningKey: "fixture",
+          mobileSigningKey: "fixture",
+        },
+        signalingPrivateKeyJwk: {},
+      })
+      const event = "claude://message"
+      const finished = jest.fn()
+      const pending = Promise.resolve(bridge.subscribe(event)).then(finished)
+      await Promise.resolve()
+      expect(finished).not.toHaveBeenCalled()
+      expect(when).toHaveBeenCalledWith([event])
+      acknowledge()
+      await pending
+      expect(accepted).toHaveBeenCalledWith([event])
+      expect(finished).toHaveBeenCalledTimes(1)
+      expect(detach).not.toHaveBeenCalled()
+      await expect(bridge.subscribe("unavailable")).rejects.toThrow("not accepted")
+      expect(detach).toHaveBeenCalledTimes(1)
+    } finally {
+      acknowledge()
+      for (const spy of [connect, subscribe, when, accepted]) spy.mockRestore()
+    }
   })
 
   it("deletes only the requested workflow and its run history", async () => {
@@ -217,7 +287,10 @@ describe("ExposeTestGlobals", () => {
     const originalTransport = instance.transport
     const nativeDescriptor = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__")
     try {
-      delete window.__TAURI_INTERNALS__
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__")
+      await expect(window.__cogniaE2ERestartLocalTransport!()).resolves.toBe(false)
+      expect(instance.transport).toBe(originalTransport)
+      Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: undefined })
       await expect(window.__cogniaE2ERestartLocalTransport!()).resolves.toBe(false)
       expect(instance.transport).toBe(originalTransport)
       Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} })
@@ -234,7 +307,7 @@ describe("ExposeTestGlobals", () => {
       routing.setActiveRemoteTransport(null)
       instance.setTransport(originalTransport)
       if (nativeDescriptor) Object.defineProperty(window, "__TAURI_INTERNALS__", nativeDescriptor)
-      else delete window.__TAURI_INTERNALS__
+      else Reflect.deleteProperty(window, "__TAURI_INTERNALS__")
     }
   })
 
@@ -283,7 +356,7 @@ describe("ExposeTestGlobals", () => {
       off()
       instance.setTransport(originalTransport)
       if (nativeDescriptor) Object.defineProperty(window, "__TAURI_INTERNALS__", nativeDescriptor)
-      else delete window.__TAURI_INTERNALS__
+      else Reflect.deleteProperty(window, "__TAURI_INTERNALS__")
     }
   })
 
@@ -303,7 +376,7 @@ describe("ExposeTestGlobals", () => {
     } finally {
       instance.setTransport(originalTransport)
       if (nativeDescriptor) Object.defineProperty(window, "__TAURI_INTERNALS__", nativeDescriptor)
-      else delete window.__TAURI_INTERNALS__
+      else Reflect.deleteProperty(window, "__TAURI_INTERNALS__")
     }
   })
 
@@ -323,8 +396,205 @@ describe("ExposeTestGlobals", () => {
       expect(newerGate.release).not.toHaveBeenCalled()
     } finally {
       if (nativeDescriptor) Object.defineProperty(window, "__TAURI_INTERNALS__", nativeDescriptor)
-      else delete window.__TAURI_INTERNALS__
+      else Reflect.deleteProperty(window, "__TAURI_INTERNALS__")
       delete window.__consentListenerGate
+    }
+  })
+
+  it("does not reinstall the transport after unmounting during its imports", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    const { unmount } = render(<ExposeTestGlobals />)
+    unmount()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(window.__cogniaE2EWebRtc).toBeUndefined()
+    expect(window.__cogniaE2EWebRtcReady).toBe(false)
+  })
+
+  it("does not restore the history bridge if unmounted midway through registration", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    let removed = false
+    const { unmount } = render(<ExposeTestGlobals />)
+    Object.defineProperty(window, "__cogniaSeedCharacter", {
+      configurable: true,
+      set: () =>
+        queueMicrotask(() => {
+          unmount()
+          removed = true
+        }),
+    })
+    await waitFor(() => expect(removed).toBe(true))
+    expect(window.__cogniaSeedSidebarHistory).toBeUndefined()
+    expect(window.__cogniaE2EIssues).toBeUndefined()
+    expect(window.__cogniaTestGlobalsReady).toBe(false)
+  })
+
+  it("stops observing the account when the bridge unmounts", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    const { unmount } = render(<ExposeTestGlobals />)
+    await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+    unmount()
+    useAccountStore.setState({ unlockedAccountId: "next-account" })
+    expect(window.__cogniaAccountUnlocked).toBeUndefined()
+  })
+
+  it.each([
+    ["account", undefined, 15_000],
+    ["plugin-runtime", undefined, 20_000],
+    ["account", 4, 15_000],
+    ["plugin-runtime", 4, 80_000],
+    ["plugin-runtime", 8, 20_000],
+  ] as const)(
+    "reports a stalled %s with CPU slowdown %s after %i ms and stops polling",
+    async (stage, rate, deadline) => {
+      process.env.NEXT_PUBLIC_E2E = "1"
+      if (rate !== undefined) window.__cogniaE2ECpuSlowdown = rate
+      if (stage === "account") useAccountStore.setState({ loaded: false, loading: true })
+      else window.__cogniaPluginRuntimeReady = false
+      jest.useFakeTimers()
+      const { unmount } = render(<ExposeTestGlobals />)
+      try {
+        await jest.advanceTimersByTimeAsync(0)
+        jest.setSystemTime(Date.now() + deadline - 50)
+        await jest.advanceTimersByTimeAsync(25)
+        expect(window.__cogniaTestGlobalsFailure).toBeUndefined()
+        await jest.advanceTimersByTimeAsync(25)
+        expect(window.__cogniaTestGlobalsFailure).toBe(stage)
+        expect(window.__cogniaTestGlobalsReady).not.toBe(true)
+        expect(window.__cogniaResetDb).toBeUndefined()
+        expect(jest.getTimerCount()).toBe(0)
+        unmount()
+        expect(window.__cogniaTestGlobalsFailure).toBeUndefined()
+      } finally {
+        unmount()
+        jest.useRealTimers()
+      }
+    }
+  )
+
+  it("exposes run fixtures after a slow plugin upgrade under 4x CPU throttling", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    window.__cogniaE2ECpuSlowdown = 4
+    window.__cogniaPluginRuntimeReady = false
+    jest.useFakeTimers()
+    const { unmount } = render(<ExposeTestGlobals />)
+    try {
+      await jest.advanceTimersByTimeAsync(0)
+      jest.setSystemTime(Date.now() + 79_950)
+      await jest.advanceTimersByTimeAsync(25)
+      expect(window.__cogniaTestGlobalsFailure).toBeUndefined()
+      expect(window.__cogniaSeedRun).toBeUndefined()
+      window.__cogniaPluginRuntimeReady = true
+      await jest.advanceTimersByTimeAsync(25)
+      expect(window.__cogniaTestGlobalsReady).toBe(true)
+      expect(window.__cogniaSeedRun).toEqual(expect.any(Function))
+    } finally {
+      unmount()
+      jest.useRealTimers()
+    }
+  })
+
+  it("waits through a plugin owner change but surfaces an initializer failure on the next check", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    const boot = await import("@/lib/boot/capabilities")
+    const original = boot.getBootProfile()
+    boot.__resetBootCapabilitiesForTesting("eager")
+    boot.requestEveryBootCapability()
+    useAccountStore.setState({ unlockedAccountId: "loaded-account" })
+    window.__cogniaPluginRuntimeReady = false
+    jest.useFakeTimers()
+    const { unmount } = render(<ExposeTestGlobals />)
+    try {
+      await jest.advanceTimersByTimeAsync(25)
+      boot.markBootCapabilityReady("plugin-runtime")
+      boot.invalidateBootCapability("plugin-runtime")
+      await jest.advanceTimersByTimeAsync(25)
+      expect(window.__cogniaTestGlobalsFailure).toBeUndefined()
+      expect(window.__cogniaTestGlobalsReady).not.toBe(true)
+      boot.markBootCapabilityFailed("plugin-runtime", new Error("fixture initialization failed"))
+      await jest.advanceTimersByTimeAsync(25)
+      expect(window.__cogniaTestGlobalsFailure).toBe("plugin-runtime")
+      expect(window.__cogniaTestGlobalsReady).not.toBe(true)
+      expect(window.__cogniaResetDb).toBeUndefined()
+    } finally {
+      unmount()
+      jest.useRealTimers()
+      boot.__resetBootCapabilitiesForTesting(original)
+    }
+  })
+
+  it.each(["eager", "main"] as const)(
+    "reports plugin failure even when the %s request did not overlap bridge setup",
+    async (profile) => {
+      process.env.NEXT_PUBLIC_E2E = "1"
+      const boot = await import("@/lib/boot/capabilities")
+      const original = boot.getBootProfile()
+      const location = window.location.href
+      boot.__resetBootCapabilitiesForTesting(profile)
+      useAccountStore.setState({ unlockedAccountId: "loaded-account" })
+      const fail = () => {
+        window.__cogniaPluginRuntimeReady = false
+        boot.markBootCapabilityFailed("plugin-runtime", new Error("fixture initialization failed"))
+      }
+      if (profile === "eager") fail()
+      else window.history.replaceState(null, "", "/plugins")
+      jest.useFakeTimers()
+      const { unmount } = render(<ExposeTestGlobals />)
+      try {
+        if (profile === "main") {
+          await jest.advanceTimersByTimeAsync(25)
+          expect(window.__cogniaTestGlobalsFailure).toBeUndefined()
+          expect(window.__cogniaTestGlobalsReady).not.toBe(true)
+          const request = boot.ensureBootCapability("plugin-runtime")
+          fail()
+          await expect(request).rejects.toThrow("fixture initialization failed")
+        }
+        await jest.advanceTimersByTimeAsync(25)
+        expect(window.__cogniaTestGlobalsFailure).toBe("plugin-runtime")
+        expect(window.__cogniaTestGlobalsReady).not.toBe(true)
+        expect(window.__cogniaResetDb).toBeUndefined()
+        expect(jest.getTimerCount()).toBe(0)
+      } finally {
+        unmount()
+        jest.useRealTimers()
+        window.history.replaceState(null, "", location)
+        boot.__resetBootCapabilitiesForTesting(original)
+      }
+    }
+  )
+
+  it("fails when the requested plugin runtime never starts for an unlocked account", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    useAccountStore.setState({ unlockedAccountId: "loaded-account" })
+    jest.useFakeTimers()
+    const { unmount } = render(<ExposeTestGlobals />)
+    try {
+      await jest.advanceTimersByTimeAsync(21_000)
+      expect(window.__cogniaTestGlobalsFailure).toBe("plugin-runtime")
+      expect(window.__cogniaTestGlobalsReady).not.toBe(true)
+      expect(window.__cogniaResetDb).toBeUndefined()
+    } finally {
+      unmount()
+      jest.useRealTimers()
+    }
+  })
+
+  it("exposes the development home bridge when only core chat is requested", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    const { __resetBootCapabilitiesForTesting, getBootProfile, markBootCapabilityReady } =
+      await import("@/lib/boot/capabilities")
+    const original = getBootProfile()
+    __resetBootCapabilitiesForTesting("main")
+    markBootCapabilityReady("core-chat")
+    useAccountStore.setState({ unlockedAccountId: "loaded-account" })
+    const { unmount } = render(<ExposeTestGlobals />)
+    try {
+      await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+      expect(window.__cogniaPluginRuntimeReady).toBeUndefined()
+      expect(window.__cogniaAccountUnlocked).toBe(true)
+      expect(window.__cogniaTestGlobalsFailure).toBeUndefined()
+    } finally {
+      unmount()
+      __resetBootCapabilitiesForTesting(original)
     }
   })
 
@@ -564,6 +834,104 @@ describe("ExposeTestGlobals", () => {
           text: "pong",
         },
       ])
+    )
+  })
+
+  it("persists a full sidebar batch in the same encrypted project in oldest-first order", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    await provisionBrowserVault("acct_e2e_vault", "temporary sidebar fixture")
+    activateAccountDatabase("acct_e2e_vault")
+    const { unmount } = render(<ExposeTestGlobals />)
+    await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+    const db = getDb()
+    const { persistActiveProjectId } = await import("@/lib/db/projects")
+    const projectId = "sidebar-workspace"
+    await persistActiveProjectId(projectId)
+    const batch = jest.spyOn(db.sessions, "bulkAdd")
+    const rows = [
+      { title: "Oldest", folderId: "first-folder" },
+      { title: "Loose" },
+      { title: "Newest", folderId: "last-folder" },
+    ]
+    try {
+      expect(await window.__cogniaSeedSidebarHistory!([])).toEqual([])
+      const ids = await window.__cogniaSeedSidebarHistory!(rows)
+      expect(new Set(ids).size).toBe(rows.length)
+      expect(batch).toHaveBeenCalledTimes(1)
+      const saved = await db.sessions.bulkGet(ids)
+      expect(saved.map((row) => ({ title: row?.title, folderId: row?.folderId }))).toEqual(rows)
+      expect(saved.map((row) => row?.projectId)).toEqual(rows.map(() => projectId))
+      expect(saved[0]!.updatedAt).toBeLessThan(saved[1]!.updatedAt)
+      expect(saved[1]!.updatedAt).toBeLessThan(saved[2]!.updatedAt)
+      expect(await db.messages.count()).toBe(0)
+    } finally {
+      batch.mockRestore()
+      unmount()
+    }
+    expect(window.__cogniaSeedSidebarHistory).toBeUndefined()
+  })
+
+  it("does not seed a history after the target changes while loading the session repository", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    await provisionBrowserVault("acct_e2e_vault", "temporary sidebar fixture")
+    activateAccountDatabase("acct_e2e_vault")
+    render(<ExposeTestGlobals />)
+    await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+    const rows = [{ title: "First" }, { title: "Second" }]
+    const pending = window.__cogniaSeedSidebarHistory!(rows)
+    activateAccountDatabase("acct_e2e_vault", "web-standalone")
+    await expect(pending).rejects.toMatchObject({ name: "DatabaseScopeChangedError" })
+    expect(await getDb().sessions.count()).toBe(0)
+  })
+
+  it("files an empty sidebar conversation at creation without reading a transcript", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    await provisionBrowserVault("acct_e2e_vault", "correct horse battery staple")
+    activateAccountDatabase("acct_e2e_vault")
+    render(<ExposeTestGlobals />)
+    await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+    const db = getDb()
+    const updates = jest.fn()
+    const reads = jest.spyOn(db.messages, "where")
+    db.sessions.hook("updating", updates)
+    try {
+      const { sessionId, messageIds } = await window.__cogniaSeedConversation!({
+        title: "History 0",
+        folderId: "section-a",
+        turns: 0,
+      })
+      expect(messageIds).toEqual([])
+      expect(await db.sessions.get(sessionId)).toMatchObject({
+        title: "History 0",
+        folderId: "section-a",
+      })
+      expect(updates).not.toHaveBeenCalled()
+      expect(reads).not.toHaveBeenCalled()
+    } finally {
+      db.sessions.hook("updating").unsubscribe(updates)
+      reads.mockRestore()
+    }
+    const table = await window.__cogniaSeedConversation!({ turns: 0, media: { tableRows: 3 } })
+    expect(table.messageIds).toHaveLength(2)
+    const rows = await db.messages.where("sessionId").equals(table.sessionId).toArray()
+    expect(rows.map((row) => row.id).sort()).toEqual([...table.messageIds].sort())
+  })
+
+  it("creates a group chat with the requested members in the unlocked account", async () => {
+    process.env.NEXT_PUBLIC_E2E = "1"
+    await provisionBrowserVault("acct_e2e_vault", "correct horse battery staple")
+    activateAccountDatabase("acct_e2e_vault")
+    render(<ExposeTestGlobals />)
+    await waitFor(() => expect(window.__cogniaTestGlobalsReady).toBe(true))
+
+    const characterId = await window.__cogniaSeedCharacter!({ name: "Reviewer" })
+    const draft = { name: "Review team", members: [{ characterId }] }
+    const id = await window.__cogniaSeedTeam!(draft)
+    expect(await getDb().teams.get(id)).toMatchObject(draft)
+    const { sessionId } = await window.__cogniaSeedConversation!({ turns: 1, teamId: id })
+    expect(await getDb().sessions.get(sessionId)).toMatchObject({ kind: "team", teamId: id })
+    await expect(window.__cogniaSeedTeam!({ ...draft, members: [] })).rejects.toThrow(
+      "A team needs at least one member"
     )
   })
 

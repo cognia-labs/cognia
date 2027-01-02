@@ -164,15 +164,14 @@ commands.allow = [
 /// Extract the sorted, de-duplicated command names registered in the
 /// `tauri::generate_handler![ ... ]` block of `src/lib.rs`. Every entry is a
 /// `module::path::command_name,`; the command name is the last `::` segment.
-/// The block contains only command paths and `//` line comments (no `#[cfg]`
-/// attributes or block comments), which keeps this text parse reliable.
+/// Keep the local grant stable when the release handler omits a debug command.
 fn extract_handler_commands(lib_src: &str) -> Vec<String> {
     const MARKER: &str = "generate_handler![";
     let start = lib_src
         .find(MARKER)
         .expect("generate_handler! not found in src/lib.rs")
         + MARKER.len();
-    let rest = &lib_src[start..];
+    let rest = lib_src[start..].replace("#[cfg(debug_assertions)]", "");
     let end = rest
         .find(']')
         .expect("unterminated generate_handler! block in src/lib.rs");

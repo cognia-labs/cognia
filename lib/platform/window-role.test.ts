@@ -4,6 +4,7 @@
 import {
   CHAT_COPILOT_WINDOW_LABEL,
   getWindowRole,
+  isBackgroundSmoke,
   ISLAND_WINDOW_LABEL,
   isMainAppWindow,
   isSecondaryOverlayRole,
@@ -26,6 +27,24 @@ function setTauri(on: boolean, internals?: unknown) {
 
 describe("getWindowRole", () => {
   afterEach(() => setTauri(false))
+
+  it("reserves background startup for the explicit marker on the current document", () => {
+    expect(isBackgroundSmoke()).toBe(false)
+    try {
+      Object.defineProperty(window, "__COGNIA_BACKGROUND_SMOKE__", {
+        configurable: true,
+        value: false,
+      })
+      expect(isBackgroundSmoke()).toBe(false)
+      Object.defineProperty(window, "__COGNIA_BACKGROUND_SMOKE__", {
+        configurable: true,
+        value: true,
+      })
+      expect(isBackgroundSmoke()).toBe(true)
+    } finally {
+      Reflect.deleteProperty(window, "__COGNIA_BACKGROUND_SMOKE__")
+    }
+  })
 
   it("returns 'web' outside Tauri (and never reads the label)", () => {
     setTauri(false)

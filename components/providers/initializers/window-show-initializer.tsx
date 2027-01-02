@@ -2,12 +2,36 @@
 
 import { useEffect } from "react"
 
+import { isBackgroundSmoke } from "@/lib/platform/window-role"
 import { isTauri } from "@/lib/tauri"
 import { refreshHostMode } from "@/lib/tauri/host-mode"
 import { isMacPlatform } from "@/lib/tauri/os"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.ui
+
+// Hidden WKWebViews can throttle nested timers to one per second. Yield
+// between tasks without changing the clock or shortening any real timeout.
+function installBackgroundYield() {
+  if (Reflect.has(window, "scheduler") || typeof MessageChannel !== "function") return
+  const scheduler = {
+    yield() {
+      return new Promise<void>((resolve) => {
+        const { port1, port2 } = new MessageChannel()
+        port1.onmessage = () => {
+          port1.close()
+          port2.close()
+          resolve()
+        }
+        port2.postMessage(null)
+      })
+    },
+  }
+  if (!Reflect.defineProperty(window, "scheduler", { configurable: true, value: scheduler })) return
+  return () => {
+    if (Reflect.get(window, "scheduler") === scheduler) Reflect.deleteProperty(window, "scheduler")
+  }
+}
 
 /**
  * Reveals the Tauri main window once the renderer has painted its first frame.
@@ -33,6 +57,7 @@ const log = loggers.ui
 export function WindowShowInitializer() {
   useEffect(() => {
     if (!isTauri()) return
+    if (isBackgroundSmoke()) return isMacPlatform() ? installBackgroundYield() : undefined
 
     let cancelled = false
     let raf1 = 0
@@ -46,7 +71,9 @@ export function WindowShowInitializer() {
           const { getCurrentWindow } = await import("@tauri-apps/api/window")
           if (cancelled) return
           const win = getCurrentWindow()
-          await win.show()
+          const visible = await win.isVisible().catch(() => false)
+          if (cancelled) return
+          if (!visible) await win.show()
           try {
             const { invoke } = await import("@tauri-apps/api/core")
             await invoke("webview_acknowledge_boot_reveal")
@@ -55,7 +82,7 @@ export function WindowShowInitializer() {
               error: error instanceof Error ? error.message : String(error),
             })
           }
-          await win.setFocus()
+          if (!visible && !cancelled) await win.setFocus()
         } catch (error) {
           log.warn("window-show: failed to reveal main window", {
             error: error instanceof Error ? error.message : String(error),

@@ -223,7 +223,7 @@ export class TauriLocator {
     options?: ActionOption
   ): Promise<unknown>
 
-  count(): Promise<number>
+  count(options?: TimeoutOption): Promise<number>
   allTextContents(): Promise<string[]>
   allInnerTexts(): Promise<string[]>
   textContent(options?: TimeoutOption): Promise<string | null>
@@ -248,13 +248,13 @@ export class TauriLocator {
   ariaSnapshot(
     options?: TimeoutOption & { mode?: "ai"; depth?: number; boxes?: boolean }
   ): Promise<string>
-  isVisible(): Promise<boolean>
-  isHidden(): Promise<boolean>
-  isEnabled(): Promise<boolean>
-  isDisabled(): Promise<boolean>
-  isEditable(): Promise<boolean>
-  isChecked(): Promise<boolean>
-  isFocused(): Promise<boolean>
+  isVisible(options?: TimeoutOption): Promise<boolean>
+  isHidden(options?: TimeoutOption): Promise<boolean>
+  isEnabled(options?: TimeoutOption): Promise<boolean>
+  isDisabled(options?: TimeoutOption): Promise<boolean>
+  isEditable(options?: TimeoutOption): Promise<boolean>
+  isChecked(options?: TimeoutOption): Promise<boolean>
+  isFocused(options?: TimeoutOption): Promise<boolean>
   waitFor(options?: number | (TimeoutOption & { state?: LocatorState })): Promise<void>
 }
 
@@ -349,8 +349,8 @@ export class TauriPage {
     includeHidden?: boolean
     selector?: string
   }): Promise<unknown>
-  url(): Promise<string>
-  title(): Promise<string>
+  url(options?: TimeoutOption): Promise<string>
+  title(options?: TimeoutOption): Promise<string>
   content(): Promise<string>
   goto(url: string, options?: TimeoutOption & { waitUntil?: string }): Promise<{ url: string }>
   reload(options?: TimeoutOption & { waitUntil?: string }): Promise<void>
@@ -460,7 +460,7 @@ export class TauriPage {
   readNetwork(options?: DiagnosticReadOptions): Promise<DiagnosticRead>
   nativeLogs(options?: { lines?: number }): Promise<Array<{ source: string; text: string }>>
   window(label: string): TauriPage
-  listWindows(): Promise<WindowInfo[]>
+  listWindows(options?: TimeoutOption): Promise<WindowInfo[]>
   waitForWindow(
     predicate: (window: WindowInfo) => boolean,
     options?: TimeoutOption

@@ -32,8 +32,8 @@ export interface HostModeStatus {
   /** The persisted mode. */
   enabled: boolean
   /**
-   * This process was a login launch in host mode and must not reveal the main
-   * window at boot. Fixed for the life of the process.
+   * Keep the main window hidden at boot for a login in host mode or a
+   * background smoke run. Fixed for the life of the process.
    */
   bootHidden: boolean
   /** Whether the OS keep-awake assertion is currently active (#10). */

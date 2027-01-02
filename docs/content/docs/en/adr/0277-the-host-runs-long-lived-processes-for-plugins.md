@@ -49,7 +49,7 @@ Sandbox previews get a host name of their own and refuse `127.0.0.1`, because po
 - Every instance keeps the parameters of its last start in the Host's database, so that the user can start it again, also after the app did. They are shown in the command line anyway and are never secrets.
 - What a plugin writes to a process is not shown and not logged. What the process answers is in its log.
 - A process that was handed over is no longer a child of the app, so its exit code is unknown.
-- A quit through the Dock or a logout on macOS does not pass the point where an app can ask or wait. The app's cleanup now runs there too, so the processes stop, but there is no question.
+- A quit through the Dock or a logout on macOS waits for the app's cleanup, so the processes stop. There is no question, because a logout must not wait for an answer.
 - Forgotten processes hold memory until they are stopped or the app quits. The Job Center shows their age. There is no time limit, because that is the problem being solved.
 - Not in the first version: Windows, where the supervisor cannot prove who owns a listener; sandboxed and remote conversations; phones and browsers.
 

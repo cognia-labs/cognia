@@ -20,28 +20,28 @@ beforeEach(() => {
 
 describe("relaunchKeepingProcesses", () => {
   it("announces the restart before it happens", async () => {
-    const steps: string[] = []
-    invoke.mockImplementation(async (_command, { plan }) => steps.push(plan.kind))
-    await relaunchKeepingProcesses(async () => void steps.push("relaunch"))
-    expect(steps).toEqual(["restart", "relaunch"])
+    await relaunchKeepingProcesses()
+    expect(invoke.mock.calls).toEqual([[COMMAND, { plan: { kind: "restart" } }], ["app_restart"]])
   })
 
   it("takes the announcement back when the app did not restart", async () => {
-    const relaunch = async () => {
-      throw new Error("denied")
-    }
-    await expect(relaunchKeepingProcesses(relaunch)).rejects.toThrow("denied")
+    invoke.mockImplementation(async (command) => {
+      if (command === "app_restart") throw new Error("denied")
+    })
+    await expect(relaunchKeepingProcesses()).rejects.toThrow("denied")
     expect(invoke.mock.calls).toEqual([
       [COMMAND, { plan: { kind: "restart" } }],
+      ["app_restart"],
       [COMMAND, { plan: { kind: "cancelRestart" } }],
     ])
   })
 
   it("restarts even when the announcement fails", async () => {
-    invoke.mockRejectedValue(new Error("no such command"))
-    const relaunch = jest.fn(async () => {})
-    await relaunchKeepingProcesses(relaunch)
-    expect(relaunch).toHaveBeenCalledTimes(1)
+    invoke.mockImplementation(async (command) => {
+      if (command === COMMAND) throw new Error("no such command")
+    })
+    await relaunchKeepingProcesses()
+    expect(invoke).toHaveBeenLastCalledWith("app_restart")
     expect(warn).toHaveBeenCalledWith("could not announce how the app ends", {
       error: "no such command",
     })

@@ -4,6 +4,7 @@
 //! explicitly enabled.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -880,6 +881,22 @@ async fn health(
     })))
 }
 
+/// A window can gain and lose focus between two debugger requests.
+#[derive(Default)]
+pub(crate) struct SmokeFocus(AtomicBool);
+
+impl SmokeFocus {
+    pub(crate) fn observe(&self, event: &tauri::WindowEvent) {
+        if matches!(event, tauri::WindowEvent::Focused(true)) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn taken(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 async fn windows(
     State(state): State<SharedState>,
     Extension(context): Extension<ClientContext>,
@@ -939,7 +956,15 @@ async fn windows(
             .map_err(session_error)?;
     }
     entries.sort_by(|left, right| left["label"].as_str().cmp(&right["label"].as_str()));
-    Ok(Json(json!({ "ok": true, "windows": entries })))
+    let mut report = json!({ "ok": true, "windows": entries });
+    if let Some(focus) = state
+        .app_handle
+        .try_state::<SmokeFocus>()
+        .filter(|_| !scoped)
+    {
+        report["backgroundFocusTaken"] = json!(focus.taken());
+    }
+    Ok(Json(report))
 }
 
 async fn snapshot(
@@ -2292,6 +2317,17 @@ fn api_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_smoke_remembers_transient_focus_after_a_window_closes() {
+        let focus = SmokeFocus::default();
+        focus.observe(&tauri::WindowEvent::Focused(false));
+        assert!(!focus.taken());
+        focus.observe(&tauri::WindowEvent::Focused(true));
+        focus.observe(&tauri::WindowEvent::Focused(false));
+        focus.observe(&tauri::WindowEvent::Destroyed);
+        assert!(focus.taken());
+    }
 
     #[test]
     fn snapshot_settles_known_rejection_but_retains_unknown_capture() {

@@ -8,9 +8,14 @@
 //! async cleanup finishes without blocking the UI event loop.
 //!
 //! macOS has a second way out: the Dock's Quit, a logout and an update of the
-//! system end the event loop at once and only report `Exit`. The cleanup then
-//! runs while the event loop waits. The app's own quit items use
-//! [`AppHandle::exit`] and not the predefined item, which takes that way too.
+//! system ask AppKit to end the app. `terminate_request` answers "later" and
+//! lets it go on once the cleanup is done.
+//!
+//! The cleanup never holds the main thread on either way. WebKit and Tauri make
+//! threads of the runtime wait for the main thread, and one of those can hold
+//! the clock of the whole runtime, so that no time limit in the cleanup would
+//! ever pass. Tauri does not let anyone put off a restart, so [`restart`]
+//! cleans up before it asks for one.
 //!
 //! A raw `SIGINT` (the terminal Ctrl+C under `pnpm tauri dev`) or `SIGTERM`
 //! never reaches that handler: with no handler installed the kernel applies the
@@ -30,14 +35,20 @@
 
 pub use cognia_core::shutdown_signal::{wait_for_signal, SIGNAL_EXIT_CODE};
 use cognia_plugin_runtime::persistent_processes::{self, HandoverQuestion};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
+#[cfg(target_os = "macos")]
+mod terminate_request;
+
 /// How long a quit waits for the user's answer. No answer means stop.
 const QUESTION_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long an end of the event loop waits for a cleanup that already runs.
-const RUNNING_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an end of the event loop that nobody announced waits for the
+/// cleanup. A little more than the child processes get.
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(16);
 /// How long a quit waits for connections and listeners. Less than the child
 /// processes get, so that these never make it longer.
 const OTHER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,6 +58,9 @@ const GATEWAY_DRAIN: Duration = Duration::from_secs(3);
 
 /// A signal asked for the exit, so nobody may be there to answer.
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+/// The running app, for callers that have no handle of its real type.
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
 /// Ordinary quit is two-phase: keep the event loop alive until cleanup has
 /// finished, then let the second exit request through. Repeated requests must
@@ -77,10 +91,14 @@ impl ExitState {
         self.0.store(2, Ordering::Release);
     }
 
-    /// Wait for a cleanup that runs on another thread.
+    fn is_complete(&self) -> bool {
+        self.0.load(Ordering::Acquire) == 2
+    }
+
+    /// Wait for a cleanup that runs on another thread, without the runtime.
     fn wait_until_complete(&self, limit: Duration) -> bool {
         let start = Instant::now();
-        while self.0.load(Ordering::Acquire) != 2 {
+        while !self.is_complete() {
             if start.elapsed() >= limit {
                 return false;
             }
@@ -95,55 +113,99 @@ pub(crate) fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     let (api, code) = match event {
         tauri::RunEvent::ExitRequested { api, code, .. } => (api, code),
         // The event loop is over: this is the last chance.
-        tauri::RunEvent::Exit => {
-            match state.request() {
-                ExitAction::Start => {
-                    tauri::async_runtime::block_on(cleanup(app));
-                    state.complete();
-                }
-                ExitAction::Wait => {
-                    if !state.wait_until_complete(RUNNING_CLEANUP_TIMEOUT) {
-                        log::warn!("the app ends before its cleanup has finished");
-                    }
-                }
-                ExitAction::Allow => {}
-            }
-            return;
-        }
+        tauri::RunEvent::Exit => return clean_up_now(app, false),
         _ => return,
     };
-    // Tauri ignores prevent_exit for its reserved restart code. Preserve its
-    // existing synchronous restart teardown; ordinary quit can be deferred.
     if code == Some(tauri::RESTART_EXIT_CODE) {
-        if state.request() == ExitAction::Start {
-            tauri::async_runtime::block_on(async {
-                if persistent_processes::restart_keeps_processes() {
-                    keep_processes().await;
-                }
-                cleanup(app).await;
-            });
-            state.complete();
-        }
-        return;
+        return clean_up_now(app, persistent_processes::restart_keeps_processes());
     }
     match state.request() {
         ExitAction::Allow => {}
         ExitAction::Wait => api.prevent_exit(),
         ExitAction::Start => {
             api.prevent_exit();
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(question) = persistent_processes::quit_question() {
-                    if !SIGNALLED.load(Ordering::Acquire) && ask(&app, question).await {
-                        keep_processes().await;
+            let asked = app.clone();
+            let keep = async move {
+                match persistent_processes::quit_question() {
+                    Some(question) if !SIGNALLED.load(Ordering::Acquire) => {
+                        ask(&asked, question).await
                     }
+                    _ => false,
                 }
-                cleanup(&app).await;
-                app.state::<ExitState>().complete();
-                app.exit(code.unwrap_or(0));
+            };
+            spawn_cleanup(app, keep, move |app| app.exit(code.unwrap_or(0)));
+        }
+    }
+}
+
+/// Clean up while the event loop goes on, then call `then`. Only for the caller
+/// whose request was the first.
+fn spawn_cleanup(
+    app: &tauri::AppHandle,
+    keep: impl Future<Output = bool> + Send + 'static,
+    then: impl FnOnce(&tauri::AppHandle) + Send + 'static,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if keep.await {
+            keep_processes().await;
+        }
+        cleanup(&app).await;
+        app.state::<ExitState>().complete();
+        then(&app);
+    });
+}
+
+/// The app ends without having asked. The event loop has to wait, so the time
+/// limit is this thread's own.
+fn clean_up_now(app: &tauri::AppHandle, keep: bool) {
+    let state = app.state::<ExitState>();
+    if state.request() == ExitAction::Start {
+        spawn_cleanup(app, std::future::ready(keep), |_| {});
+    }
+    if !state.wait_until_complete(CLEANUP_TIMEOUT) {
+        log::warn!("the app ends before its cleanup has finished");
+    }
+}
+
+/// End everything the app started, then start the app again. Nothing happens
+/// when the app is already on its way out.
+pub fn restart() {
+    let Some(app) = APP.get() else {
+        log::error!("no restart: the app has not started yet");
+        return;
+    };
+    if app.state::<ExitState>().request() == ExitAction::Start {
+        let keep = async { persistent_processes::restart_keeps_processes() };
+        spawn_cleanup(app, keep, |app| app.request_restart());
+    }
+}
+
+/// The page asks for a restart, after an update for example.
+#[tauri::command]
+pub fn app_restart() {
+    restart();
+}
+
+/// macOS wants the app to end. True when it may do so at once. Otherwise
+/// `then` is called when it may. No question about persistent processes: a
+/// logout must not wait for an answer.
+#[cfg(target_os = "macos")]
+fn may_terminate(then: impl FnOnce() + Send + 'static) -> bool {
+    let Some(app) = APP.get() else { return true };
+    match app.state::<ExitState>().request() {
+        ExitAction::Allow => return true,
+        ExitAction::Start => spawn_cleanup(app, std::future::ready(false), move |_| then()),
+        ExitAction::Wait => {
+            tauri::async_runtime::spawn(async move {
+                while !app.state::<ExitState>().is_complete() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                then();
             });
         }
     }
+    false
 }
 
 /// Hand the persistent processes over to the next start (ADR-0277). The cleanup
@@ -250,12 +312,17 @@ async fn cleanup(app_handle: &tauri::AppHandle) {
     log::info!("graceful app cleanup complete, every process accounted for: {accounted_for}");
 }
 
-/// Spawn the shutdown-signal listener. Best-effort — a failure to hook the
-/// signals is logged and leaves the kernel default in place (Ctrl+C still
-/// kills the process, just without graceful teardown), so the app keeps
-/// booting either way.
+/// Listen to the shutdown signals and to what macOS asks. Best-effort — a
+/// failure to hook the signals is logged and leaves the kernel default in place
+/// (Ctrl+C still kills the process, just without graceful teardown), so the app
+/// keeps booting either way. Call it on the main thread.
 #[cfg(desktop)]
 pub fn install(app: tauri::AppHandle) {
+    let _ = APP.set(app.clone());
+    #[cfg(target_os = "macos")]
+    if let Err(error) = terminate_request::install() {
+        log::warn!("a quit from the Dock holds the app until its cleanup is done: {error}");
+    }
     tauri::async_runtime::spawn(async move {
         // First signal: ask Tauri to exit so the `RunEvent` teardown runs.
         wait_for_signal().await;

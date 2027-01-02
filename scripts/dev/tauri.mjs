@@ -64,9 +64,8 @@ export function withDefaultFeatures(args) {
  * the steps so a direct `tauri dev` or the system-node launcher still prepares
  * everything.
  *
- * Only `pnpm <script>` steps whose package script is a `cargo build` qualify:
- * cargo is the step whose cost can exceed the timeout, and the only one whose
- * second run is free.
+ * The pinned Node download can also outlast the wait. Warm it separately
+ * when the active dev configuration requests the host runtime.
  */
 export function cargoPrepareScripts(beforeDevCommand, scripts) {
   if (typeof beforeDevCommand !== "string") return []
@@ -133,7 +132,16 @@ export function devPrepareScripts(args, root) {
 
   const config = JSON.parse(readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"))
   const { scripts } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))
-  return cargoPrepareScripts(resolveBeforeDevCommand(args, config, root), scripts ?? {})
+  const command = resolveBeforeDevCommand(args, config, root)
+  const steps = cargoPrepareScripts(command, scripts ?? {})
+  const explicitTarget = args.some((arg) => /^(-t|--target(?:=|$))/.test(arg))
+  if (
+    !explicitTarget &&
+    command?.split("&&").some((step) => /^pnpm (?:run )?plugin-node:prepare$/.test(step.trim()))
+  ) {
+    steps.push("plugin-node:prepare")
+  }
+  return steps
 }
 
 /** Check the frontend port before Tauri can mistake it for this run's server. */
@@ -148,13 +156,14 @@ export function devPreparePort(args, root) {
   return null
 }
 
-function runPnpmScript(name, { cwd, env }) {
-  const isWindows = process.platform === "win32"
-  const child = spawn(isWindows ? "pnpm.cmd" : "pnpm", ["run", name], {
+export function runPnpmScript(name, { cwd, env, spawnChild = spawn, platform = process.platform }) {
+  const isWindows = platform === "win32"
+  const child = spawnChild(isWindows ? "pnpm.cmd" : "pnpm", ["run", name], {
     cwd,
     env,
     shell: isWindows,
     stdio: "inherit",
+    windowsHide: env.COGNIA_AGENT_DEBUG_BACKGROUND === "1",
   })
 
   return new Promise((resolve, reject) => {
@@ -220,7 +229,7 @@ export async function runTauri(args, { env = process.env } = {}) {
     return runWithPluginArtifacts({
       root,
       args: [process.execPath, tauriCli, ...withFailFastDev(withDefaultFeatures(args))],
-      env,
+      env: isDevLaunch(args) ? { ...env, COGNIA_DEV_LAUNCHER_PID: String(process.pid) } : env,
     })
   // The wrapper runs the installed CLI; launching must not trigger pnpm's implicit install.
   const child = spawn(process.execPath, [tauriCli, ...withFailFastDev(withDefaultFeatures(args))], {

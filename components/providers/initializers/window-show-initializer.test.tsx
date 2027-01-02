@@ -1,7 +1,8 @@
 /**
  * @jest-environment jsdom
  */
-import { render, waitFor } from "@testing-library/react"
+import { act, render, waitFor } from "@testing-library/react"
+import { MessageChannel as NodeMessageChannel } from "node:worker_threads"
 
 const logWarn = jest.fn()
 jest.mock("@cognia/logging", () => ({
@@ -24,8 +25,9 @@ import { isMacPlatform } from "@/lib/tauri/os"
 
 const show = jest.fn().mockResolvedValue(undefined)
 const setFocus = jest.fn().mockResolvedValue(undefined)
+const isVisible = jest.fn().mockResolvedValue(false)
 jest.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ show, setFocus }),
+  getCurrentWindow: () => ({ isVisible, show, setFocus }),
 }))
 
 const invoke = jest.fn()
@@ -53,10 +55,12 @@ function routeInvoke(bootHidden: boolean, rest: (cmd: string) => Promise<unknown
  */
 function flushRaf() {
   let original: typeof requestAnimationFrame
+  let originalCancel: typeof cancelAnimationFrame
   const queue: FrameRequestCallback[] = []
   return {
     install() {
       original = window.requestAnimationFrame
+      originalCancel = window.cancelAnimationFrame
       window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
         queue.push(cb)
         return queue.length
@@ -72,6 +76,7 @@ function flushRaf() {
     },
     restore() {
       window.requestAnimationFrame = original
+      window.cancelAnimationFrame = originalCancel
     },
   }
 }
@@ -83,6 +88,7 @@ beforeEach(() => {
   isTauriMock.mockReset()
   jest.mocked(isMacPlatform).mockReturnValue(false)
   show.mockReset().mockResolvedValue(undefined)
+  isVisible.mockReset().mockResolvedValue(false)
   setFocus.mockReset().mockResolvedValue(undefined)
   invoke.mockReset()
   routeInvoke(false, () => Promise.resolve(undefined))
@@ -101,6 +107,125 @@ test("web mode never shows the window", () => {
   raf.drain()
   expect(container).toBeEmptyDOMElement()
   expect(show).not.toHaveBeenCalled()
+})
+
+test("a background smoke never reveals after mounting or reloading the renderer", async () => {
+  isTauriMock.mockReturnValue(true)
+  jest.mocked(isMacPlatform).mockReturnValue(true)
+  Object.defineProperty(window, "__COGNIA_BACKGROUND_SMOKE__", { configurable: true, value: true })
+  try {
+    for (let i = 0; i < 2; i++) {
+      const { unmount } = render(<WindowShowInitializer />)
+      await act(async () => {})
+      unmount()
+    }
+    expect(invoke).not.toHaveBeenCalled()
+    expect(show).not.toHaveBeenCalled()
+    expect(setFocus).not.toHaveBeenCalled()
+  } finally {
+    Reflect.deleteProperty(window, "__COGNIA_BACKGROUND_SMOKE__")
+  }
+})
+
+describe("scheduling in a hidden desktop smoke", () => {
+  let saved: Array<[string, PropertyDescriptor | undefined]>
+
+  beforeEach(() => {
+    saved = ["MessageChannel", "scheduler", "__COGNIA_BACKGROUND_SMOKE__"].map((key) => [
+      key,
+      Object.getOwnPropertyDescriptor(window, key),
+    ])
+    Object.defineProperty(window, "MessageChannel", {
+      configurable: true,
+      value: NodeMessageChannel,
+    })
+    Object.defineProperty(window, "__COGNIA_BACKGROUND_SMOKE__", {
+      configurable: true,
+      value: true,
+    })
+    Reflect.deleteProperty(window, "scheduler")
+    isTauriMock.mockReturnValue(true)
+    jest.mocked(isMacPlatform).mockReturnValue(true)
+  })
+
+  afterEach(() => {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(window, key, descriptor)
+      else Reflect.deleteProperty(window, key)
+    }
+  })
+
+  test("hidden WebKit yields a task without a timer and keeps in-flight work on unmount", async () => {
+    const { unmount } = render(<WindowShowInitializer />)
+    const scheduler = Reflect.get(window, "scheduler") as { yield: () => Promise<void> }
+    expect(scheduler?.yield).toEqual(expect.any(Function))
+    const posted = jest.spyOn(window, "setTimeout")
+    try {
+      const order: string[] = []
+      const first = scheduler.yield().then(() => order.push("first"))
+      const second = scheduler.yield().then(() => order.push("second"))
+      await Promise.resolve()
+      expect(order).toEqual([])
+      expect(posted).not.toHaveBeenCalled()
+      unmount()
+      expect(Reflect.has(window, "scheduler")).toBe(false)
+      await Promise.all([first, second])
+      expect(order.sort()).toEqual(["first", "second"])
+      expect(show).not.toHaveBeenCalled()
+      expect(setFocus).not.toHaveBeenCalled()
+    } finally {
+      posted.mockRestore()
+    }
+  })
+
+  test.each([
+    { tauri: true, mac: true, smoke: false },
+    { tauri: true, mac: false, smoke: true },
+    { tauri: false, mac: true, smoke: true },
+  ])("leaves scheduling alone for %o", ({ tauri, mac, smoke }) => {
+    isTauriMock.mockReturnValue(tauri)
+    jest.mocked(isMacPlatform).mockReturnValue(mac)
+    if (!smoke) Reflect.deleteProperty(window, "__COGNIA_BACKGROUND_SMOKE__")
+    const { unmount } = render(<WindowShowInitializer />)
+    expect(Reflect.has(window, "scheduler")).toBe(false)
+    unmount()
+    expect(Reflect.has(window, "scheduler")).toBe(false)
+  })
+
+  test.each(["before", "after"])("keeps a scheduler installed %s mount", (when) => {
+    const native = { yield: jest.fn() }
+    const install = () =>
+      Object.defineProperty(window, "scheduler", { configurable: true, value: native })
+    if (when === "before") install()
+    const { unmount } = render(<WindowShowInitializer />)
+    if (when === "after") install()
+    expect(Reflect.get(window, "scheduler")).toBe(native)
+    unmount()
+    expect(Reflect.get(window, "scheduler")).toBe(native)
+  })
+})
+
+test.each([true, false])(
+  "reloading a visible window acknowledges boot without taking focus (mac=%s)",
+  async (mac) => {
+    isTauriMock.mockReturnValue(true)
+    jest.mocked(isMacPlatform).mockReturnValue(mac)
+    isVisible.mockResolvedValue(true)
+    render(<WindowShowInitializer />)
+    raf.drain()
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("webview_acknowledge_boot_reveal"))
+    expect(show).not.toHaveBeenCalled()
+    expect(setFocus).not.toHaveBeenCalled()
+  }
+)
+
+test("a failed visibility query still reveals a normal launch", async () => {
+  isTauriMock.mockReturnValue(true)
+  isVisible.mockRejectedValue(new Error("unavailable"))
+  render(<WindowShowInitializer />)
+  raf.drain()
+  await waitFor(() => expect(setFocus).toHaveBeenCalledTimes(1))
+  expect(show).toHaveBeenCalledTimes(1)
 })
 
 test("Tauri mode reveals and focuses the window after two frames", async () => {
@@ -138,6 +263,33 @@ test("does not reveal when unmounted before the frames fire", async () => {
   // Give any in-flight microtasks a chance to (not) run.
   await Promise.resolve()
   expect(show).not.toHaveBeenCalled()
+})
+
+test("unmount during the visibility check cancels the pending reveal", async () => {
+  isTauriMock.mockReturnValue(true)
+  const visible = Promise.withResolvers<boolean>()
+  isVisible.mockReturnValueOnce(visible.promise)
+  const { unmount } = render(<WindowShowInitializer />)
+  raf.drain()
+  await waitFor(() => expect(isVisible).toHaveBeenCalledTimes(1))
+  unmount()
+  await act(async () => visible.resolve(false))
+  expect(show).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalledWith("webview_acknowledge_boot_reveal")
+  expect(setFocus).not.toHaveBeenCalled()
+})
+
+test("unmount while acknowledging a shown window prevents delayed focus", async () => {
+  isTauriMock.mockReturnValue(true)
+  const ack = Promise.withResolvers<void>()
+  routeInvoke(false, () => ack.promise)
+  const { unmount } = render(<WindowShowInitializer />)
+  raf.drain()
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("webview_acknowledge_boot_reveal"))
+  expect(show).toHaveBeenCalledTimes(1)
+  unmount()
+  await act(async () => ack.resolve())
+  expect(setFocus).not.toHaveBeenCalled()
 })
 
 test("logs a warning when show() rejects with an Error", async () => {

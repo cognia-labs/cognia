@@ -172,3 +172,9 @@ export function isMainAppWindow(getLabel: () => string | undefined = readWebview
   const role = getWindowRole(getLabel)
   return role === "main" || role === "web"
 }
+
+export function isBackgroundSmoke(): boolean {
+  return (
+    typeof window !== "undefined" && Reflect.get(window, "__COGNIA_BACKGROUND_SMOKE__") === true
+  )
+}

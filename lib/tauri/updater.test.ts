@@ -10,7 +10,8 @@ jest.mock("@tauri-apps/api/core", () => ({
   ...jest.requireActual("@tauri-apps/api/core"),
   // Bypass the global core mapper's no-op Resource.close for the real Update test.
   Resource: jest.requireActual("../../node_modules/@tauri-apps/api/core.cjs").Resource,
-  invoke: (command: string, args: unknown) => invokeMock(command, args),
+  invoke: (command: string, args: unknown) =>
+    command === "app_restart" ? relaunchMock() : invokeMock(command, args),
 }))
 jest.mock(
   "@tauri-apps/plugin-updater",
@@ -64,9 +65,6 @@ jest.mock("@/stores/settings/settings-store", () => ({
 }))
 
 const relaunchMock = jest.fn(async () => {})
-jest.mock("@tauri-apps/plugin-process", () => ({ relaunch: () => relaunchMock() }), {
-  virtual: true,
-})
 
 const saveWindowStateMock = jest.fn(async (_flags?: number) => {})
 jest.mock(

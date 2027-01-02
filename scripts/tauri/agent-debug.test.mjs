@@ -6,8 +6,20 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createServer } from "node:http"
 import { pathToFileURL } from "node:url"
-import { resolveBeforeDevCommand } from "../dev/tauri.mjs"
+import { devPreparePort, devPrepareScripts, resolveBeforeDevCommand } from "../dev/tauri.mjs"
 import * as debug from "./agent-debug.mjs"
+
+test("only an explicitly backgrounded sandbox smoke can suppress desktop activation", () => {
+  const inherited = { COGNIA_AGENT_DEBUG_BACKGROUND: "1" }
+  const session = { sandbox: "/fresh", nativeSmoke: true, background: true }
+  const flag = (run) =>
+    debug.agentDebugEnvironment(inherited, "/repo", run).COGNIA_AGENT_DEBUG_BACKGROUND
+  assert.equal(flag(session), "1")
+  assert.equal(flag({ ...session, background: false }), undefined)
+  assert.equal(flag({ ...session, nativeSmoke: false }), undefined)
+  assert.equal(flag({ ...session, sandbox: undefined }), undefined)
+  assert.equal(flag(undefined), undefined)
+})
 
 test("native smoke selects a same-origin static document without compiling the app route", () => {
   assert.equal(debug.parseArgs(["launch", "--native-smoke"]).options["native-smoke"], true)
@@ -16,6 +28,49 @@ test("native smoke selects a same-origin static document without compiling the a
     build: { devUrl: "http://localhost:3000/cognia-native-automation-smoke.html" },
   })
   assert.equal(args.at(-2), "--config")
+})
+
+test("static native smoke keeps desktop setup, the same boot URL and both port checks", async () => {
+  const root = path.resolve(import.meta.dirname, "../..")
+  const base = JSON.parse(fs.readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"))
+  const original = debug.tauriDevArgs({ "native-smoke": true, "no-watch": true })
+  const args = await debug.staticSmokeArgs(original)
+  assert.deepEqual(args.slice(0, original.length), original)
+  assert.deepEqual(
+    devPrepareScripts(args.slice(1), root),
+    devPrepareScripts(original.slice(1), root)
+  )
+  assert.equal(devPreparePort(args.slice(1), root), 3000)
+  const server = "node scripts/e2e/serve-out.mjs --native-smoke --port 3000"
+  assert.equal(
+    resolveBeforeDevCommand(args.slice(1), base, root),
+    base.build.beforeDevCommand.replace(/pnpm dev$/, server)
+  )
+  const withHook = (beforeDevCommand) => [
+    ...original,
+    "--config",
+    JSON.stringify({ build: { beforeDevCommand } }),
+  ]
+  const hook = "pnpm custom:prepare && node scripts/dev/free-port.mjs 3000 && pnpm dev"
+  const custom = await debug.staticSmokeArgs(withHook(hook))
+  assert.equal(
+    resolveBeforeDevCommand(custom.slice(1), base, root),
+    hook.replace(/pnpm dev$/, server)
+  )
+  for (const invalid of ["pnpm dev", hook.replace("3000", "3317"), hook + " && pnpm extra"]) {
+    await assert.rejects(debug.staticSmokeArgs(withHook(invalid)), /Tauri dev hook/)
+  }
+})
+
+test("Windows smoke passes the hook as one argument without a pnpm shell shim", async () => {
+  const args = await debug.staticSmokeArgs(debug.tauriDevArgs({ "native-smoke": true }))
+  const [executable, argv] = debug.tauriLaunchCommand(args, true, "win32")
+  assert.equal(executable, process.execPath)
+  assert.equal(argv[0], path.resolve(import.meta.dirname, "../dev/tauri.mjs"))
+  assert.deepEqual(argv.slice(1), args.slice(1))
+  assert.match(JSON.parse(argv.at(-1)).build.beforeDevCommand, /&& node scripts\/e2e\/serve-out/)
+  assert.deepEqual(debug.tauriLaunchCommand(args, true, "darwin"), ["pnpm", args])
+  assert.deepEqual(debug.tauriLaunchCommand(args, false, "win32"), ["pnpm", args])
 })
 
 test("native smoke fixture creation refuses foreign files and cleanup preserves changed content", () => {
@@ -101,6 +156,303 @@ test("public smoke scripts only remove the exact file they published", (t) => {
   assert.equal(fs.readFileSync(file, "utf8"), "changed")
   assert.deepEqual(fs.readdirSync(dir).sort(), ["fixture.js", "retired.js"])
 })
+
+test("a desktop smoke cannot reuse or stop an existing sandbox", async (t) => {
+  const parent = path.resolve(".cache/tauri-agent-debug/native-smoke-tests")
+  fs.mkdirSync(parent, { recursive: true })
+  const workspace = fs.mkdtempSync(path.join(parent, "occupied-"))
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }))
+  const script = path.join(workspace, "scripts/tauri/agent-debug.mjs")
+  const record = path.join(workspace, ".cache/tauri-agent-debug/session.json")
+  fs.mkdirSync(path.dirname(script), { recursive: true })
+  fs.mkdirSync(path.dirname(record), { recursive: true })
+  fs.copyFileSync(new URL("./agent-debug.mjs", import.meta.url), script)
+  const owner = JSON.stringify({
+    workspace,
+    sessionId: "another-run",
+    healthPid: process.pid,
+    noWatch: true,
+    shared: false,
+    sandbox: path.join(workspace, "home"),
+  })
+  fs.writeFileSync(record, owner)
+  const isolated = await import(pathToFileURL(script).href)
+  const check = t.mock.fn()
+  await assert.rejects(isolated.withFreshAgentSandbox(check), { code: "debug_session_busy" })
+  assert.equal(check.mock.callCount(), 0)
+  assert.equal(fs.readFileSync(record, "utf8"), owner)
+
+  const { healthPid, ...interrupted } = JSON.parse(owner)
+  const endpointFile = path.join(workspace, "interrupted.json")
+  fs.writeFileSync(
+    endpointFile,
+    JSON.stringify({
+      debugSession: {
+        workspace,
+        sessionId: interrupted.sessionId,
+        pid: healthPid,
+        sandboxHome: interrupted.sandbox,
+      },
+    })
+  )
+  const pending = JSON.stringify({ ...interrupted, endpointFile })
+  fs.writeFileSync(record, pending)
+  await assert.rejects(isolated.withFreshAgentSandbox(check), { code: "debug_session_busy" })
+  assert.equal(fs.readFileSync(record, "utf8"), pending)
+
+  const rebuilt = JSON.stringify({ ...interrupted, endpointFile, healthPid: 2_147_483_646 })
+  fs.writeFileSync(record, rebuilt)
+  await assert.rejects(isolated.withFreshAgentSandbox(check, { env: { PATH: workspace } }), {
+    code: "debug_session_busy",
+  })
+  assert.equal(fs.readFileSync(record, "utf8"), rebuilt)
+})
+
+function startupFixture(t) {
+  const workspace = fs.mkdtempSync(path.resolve(".cache/interrupted-desktop-"))
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }))
+  const script = path.join(workspace, "scripts/tauri/agent-debug.mjs")
+  const record = path.join(workspace, ".cache/tauri-agent-debug/session.json")
+  const document = path.join(workspace, "public/cognia-native-automation-smoke.html")
+  fs.mkdirSync(path.join(workspace, "public"))
+  fs.mkdirSync(path.join(workspace, "src-tauri"))
+  fs.writeFileSync(
+    path.join(workspace, "src-tauri/tauri.conf.json"),
+    JSON.stringify({ build: { devUrl: "http://localhost:3000/" } })
+  )
+  fs.mkdirSync(path.dirname(script), { recursive: true })
+  fs.copyFileSync(new URL("./agent-debug.mjs", import.meta.url), script)
+  return { workspace, script, record, document }
+}
+
+test("a second fresh smoke refuses a busy lifecycle lock without spending the build budget", async (t) => {
+  const { script, record } = startupFixture(t)
+  const isolated = await import(pathToFileURL(script).href)
+  await isolated.withLifecycleLock(async () => {
+    await assert.rejects(
+      isolated.withFreshAgentSandbox(() => assert.fail("a second smoke started"), {
+        timeout: 60_000,
+        signal: AbortSignal.timeout(500),
+        env: { PATH: "" },
+      }),
+      { code: "debug_lifecycle_busy" }
+    )
+  })
+  assert.equal(fs.existsSync(record), false)
+  assert.equal(await isolated.withLifecycleLock(() => "released"), "released")
+})
+
+for (const outcome of ["success", "failure", "replaced", "static"]) {
+  test(
+    `a managed smoke retires only a successful run's original home (${outcome})`,
+    {
+      skip: process.platform === "win32",
+    },
+    async (t) => {
+      const { workspace, script, record, document } = startupFixture(t)
+      const isolated = await import(pathToFileURL(script).href)
+      const useStatic = outcome === "static"
+      if (useStatic) {
+        fs.symlinkSync(
+          path.resolve(import.meta.dirname, "../dev"),
+          path.join(workspace, "scripts/dev")
+        )
+        fs.copyFileSync(
+          path.resolve(import.meta.dirname, "../../src-tauri/tauri.conf.json"),
+          path.join(workspace, "src-tauri/tauri.conf.json")
+        )
+        fs.writeFileSync(path.join(workspace, debug.AGENT_DEBUG_TAURI_CONFIG), "{}")
+      }
+      fs.writeFileSync(
+        path.join(workspace, "pnpm"),
+        `#!/usr/bin/env node
+    const fs = require("node:fs")
+    const env = process.env
+    fs.writeFileSync("arguments.json", JSON.stringify(process.argv.slice(2)))
+    const debugSession = {
+      sessionId: env.COGNIA_AGENT_DEBUG_SESSION_ID,
+      workspace: env.COGNIA_AGENT_DEBUG_WORKSPACE,
+      sandboxHome: env.COGNIA_AGENT_DEBUG_SANDBOX,
+      appInstanceId: "fixture",
+      pid: process.pid,
+    }
+    fs.mkdirSync(debugSession.sandboxHome, {recursive: true})
+    fs.writeFileSync(env.COGNIA_AGENT_DEBUG_ENDPOINT_FILE, JSON.stringify({
+      debugSession, baseUrl: "http://127.0.0.1:1", devToken: "x".repeat(32),
+    }))
+    setInterval(() => { if (fs.existsSync("shutdown")) process.exit(0) }, 20)
+    setTimeout(() => process.exit(1), 8000)
+  `,
+        { mode: 0o700 }
+      )
+      let running
+      t.mock.method(globalThis, "fetch", async (url) => {
+        running = JSON.parse(fs.readFileSync(record, "utf8"))
+        const { debugSession } = isolated.loadEndpoint(running.endpointFile)
+        if (url.endsWith("/shutdown")) {
+          assert.ok(fs.existsSync(running.sandbox))
+          fs.writeFileSync(path.join(workspace, "shutdown"), "")
+        }
+        return Response.json({
+          agentDebug: true,
+          debugSession,
+          pid: debugSession.pid,
+          helper: { version: 3, readyState: "complete" },
+        })
+      })
+      const result = isolated.withFreshAgentSandbox(
+        () => {
+          const args = JSON.parse(fs.readFileSync(path.join(workspace, "arguments.json"), "utf8"))
+          assert.equal(
+            args.some((arg) => arg.includes("serve-out.mjs --native-smoke")),
+            useStatic
+          )
+          assert.equal(fs.existsSync(document), !useStatic)
+          if (outcome === "failure") throw new Error("failed desktop check")
+          if (outcome === "replaced") {
+            fs.renameSync(running.sandbox, path.join(workspace, "original-home"))
+            fs.mkdirSync(running.sandbox)
+          }
+          fs.writeFileSync(path.join(running.sandbox, "data"), "ephemeral")
+          return "done"
+        },
+        {
+          nativeSmoke: true,
+          env: {
+            PATH: workspace + path.delimiter + process.env.PATH,
+            PLAYWRIGHT_STATIC: useStatic ? "1" : "0",
+          },
+          timeout: 4000,
+        }
+      )
+      if (outcome === "failure") await assert.rejects(result, /failed desktop check/)
+      else assert.equal(await result, "done")
+      assert.ok(fs.existsSync(path.join(workspace, "shutdown")))
+      assert.equal(fs.existsSync(record), false)
+      assert.equal(fs.existsSync(document), false)
+      assert.equal(fs.existsSync(running.logFile), true)
+      assert.equal(fs.existsSync(running.sandbox), outcome === "failure" || outcome === "replaced")
+    }
+  )
+}
+
+test("a synchronous spawn failure leaves no startup intent or smoke document", async (t) => {
+  const { workspace, script, record, document } = startupFixture(t)
+  const isolated = await import(pathToFileURL(script).href)
+  await assert.rejects(
+    isolated.withFreshAgentSandbox(() => assert.fail("invalid environment reached the app"), {
+      nativeSmoke: true,
+      env: { PATH: workspace, INVALID_VALUE: "bad\0input" },
+    }),
+    { code: "ERR_INVALID_ARG_VALUE" }
+  )
+  assert.equal(fs.existsSync(record), false)
+  assert.equal(fs.existsSync(document), false)
+})
+
+test("a missing pnpm leaves no startup intent or smoke document", async (t) => {
+  const { workspace, script, record, document } = startupFixture(t)
+  const child = spawn(process.execPath, [script, "launch", "--native-smoke", "--sandbox"], {
+    cwd: workspace,
+    env: { PATH: workspace, SystemRoot: process.env.SystemRoot },
+    stdio: ["ignore", "ignore", "pipe"],
+  })
+  let stderr = ""
+  child.stderr.on("data", (chunk) => (stderr += chunk))
+  const [code] = await once(child, "close")
+  assert.equal(code, 1)
+  assert.equal(fs.existsSync(record), false)
+  assert.equal(fs.existsSync(document), false)
+  assert.match(JSON.parse(stderr).error, /ENOENT/)
+})
+
+test(
+  "failed PID registration reaps the local child before retiring the intent",
+  {
+    skip: process.platform === "win32",
+  },
+  async (t) => {
+    const { workspace, script, record, document } = startupFixture(t)
+    fs.writeFileSync(path.join(workspace, "pnpm"), "#!/bin/sh\nexec /bin/sleep 8\n", {
+      mode: 0o700,
+    })
+    const isolated = await import(pathToFileURL(script).href)
+    const write = fs.writeFileSync
+    let pid
+    t.mock.method(fs, "writeFileSync", (file, data, ...args) => {
+      if (String(file).startsWith(record + ".")) {
+        const session = JSON.parse(data)
+        if (session.pid) {
+          pid = session.pid
+          throw Object.assign(new Error("ENOSPC recording PID"), { code: "ENOSPC" })
+        }
+      }
+      return write(file, data, ...args)
+    })
+    await assert.rejects(
+      isolated.withFreshAgentSandbox(() => assert.fail("registration did not finish"), {
+        nativeSmoke: true,
+        env: { PATH: workspace },
+        timeout: 3000,
+      }),
+      /ENOSPC/
+    )
+    assert.ok(pid > 1)
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
+    assert.equal(fs.existsSync(record), false)
+    assert.equal(fs.existsSync(document), false)
+  }
+)
+
+test(
+  "an interrupted desktop smoke ends its startup wait and reaps an unresponsive dev child",
+  {
+    skip: process.platform === "win32",
+  },
+  async (t) => {
+    const { workspace, script, record } = startupFixture(t)
+    const childFile = path.join(workspace, "child")
+    fs.writeFileSync(
+      path.join(workspace, "pnpm"),
+      `#!/usr/bin/env node
+    require("node:child_process").spawn(process.execPath, ["-e", \`
+      process.on("SIGTERM", () => {})
+      require("node:fs").writeFileSync("child", JSON.stringify([process.pid, process.env.GIT_CONFIG_GLOBAL]))
+      setTimeout(() => process.exit(1), 9000)
+    \`])
+  `,
+      { mode: 0o700 }
+    )
+    const isolated = await import(pathToFileURL(script).href)
+    const controller = new AbortController()
+    const running = isolated.withFreshAgentSandbox(
+      () => assert.fail("a cancelled launch cannot reach the UI"),
+      {
+        timeout: 4000,
+        signal: controller.signal,
+        env: {
+          PATH: workspace + path.delimiter + process.env.PATH,
+          GIT_CONFIG_GLOBAL: "isolated-config",
+        },
+        nativeSmoke: true,
+      }
+    )
+    const stopped = assert.rejects(running, /cancel startup/)
+    const deadline = Date.now() + 3000
+    while (!fs.existsSync(childFile) && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    const initial = path.join(workspace, "public", "cognia-native-automation-smoke.html")
+    const startedOnSmokeDocument = fs.existsSync(initial)
+    controller.abort(new Error("cancel startup"))
+    await stopped
+    const [child, config] = JSON.parse(fs.readFileSync(childFile, "utf8"))
+    assert.equal(config, "isolated-config")
+    assert.equal(startedOnSmokeDocument, true)
+    assert.equal(fs.existsSync(initial), false)
+    assert.throws(() => process.kill(child, 0), { code: "ESRCH" })
+    assert.equal(fs.existsSync(record), false)
+  }
+)
 
 test("failed launch setup cleans its new document and retires a dead smoke session", async (t) => {
   const parent = path.resolve(".cache/tauri-agent-debug/native-smoke-tests")
@@ -239,6 +591,37 @@ test("startup recovery requires compiled HTML and a never-initialized new window
   )
 })
 
+test("frontend warmup accepts the fractional milliseconds left by the lifecycle lock", async () => {
+  let calls = 0
+  const ready = await debug.warmDevFrontend("http://localhost:3000/", {
+    timeout: 250.5,
+    signal: new AbortController().signal,
+    fetchImpl: async () => {
+      calls++
+      return new Response("<html><title>Cognia</title></html>")
+    },
+  })
+  assert.equal(calls, 1)
+  assert.equal(ready, true)
+})
+
+test("frontend warmup stops the retry delay as soon as startup is cancelled", async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const warmup = debug.warmDevFrontend("http://localhost:3000/", {
+    timeout: 5_000,
+    signal: controller.signal,
+    fetchImpl: async () => {
+      calls++
+      setImmediate(() => controller.abort())
+      throw new Error("connection refused")
+    },
+  })
+  const nextTurn = new Promise((resolve) => setImmediate(() => resolve("still waiting")))
+  assert.equal(await Promise.race([warmup, nextTurn]), false)
+  assert.equal(calls, 1)
+})
+
 test("frontend warmup waits for application HTML rather than an open port or error page", async () => {
   let calls = 0
   const controller = new AbortController()
@@ -342,12 +725,19 @@ test("startup authenticates the new endpoint before warmup and navigates to its 
     const isolated = await import(pathToFileURL(script).href)
     const ready = await isolated.waitForAgent(
       Date.now() - 1000,
-      5000,
+      5000.5,
       undefined,
       undefined,
       session
     )
     assert.equal(ready.health.helper.version, 3)
+    await assert.rejects(
+      isolated.waitForAgent(Date.now() - 5000, 500, undefined, undefined, {
+        ...session,
+        sandbox: path.join(workspace, "unrelated"),
+      }),
+      { code: "debug_sandbox_mismatch" }
+    )
     assert.equal(events.filter((event) => event === "/api/dev/agent/navigate").length, 1)
     assert.equal(events.includes("/api/dev/agent/reload"), false)
   } finally {
@@ -532,6 +922,74 @@ test("stop authenticates without renderer evaluation and kills a wedged owned pr
     [100, "SIGTERM"],
     [100, "SIGKILL"],
   ])
+})
+
+test("stop awaits process tree cleanup before checking the launcher again", async () => {
+  const calls = []
+  let alive = true
+  await shutdownTrackedSession(
+    { pid: 100, healthPid: 101 },
+    {},
+    {
+      send: async () => ({ agentDebug: true, pid: 101 }),
+      alive: () => alive,
+      terminate: async (pid) => {
+        calls.push(pid)
+        await new Promise((resolve) => setImmediate(resolve))
+        alive = false
+      },
+      delay: async () => {},
+    }
+  )
+  assert.deepEqual(calls, [100])
+})
+
+test("stop propagates an unconfirmed tree even if the launcher has exited", async () => {
+  const failure = Object.assign(new Error("taskkill timed out"), {
+    code: "windows_tree_unconfirmed",
+  })
+  let alive = true
+  await assert.rejects(
+    shutdownTrackedSession(
+      { pid: 100, healthPid: 101 },
+      {},
+      {
+        send: async () => ({ agentDebug: true, pid: 101 }),
+        alive: () => alive,
+        terminate: async () => {
+          alive = false
+          throw failure
+        },
+        delay: async () => {},
+      }
+    ),
+    failure
+  )
+})
+
+test("stop authenticates a rebuilt child even after the previous PID and launcher exited", async (t) => {
+  const { workspace } = startupFixture(t)
+  const endpointFile = path.join(workspace, "endpoint.json")
+  const debugSession = { sessionId: "same-session", workspace, pid: 220, appInstanceId: "next" }
+  const endpoint = { debugSession }
+  fs.writeFileSync(endpointFile, JSON.stringify(endpoint))
+  let alive = true
+  const calls = []
+  await shutdownTrackedSession(
+    { workspace, sessionId: debugSession.sessionId, pid: 100, healthPid: 101, endpointFile },
+    endpoint,
+    {
+      workspace,
+      send: async (route) => {
+        calls.push(route)
+        if (route.includes("health")) return { agentDebug: true, pid: 220, debugSession }
+        alive = false
+      },
+      alive: (pid) => pid === 220 && alive,
+      terminate: () => assert.fail("must not signal an exited launcher"),
+    }
+  )
+  assert.deepEqual(calls, ["/api/dev/agent/health?nativeOnly=true", "/api/dev/agent/shutdown"])
 })
 
 test("stop refuses foreign identity before sending shutdown or signals", async () => {

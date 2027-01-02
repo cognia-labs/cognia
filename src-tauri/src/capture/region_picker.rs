@@ -389,6 +389,10 @@ async fn prewarm_if_enabled(
 }
 
 async fn prewarm<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(desktop)]
+    if crate::window_behavior::background_smoke() {
+        return;
+    }
     let state = app.state::<RegionPickerState>();
     prewarm_if_enabled(
         &state.start_lock,

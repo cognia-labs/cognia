@@ -653,9 +653,8 @@ export async function relaunchApp(
         error: error instanceof Error ? error.message : String(error),
       })
     }
-    const { relaunch } = await import("@tauri-apps/plugin-process")
     const { relaunchKeepingProcesses } = await import("./process-handover")
-    await relaunchKeepingProcesses(relaunch)
+    await relaunchKeepingProcesses()
   } catch (error) {
     throw classifyError(error, "relaunch")
   }

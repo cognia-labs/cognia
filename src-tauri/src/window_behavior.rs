@@ -104,6 +104,13 @@ pub fn boot_hidden(launched_at_login: bool, host_mode: bool) -> bool {
     launched_at_login && host_mode
 }
 
+#[cfg(desktop)]
+pub(crate) fn background_smoke() -> bool {
+    cognia_core::sandbox_home::background_smoke(cfg!(feature = "agent-debug"), |key| {
+        std::env::var_os(key)
+    })
+}
+
 /// The close behavior that applies. Host mode always closes to the tray:
 /// quitting the host from its close button would silently stop every bot and
 /// schedule it runs. The tray's Quit still exits.
@@ -268,8 +275,8 @@ pub fn classify_autostart_diagnostics(
 pub struct HostModeStatus {
     /// The persisted mode.
     pub enabled: bool,
-    /// This process was a login launch in host mode and must not reveal the
-    /// main window at boot. Fixed for the life of the process.
+    /// Keep the main window hidden at boot for a login in host mode or a
+    /// background smoke run. Fixed for the life of the process.
     pub boot_hidden: bool,
     /// Whether the OS sleep-prevention assertion is currently active (#10).
     pub wake_assertion_active: bool,
@@ -339,7 +346,7 @@ pub(crate) fn init_host_mode(app: &tauri::App) {
     let state = app.state::<WindowBehavior>();
     state.set_host_mode(enabled);
     let at_login = launched_at_login(std::env::args());
-    let hidden = boot_hidden(at_login, enabled);
+    let hidden = boot_hidden(at_login, enabled) || background_smoke();
     state.set_boot_hidden(hidden);
     if at_login {
         if let Some(path) = last_autostart_launch_path(app.handle()) {
@@ -392,7 +399,9 @@ pub(crate) fn handle_run_event<R: tauri::Runtime>(
         ..
     } = event
     {
-        crate::window_utils::bring_main_window_to_front(app);
+        if !background_smoke() {
+            crate::window_utils::bring_main_window_to_front(app);
+        }
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, event);

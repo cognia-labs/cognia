@@ -379,7 +379,7 @@ pub fn restart_in_safe_mode<R: tauri::Runtime>(
                     // Safe mode starts without plugins, so nobody would take
                     // their processes over.
                     cognia_plugin_runtime::persistent_processes::drop_handover_plans();
-                    app.request_restart()
+                    crate::shutdown::restart()
                 }
                 Err(error) => {
                     log::error!("recovery: could not prepare the safe-mode restart: {error}");

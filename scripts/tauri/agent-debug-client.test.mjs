@@ -50,6 +50,43 @@ test("scoped descriptors reject a wrong authenticated run before sending an oper
   )
 })
 
+test("a slow identity check does not block cancellation of a concurrent window wait", async () => {
+  const controller = new AbortController()
+  const first = Promise.withResolvers()
+  let reads = 0
+  const session = new TauriClientSession({
+    endpoint: { ...endpoint, debugSession: scopedIdentity },
+    clientSessionId: "parallel",
+    windows: ["main"],
+    canWrite: false,
+    fetchImpl: async (url, init) => {
+      assert.match(url, /nativeOnly=true/)
+      if (++reads === 1) return first.promise
+      await new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true })
+      })
+    },
+  })
+  const slow = session.verifyIdentity()
+  const wait = session
+    .page()
+    .waitForWindow(() => false, { timeout: 500, signal: controller.signal })
+  let stopped = false
+  const cancelled = assert.rejects(wait, /stop waiting/).then(() => {
+    stopped = true
+  })
+  controller.abort(new Error("stop waiting"))
+  try {
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(stopped, true)
+  } finally {
+    first.resolve(jsonResponse(scopedHealth))
+    await Promise.all([slow, cancelled])
+  }
+  assert.deepEqual(await session.verifyIdentity(), scopedHealth)
+  assert.equal(reads, 2)
+})
+
 test("a lost on-disk lease proof is recovered only through its scoped session before release", async () => {
   const calls = []
   const session = new TauriClientSession({
@@ -1005,6 +1042,46 @@ test("reload waits for a new document identity even when the old document is com
   assert.equal(healthReads, 3)
 })
 
+test("a transport timeout keeps the last safe actionability check without retrying an unknown click", async () => {
+  const calls = []
+  const page = actionPage({
+    endpoint,
+    defaultTimeout: 2_000,
+    fetchImpl: async (url, init) => {
+      assert.ok(url.endsWith("/locator"))
+      const { operation, requestId } = JSON.parse(init.body)
+      calls.push({ operation, requestId })
+      if (operation === "cancel") return jsonResponse({ ok: true })
+      if (calls.length > 1) throw new DOMException("Request expired", "TimeoutError")
+      return jsonResponse({
+        ok: true,
+        locator: {
+          ok: false,
+          code: "not_receives_events",
+          error: "private overlay content",
+          retryable: true,
+          dispatchState: "not-dispatched",
+        },
+      })
+    },
+  })
+
+  await assert.rejects(page.getByRole("button", { name: "private label" }).click(), (error) => {
+    assert.ok(error instanceof TauriDebugTimeoutError)
+    assert.equal(error.dispatchState, "unknown")
+    assert.match(error.message, /effects may have occurred/)
+    assert.match(error.message, /click.*not_receives_events/)
+    assert.doesNotMatch(error.message, /private/)
+    return true
+  })
+  assert.deepEqual(
+    calls.map(({ operation }) => operation),
+    ["action", "action", "cancel"]
+  )
+  assert.notEqual(calls[0].requestId, calls[1].requestId)
+  assert.equal(calls[2].requestId, calls[1].requestId)
+})
+
 test("locator retries end in a typed timeout and an AbortSignal cancels transport", async () => {
   let receivedSignal
   const fetchImpl = async (_url, init) => {
@@ -1494,6 +1571,154 @@ test("a failed navigation wait never replays its completed click", async () => {
   assert.equal(clicks, 1)
 })
 
+test("native assertion keeps its last observation when the polling delay exhausts the deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+  t.mock.method(performance, "now", () => Date.now())
+  let reads = 0
+  const subject = {
+    isVisible() {
+      if (++reads > 1) throw new Error("operation deadline exceeded before locator lookup")
+      return false
+    },
+  }
+  const assertion = assert.rejects(
+    tauriExpect(subject).toBeVisible({ timeout: 80 }),
+    /expected visible; received false/
+  )
+  await Promise.resolve()
+  t.mock.timers.tick(80)
+  await assertion
+  assert.equal(reads, 1)
+})
+
+test("native assertions do not reissue a read when a short timer wakes early", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  let now = 0
+  t.mock.method(performance, "now", () => now)
+  let reads = 0
+  const assertion = assert.rejects(
+    tauriExpect({
+      isVisible() {
+        if (++reads > 1) throw new TauriDebugTimeoutError("no time for IPC")
+        return false
+      },
+    }).toBeVisible({ timeout: 80 }),
+    /expected visible; received false/
+  )
+  await Promise.resolve()
+  now = 79.5
+  t.mock.timers.tick(80)
+  await new Promise((resolve) => setImmediate(resolve))
+  now = 81
+  t.mock.timers.tick(1)
+  await assertion
+  assert.equal(reads, 1)
+})
+
+test("desktop waits stop before scheduling a read past the original deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
+  t.mock.method(performance, "now", () => Date.now())
+  const page = actionPage({ endpoint })
+  const locator = page.locator("button")
+  const scoped = new TauriClientSession({
+    endpoint: { ...endpoint, debugSession: scopedIdentity },
+    clientSessionId: "poll",
+    windows: ["main"],
+    canWrite: false,
+  }).page()
+  const options = { timeout: 40 }
+  const reads = [
+    t.mock.method(page, "evaluate", async () => false),
+    t.mock.method(page, "listWindows", async () => []),
+    t.mock.method(page, "rendererState", async () => ({ awaitingLoad: true })),
+    t.mock.method(page, "_pageState", async () => ({ readyState: "loading" })),
+    t.mock.method(locator, "evaluate", async () => false),
+    t.mock.method(locator, "_nodes", async () => []),
+    t.mock.method(scoped, "_typedHelper", async () => "https://tauri.localhost/"),
+  ]
+  const waits = [
+    page.waitForFunction(() => false, null, options),
+    page.waitForWindow(() => false, options),
+    page.waitForRenderer(options),
+    page.waitForLoadState("load", options),
+    locator.waitForFunction(() => false, null, options),
+    locator.waitFor(options),
+    scoped.waitForURL(/settings$/, options),
+  ].map((wait) => assert.rejects(wait, /timed out|no matching window/))
+  await new Promise((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(50)
+  await Promise.all(waits)
+  for (const read of reads) assert.equal(read.mock.callCount(), 1)
+})
+
+test("window discovery forwards cancellation to the in-flight request", async () => {
+  const controller = new AbortController()
+  let interrupted = false
+  const page = actionPage({
+    endpoint,
+    fetchImpl: async (_url, init) => {
+      controller.abort(new Error("cancel window lookup"))
+      interrupted = init.signal.aborted
+      init.signal.throwIfAborted()
+      return jsonResponse({ ok: true, windows: [{ label: "secondary" }] })
+    },
+  })
+  await assert.rejects(
+    page.waitForWindow(() => true, { signal: controller.signal }),
+    /cancel window lookup/
+  )
+  assert.equal(interrupted, true)
+})
+
+test("a cancelled native assertion never retries after an interrupted read", async () => {
+  const controller = new AbortController()
+  let reads = 0
+  const subject = {
+    async isVisible() {
+      reads++
+      controller.abort(new Error("cancel assertion"))
+      return false
+    },
+  }
+  await assert.rejects(
+    tauriExpect(subject).toBeVisible({ timeout: 300, signal: controller.signal }),
+    /cancel assertion/
+  )
+  assert.equal(reads, 1)
+})
+
+test("native assertion cancellation reaches the in-flight transport", async () => {
+  for (const read of [
+    (page, options) => tauriExpect(page.locator("button")).toHaveAttribute("id", "save", options),
+    (page, options) => tauriExpect(page.locator("button")).toBeVisible(options),
+    (page, options) => tauriExpect(page.locator("button")).toBeEnabled(options),
+    (page, options) => tauriExpect(page.locator("button")).toHaveCount(1, options),
+    (page, options) => tauriExpect(page).toHaveURL("/settings", options),
+  ]) {
+    const controller = new AbortController()
+    let interrupted = false
+    const page = actionPage({
+      endpoint,
+      fetchImpl: async (_url, init) =>
+        new Promise((_, reject) => {
+          const watchdog = setTimeout(() => reject(new Error("transport still open")), 200)
+          init.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(watchdog)
+              interrupted = true
+              reject(init.signal.reason)
+            },
+            { once: true }
+          )
+          controller.abort(new Error("stop current read"))
+        }),
+    })
+    await assert.rejects(read(page, { signal: controller.signal }), /stop current read/)
+    assert.equal(interrupted, true)
+  }
+})
+
 test("page polling and URL waits propagate abort without another evaluation", async () => {
   const controller = new AbortController()
   const page = new TauriPage({
@@ -1800,6 +2025,59 @@ test("window-scoped clients preserve the managed endpoint loader", async () => {
   })
   assert.equal(await page.window("settings").evaluate("42"), 42)
   assert.equal(body.window, "settings")
+})
+
+for (const command of ["navigate", "reload"]) {
+  test(`${command} tolerates document replacement only while reading the new page state`, async () => {
+    let commands = 0
+    let states = 0
+    const url = "http://localhost:3000/settings"
+    const page = new TauriPage({
+      endpoint,
+      fetchImpl: async (route, init) => {
+        if (route.endsWith("/" + command)) {
+          commands++
+          return jsonResponse({ ok: true })
+        }
+        assert.match(route, /\/evaluate$/)
+        if (JSON.parse(init.body).expression.includes("location.href"))
+          return jsonResponse({ ok: true, value: url })
+        states++
+        if (states === 2 || states === 3)
+          return jsonResponse(
+            {
+              ok: false,
+              code: states === 2 ? "webview_document_loading" : "webview_document_replaced",
+              error: "navigation still pending",
+            },
+            409
+          )
+        return jsonResponse({
+          ok: true,
+          value: { documentId: states === 1 ? "old" : "new", readyState: "complete", url },
+        })
+      },
+    })
+    if (command === "navigate") assert.deepEqual(await page.goto(url), { url })
+    else await page.reload()
+    assert.equal(commands, 1)
+    assert.equal(states, 4)
+  })
+}
+
+test("a rejected navigation is never issued a second time", async () => {
+  let commands = 0
+  const page = new TauriPage({
+    endpoint,
+    fetchImpl: async (route) => {
+      if (route.endsWith("/evaluate"))
+        return jsonResponse({ ok: true, value: { documentId: "old", readyState: "complete" } })
+      commands++
+      return jsonResponse({ ok: false, code: "webview_document_replaced", error: "replaced" }, 409)
+    },
+  })
+  await assert.rejects(page.goto("/settings"), TauriDebugDocumentReplacedError)
+  assert.equal(commands, 1)
 })
 
 test("ordinary document replacement is typed and never replays a mutation", async () => {
