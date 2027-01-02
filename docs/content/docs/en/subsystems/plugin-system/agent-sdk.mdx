@@ -168,7 +168,11 @@ await session.end()
 const resumed = await ctx.agent.sessions.resume(session.id)
 ```
 
-A session is a durable `ChatSession`. Each `send` resumes the prior conversation — native SDK resume (via the persisted `sdkSessionId`) on the sidecar, a replayed transcript on the text channel. Turns are recorded to Dexie so `history()` survives reload. `create` / `resume` reuse the existing `session:write` / `session:read` permissions. An optional cumulative `maxTokens` / `maxBudgetUsd` budget (Package F) refuses a send once exhausted (`PluginBudgetExceededError`).
+The handle's methods also exist by id, for code that keeps only the id and for Python, where a handle cannot cross the process boundary: `sessions.send(id, prompt, options?)`, `sessions.history(id)` and `sessions.end(id)`.
+
+A session is a durable `ChatSession`. Each `send` resumes the prior conversation — native SDK resume (via the persisted `sdkSessionId`) on the sidecar, a replayed transcript on the text channel. Turns are recorded to Dexie so `history()` survives reload. `create` / `resume` reuse the existing `session:write` / `session:read` permissions. An optional cumulative `maxTokens` / `maxBudgetUsd` budget (Package F) refuses a send once exhausted (`PluginBudgetExceededError`). The budget and what was already spent belong to the session, so a resumed handle continues the same count.
+
+Sends of one session run one after another, whichever handle makes them, and each appends its turn without rewriting the rest of the conversation. A turn that could not be saved rejects `send`, and a session that could not be deleted rejects `end`.
 
 ## Context & memory (Package E)
 
@@ -210,6 +214,8 @@ await ctx.agent.run("...", {
 | `dispatchSubagent` · `getSubagentRun` · `runTeam` | `agent:dispatch` (+ `agent:dispatch-external` when the subagent runs on an external agent) |
 | `ctx.externalAgents` reads / writes | `agent:external:read` / `agent:external:manage` |
 | `sessions.create` / `sessions.resume` | `session:write` / `session:read` |
+| `sessions.send` / `sessions.end` (by id) | `session:write` |
+| `sessions.history` (by id) | `session:read` |
 | `context.readSharedMemory` | `agent:shared-memory:read` |
 | `context.queryTwinMemory` | `twin:read` |
 

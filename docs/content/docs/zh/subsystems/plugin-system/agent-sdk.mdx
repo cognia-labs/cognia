@@ -168,7 +168,11 @@ await session.end()
 const resumed = await ctx.agent.sessions.resume(session.id)
 ```
 
-会话是一条持久 `ChatSession`。每次 `send` 续上之前的对话 —— sidecar 上走原生 SDK resume（经持久化的 `sdkSessionId`），文本通道上回放转录。回合写入 Dexie，使 `history()` 在重载后仍可用。`create` / `resume` 复用既有的 `session:write` / `session:read` 权限。可选的累计 `maxTokens` / `maxBudgetUsd` 预算（Package F）在耗尽后拒绝 send（`PluginBudgetExceededError`）。
+句柄上的方法也可以按 id 调用，供只保存 id 的代码使用，也供 Python 使用（句柄无法跨进程传递）：`sessions.send(id, prompt, options?)`、`sessions.history(id)`、`sessions.end(id)`。
+
+会话是一条持久 `ChatSession`。每次 `send` 续上之前的对话 —— sidecar 上走原生 SDK resume（经持久化的 `sdkSessionId`），文本通道上回放转录。回合写入 Dexie，使 `history()` 在重载后仍可用。`create` / `resume` 复用既有的 `session:write` / `session:read` 权限。可选的累计 `maxTokens` / `maxBudgetUsd` 预算（Package F）在耗尽后拒绝 send（`PluginBudgetExceededError`）。预算和已用量属于会话本身，恢复后的句柄接着同一计数。
+
+同一会话的多次 send 依次执行，与由哪个句柄发起无关；每次只追加自己的回合，不重写其余对话。回合保存失败时 `send` 会拒绝，会话删除失败时 `end` 会拒绝。
 
 ## 上下文与记忆（Package E）
 
@@ -210,6 +214,8 @@ await ctx.agent.run("...", {
 | `dispatchSubagent` · `getSubagentRun` · `runTeam` | `agent:dispatch`（子智能体运行在外部智能体上时另需 `agent:dispatch-external`） |
 | `ctx.externalAgents` 读取 / 写入 | `agent:external:read` / `agent:external:manage` |
 | `sessions.create` / `sessions.resume` | `session:write` / `session:read` |
+| `sessions.send` / `sessions.end`（按 id） | `session:write` |
+| `sessions.history`（按 id） | `session:read` |
 | `context.readSharedMemory` | `agent:shared-memory:read` |
 | `context.queryTwinMemory` | `twin:read` |
 

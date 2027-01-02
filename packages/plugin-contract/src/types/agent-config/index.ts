@@ -2735,6 +2735,8 @@ export interface ChatSession {
   agentTurnOwner?: { kind: "plugin" | "bot"; id: string; key?: string }
   /** Host-stamped programmatic creator. Non-indexed; grants no agent-turn ownership. */
   programmaticCreator?: string
+  /** Limits of a plugin's agent session and what it has used of them. Non-indexed. */
+  agentBudget?: { maxTokens?: number; maxBudgetUsd?: number; usedTokens: number }
   /**
    * Owning workspace (Project) id — Workspace isolation column (Dexie v86).
    * Stamped on create via `resolveScopeProjectId`; the v86 upgrade backfills

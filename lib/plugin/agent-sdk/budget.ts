@@ -17,6 +17,8 @@ export interface PluginBudgetOptions {
   maxTokens?: number
   /** Cumulative USD cap (0 / undefined = unlimited). */
   maxBudgetUsd?: number
+  /** Spent before this tracker was made, for a budget that outlives one handle. */
+  usedTokens?: number
 }
 
 export interface PluginBudgetUsage {
@@ -80,6 +82,9 @@ export function createPluginBudget(options: PluginBudgetOptions = {}): PluginBud
   })
   const account = governor.allocate("session")
   const usedTokens = (): number => governor.totals().usedTokens
+  const addTokens = (totalTokens: number) =>
+    account.add({ promptTokens: 0, completionTokens: 0, totalTokens })
+  if (options.usedTokens) addTokens(options.usedTokens)
 
   const exhausted = (): boolean =>
     (maxTokens !== undefined && usedTokens() >= maxTokens) ||
@@ -96,7 +101,7 @@ export function createPluginBudget(options: PluginBudgetOptions = {}): PluginBud
   return {
     record: (usage) => {
       if (typeof usage.totalTokens === "number" && usage.totalTokens > 0) {
-        account.add({ promptTokens: 0, completionTokens: 0, totalTokens: usage.totalTokens })
+        addTokens(usage.totalTokens)
       }
       if (typeof usage.costUsd === "number" && usage.costUsd > 0) {
         usedUsd += usage.costUsd

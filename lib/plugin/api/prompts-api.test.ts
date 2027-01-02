@@ -63,6 +63,22 @@ describe("ctx.prompts", () => {
     expect(getPluginPromptEntry("plugin:deep-research/outline")).toBeUndefined()
   })
 
+  it("drops prompts by the ids it returned, and only the plugin's own (X03)", () => {
+    const prompts = createPromptsAPI("deep-research")
+    const { promptIds } = prompts.register([OUTLINE, { ...OUTLINE, id: "summary" }])
+    createPromptsAPI("other").register([OUTLINE])
+    expect(() => prompts.unregister([promptIds[0]!, "plugin:other/outline"])).toThrow(
+      "does not own prompt plugin:other/outline"
+    )
+    expect(() => prompts.unregister("plugin:deep-research/outline" as never)).toThrow("an array")
+    expect(getPluginPromptEntry(promptIds[0]!)).toBeDefined()
+    prompts.unregister([promptIds[0]!])
+    prompts.unregister([promptIds[0]!])
+    expect(getPluginPromptEntry(promptIds[0]!)).toBeUndefined()
+    expect(getPluginPromptEntry(promptIds[1]!)).toBeDefined()
+    expect(getPluginPromptEntry("plugin:other/outline")).toBeDefined()
+  })
+
   it("refuses a declaration whose default breaks its own contract", () => {
     const prompts = createPromptsAPI("deep-research")
     expect(() => prompts.register([{ ...OUTLINE, requiredFragments: ["JSON"] }])).toThrow(

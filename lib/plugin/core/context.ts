@@ -285,6 +285,7 @@ import {
   runTeam,
   createPluginAgentSession,
   resumePluginAgentSession,
+  endPluginAgentSession,
   readSharedMemory,
   queryTwinMemory,
 } from "@/lib/plugin/agent-sdk"
@@ -1784,6 +1785,30 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
           )
         }
         return resumePluginAgentSession(sessionId, pluginId)
+      },
+      send: async (sessionId, prompt, options) => {
+        if (!pluginHasApiPermission(pluginId, "session:write")) {
+          throw new Error(
+            'agent.sessions.send requires the "session:write" permission — declare it in the plugin manifest.'
+          )
+        }
+        return (await resumePluginAgentSession(sessionId, pluginId)).send(prompt, options)
+      },
+      history: async (sessionId) => {
+        if (!pluginHasApiPermission(pluginId, "session:read")) {
+          throw new Error(
+            'agent.sessions.history requires the "session:read" permission — declare it in the plugin manifest.'
+          )
+        }
+        return (await resumePluginAgentSession(sessionId, pluginId)).history()
+      },
+      end: async (sessionId) => {
+        if (!pluginHasApiPermission(pluginId, "session:write")) {
+          throw new Error(
+            'agent.sessions.end requires the "session:write" permission — declare it in the plugin manifest.'
+          )
+        }
+        await endPluginAgentSession(sessionId)
       },
     },
 

@@ -120,6 +120,16 @@ import {
   __resetPluginUserOverridesForTesting,
   __setPluginUserOverridesForTesting,
 } from "./plugin-user-overrides"
+import { endPluginAgentSession, resumePluginAgentSession } from "@/lib/plugin/agent-sdk/session"
+import type { PluginAgentAPI } from "@cognia/plugin-contract/types/plugin/plugin"
+jest.mock("@/lib/plugin/agent-sdk/session", () => {
+  const actual = jest.requireActual("@/lib/plugin/agent-sdk/session")
+  return {
+    ...actual,
+    resumePluginAgentSession: jest.fn(actual.resumePluginAgentSession),
+    endPluginAgentSession: jest.fn(actual.endPluginAgentSession),
+  }
+})
 import { readSharedMemory, queryTwinMemory } from "@/lib/plugin/agent-sdk/context-providers"
 jest.mock("@/lib/plugin/agent-sdk/context-providers", () => ({
   ...jest.requireActual("@/lib/plugin/agent-sdk/context-providers"),
@@ -4020,6 +4030,48 @@ describe("agent imperative API", () => {
     it("runStreamed() throws synchronously when tool-enabled lacks agent:control", () => {
       const ctx = createPluginContext(createMockPlugin(), mockManager)
       expect(() => ctx.agent.runStreamed("go", { toolsEnabled: true })).toThrow(/agent:control/)
+    })
+  })
+
+  // X01: what a session handle does, by id, for a runtime no handle can reach.
+  describe("sessions by id", () => {
+    const calls = {
+      send: (api: PluginAgentAPI) => api.sessions.send("s1", "hello"),
+      history: (api: PluginAgentAPI) => api.sessions.history("s1"),
+      end: (api: PluginAgentAPI) => api.sessions.end("s1"),
+    }
+    const handle = {
+      id: "s1",
+      send: jest.fn(async () => ({ text: "reply" })),
+      history: jest.fn(async () => [{ id: "m1" }]),
+    }
+    beforeEach(() => {
+      jest.mocked(resumePluginAgentSession).mockResolvedValue(handle as never)
+      jest.mocked(endPluginAgentSession).mockResolvedValue(undefined)
+    })
+
+    it.each([
+      ["send", "session:write", "session:read"],
+      ["history", "session:read", "session:write"],
+      ["end", "session:write", "session:read"],
+    ] as const)("%s needs %s and nothing less", async (method, needed, other) => {
+      initializePluginPermissions(PLUGIN_ID, [other])
+      const ctx = createPluginContext(createMockPlugin(), mockManager)
+      await expect(calls[method](ctx.agent)).rejects.toThrow(needed)
+      expect(resumePluginAgentSession).not.toHaveBeenCalled()
+      expect(endPluginAgentSession).not.toHaveBeenCalled()
+    })
+
+    it("acts on the named session with the handle's own methods", async () => {
+      initializePluginPermissions(PLUGIN_ID, ["session:read", "session:write"])
+      const { agent } = createPluginContext(createMockPlugin(), mockManager)
+      const options = { toolsEnabled: false }
+      await expect(agent.sessions.send("s1", "hello", options)).resolves.toEqual({ text: "reply" })
+      expect(handle.send).toHaveBeenCalledWith("hello", options)
+      await expect(agent.sessions.history("s1")).resolves.toEqual([{ id: "m1" }])
+      expect(resumePluginAgentSession).toHaveBeenCalledWith("s1", PLUGIN_ID)
+      await agent.sessions.end("s1")
+      expect(endPluginAgentSession).toHaveBeenCalledWith("s1")
     })
   })
 

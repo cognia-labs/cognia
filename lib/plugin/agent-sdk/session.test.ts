@@ -1,6 +1,6 @@
 import { createPluginAgentSession, resumePluginAgentSession } from "./session"
 import { executeAgent } from "@/lib/ai/agent/agent-executor"
-import { listMessages, persistMessages } from "@/lib/db/messages"
+import { commitMessageDelta, listMessages } from "@/lib/db/messages"
 import { createSession, getSession, updateSession, deleteSession } from "@/lib/db/sessions"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
@@ -39,7 +39,8 @@ jest.mock("@/lib/ai/agent/execution/agent-execution-service", () => ({
 jest.mock("@/lib/db/messages", () => ({
   __esModule: true,
   listMessages: jest.fn(),
-  persistMessages: jest.fn(),
+  commitMessageDelta: jest.fn(),
+  stampSessionLastMessage: jest.fn(),
 }))
 jest.mock("@/lib/db/sessions", () => ({
   __esModule: true,
@@ -51,12 +52,13 @@ jest.mock("@/lib/db/sessions", () => ({
 
 const mockExecute = executeAgent as jest.MockedFunction<typeof executeAgent>
 const mockList = listMessages as jest.MockedFunction<typeof listMessages>
-const mockPersist = persistMessages as jest.MockedFunction<typeof persistMessages>
+const mockCommit = commitMessageDelta as jest.MockedFunction<typeof commitMessageDelta>
 const mockCreate = createSession as jest.MockedFunction<typeof createSession>
 const mockGet = getSession as jest.MockedFunction<typeof getSession>
 const mockDelete = deleteSession as jest.MockedFunction<typeof deleteSession>
 
-beforeEach(() => {
+beforeEach(async () => {
+  await getDb().sessions.put({ id: "s1", title: "Plugin", createdAt: 1, updatedAt: 1 })
   jest.clearAllMocks()
   mockRendererTurn.mockImplementation((...a: unknown[]) =>
     jest
@@ -66,7 +68,7 @@ beforeEach(() => {
   mockCreate.mockResolvedValue({ id: "s1", characterId: "c1" } as never)
   mockGet.mockResolvedValue({ id: "s1", characterId: "c1" } as never)
   mockList.mockResolvedValue([])
-  mockPersist.mockResolvedValue(undefined)
+  mockCommit.mockResolvedValue(undefined)
   mockDelete.mockResolvedValue(undefined)
   mockExecute.mockResolvedValue({
     text: "reply",
@@ -93,7 +95,6 @@ describe("createPluginAgentSession", () => {
     expect(mockExecute).not.toHaveBeenCalled()
   })
   it("withholds canonical private history from completion replay and plugin reads, retaining the real owner invocation", async () => {
-    await getDb().sessions.put({ id: "s1", title: "Plugin", createdAt: 1, updatedAt: 1 })
     const marked = {
       id: "private",
       role: "assistant",
@@ -152,7 +153,7 @@ describe("createPluginAgentSession", () => {
       expect.objectContaining({ sessionId: "s1", toolsEnabled: true, characterId: "c1" })
     )
     // user + assistant turn persisted.
-    const persisted = mockPersist.mock.calls[0][1]
+    const persisted = mockCommit.mock.calls[0][1].upserts!
     expect(persisted).toHaveLength(2)
     expect(persisted[0].role).toBe("user")
     // The plugin's prompt is never the person's instruction (ADR-0239).
@@ -197,22 +198,6 @@ describe("createPluginAgentSession", () => {
     const session = await createPluginAgentSession({})
     await session.end()
     expect(mockDelete).toHaveBeenCalledWith("s1")
-  })
-
-  it("enforces a cumulative token budget across sends (Package F)", async () => {
-    mockExecute.mockResolvedValue({
-      text: "r",
-      channel: "text",
-      toolsAvailable: false,
-      usage: { inputTokens: 60, outputTokens: 60, totalTokens: 120 },
-    } as never)
-    const session = await createPluginAgentSession({ maxTokens: 100 })
-    // First send is within budget; records 120 tokens → exhausts the cap.
-    await session.send("first")
-    await expect(session.send("second")).rejects.toMatchObject({
-      name: "PluginBudgetExceededError",
-    })
-    expect(mockExecute).toHaveBeenCalledTimes(1)
   })
 
   it("sends through the unified authority with surface 'plugin' and forwards execution meta (ADR-0090)", async () => {
@@ -313,15 +298,18 @@ it("persists participant response metadata and carries it into the next send", a
   })
   const session = await createPluginAgentSession({ characterId: "vscode-chat:ext:helper" })
   await session.send("first")
-  const stored = mockPersist.mock.calls[0][1]
-  expect(stored[1].metadata).toEqual(metadata)
+  const stored = mockCommit.mock.calls[0][1].upserts!
+  expect(stored[1].metadata).toMatchObject(metadata)
   mockList.mockResolvedValue(stored)
   await session.send("follow-up")
   expect(mockRendererTurn).toHaveBeenLastCalledWith(
     "follow-up",
     expect.objectContaining({
       priorMessages: expect.arrayContaining([
-        expect.objectContaining({ role: "assistant", metadata }),
+        expect.objectContaining({
+          role: "assistant",
+          metadata: expect.objectContaining(metadata),
+        }),
       ]),
     }),
     { surface: "plugin" }

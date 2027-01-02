@@ -1,4 +1,10 @@
-import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginContext, PluginLogger } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginAgentRunOptions } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
+import type {
+  PluginAgentSession,
+  PluginAgentSessionsAPI,
+} from "@cognia/plugin-contract/types/plugin/plugin-agent-session"
+import { createPluginAgentRun, type PluginAgentRunController } from "@/lib/plugin/agent-sdk/stream"
 import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import { createIPCAPI, getPluginIPC, resetPluginIPC } from "../messaging/ipc"
 
@@ -104,13 +110,110 @@ describe("routePythonHostRequest", () => {
     expect(run).toHaveBeenCalledWith({ prompt: "hi" })
   })
 
-  it("resolves nested namespaces so ctx.agent.sessions is reachable", async () => {
-    const send = jest.fn().mockResolvedValue("sent")
-    const outcome = await routePythonHostRequest(frame("agent.sessions.send", { args: ["x"] }), {
-      getContext: () => contextWith({ agent: { sessions: { send } } }),
+  it("holds a conversation with the id, which is all that a session leaves on the wire (X01)", async () => {
+    // Typed by the contract, so a method the real API lacks cannot be made up here.
+    const turns: string[] = []
+    const handle: PluginAgentSession = {
+      id: "s1",
+      send: jest.fn(),
+      history: jest.fn(),
+      end: jest.fn(),
+    }
+    const sessions: PluginAgentSessionsAPI = {
+      create: async () => handle,
+      resume: async () => handle,
+      send: async (id, prompt, options) => {
+        turns.push(`${id}:${prompt}:${options?.model}`)
+        return { text: `re: ${prompt}`, channel: "text", toolsAvailable: false }
+      },
+      history: async (id) =>
+        turns.map((content) => ({ role: "user", content: `${id}|${content}` })),
+      end: async (id) => void turns.push(`end ${id}`),
+    }
+    const ask = async (method: string, args: unknown[] = []) => {
+      const outcome = await routePythonHostRequest(frame(`agent.sessions.${method}`, { args }), {
+        getContext: () => contextWith({ agent: { sessions } }),
+      })
+      if (!outcome.ok) throw new Error(outcome.error)
+      return JSON.parse(JSON.stringify(outcome.result)) as unknown
+    }
+    expect(await ask("create")).toEqual({ id: "s1" })
+    expect(await ask("send", ["s1", "one", { model: "m" }])).toMatchObject({ text: "re: one" })
+    expect(await ask("resume", ["s1"])).toEqual({ id: "s1" })
+    expect(await ask("history", ["s1"])).toEqual([{ role: "user", content: "s1|s1:one:m" }])
+    expect(await ask("end", ["s1"])).toBeNull()
+    expect(turns).toEqual(["s1:one:m", "end s1"])
+  })
+
+  it("offers every session and prompt operation the contract names to python (X01, X03)", async () => {
+    for (const method of [
+      "agent.sessions.send",
+      "agent.sessions.history",
+      "agent.sessions.end",
+      "prompts.unregister",
+      "notifications.update",
+      "notifications.dismiss",
+    ]) {
+      await expect(
+        routePythonHostRequest(frame("ctx.supports", { args: [method] }), {
+          getContext: () => null,
+        })
+      ).resolves.toEqual({ ok: true, result: true })
+    }
+  })
+
+  it.each([
+    ["agent.registerTool", false],
+    ["fs.watch", false],
+    ["window.create", false],
+    ["agent.sessions.nope", false],
+    ["agent", false],
+    ["storage.get", true],
+    ["logger.child", true],
+    [42, false],
+  ])("answers ctx.supports(%s) with %s, as the call itself would go (X04)", async (method, yes) => {
+    const deps = { getContext: () => contextWith({}) }
+    await expect(
+      routePythonHostRequest(frame("ctx.supports", { args: [method] }), deps)
+    ).resolves.toEqual({ ok: true, result: yes })
+  })
+
+  it("writes a line through the logger that Python derived (X03)", async () => {
+    const lines: unknown[][] = []
+    const logger = (scope: string): PluginLogger => ({
+      debug: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+      info: (message, ...args) => void lines.push([scope, message, ...args]),
+      child: (name) => logger(`${scope}/${name}`),
+      withContext: (context) => logger(`${scope}?${JSON.stringify(context)}`),
     })
-    expect(outcome).toEqual({ ok: true, result: "sent" })
-    expect(send).toHaveBeenCalledWith("x")
+    const deps = { getContext: () => contextWith({ logger: logger("plugin") }) }
+    const write = (params: unknown) => routePythonHostRequest(frame("logger.info", params), deps)
+    await write({ args: ["plain"] })
+    await write({
+      args: ["row", { n: 1 }],
+      $logger: [
+        ["child", "import"],
+        ["withContext", { job: 7 }],
+      ],
+    })
+    expect(lines).toEqual([
+      ["plugin", "plain"],
+      ['plugin/import?{"job":7}', "row", { n: 1 }],
+    ])
+    for (const steps of ["child", [["info", "x"]], [["child", 1]], [["withContext", "x"]]]) {
+      await expect(write({ args: ["x"], $logger: steps })).resolves.toEqual({
+        ok: false,
+        error: "Invalid Python logger",
+      })
+    }
+    await expect(
+      routePythonHostRequest(frame("logger.child", { args: ["x"] }), deps)
+    ).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("keeps it in the plugin"),
+    })
   })
 
   it("round-trips ctx.commands.listSlashCommands now the namespace is open to python", async () => {
@@ -427,6 +530,101 @@ it("pulls Python chat one chunk at a time and cancels the underlying stream", as
   expect(await invoke("close")).toEqual({ ok: true, result: null })
   expect(events).toEqual(["first", "aborted", "closed"])
   expect(await invoke("next")).toMatchObject({ ok: false })
+})
+
+describe("a streamed agent run (X02)", () => {
+  const RESULT = { text: "Hello", channel: "sidecar", toolsAvailable: true } as never
+
+  /** A run as `ctx.agent.runStreamed` starts it, driven by the test. */
+  function startedRun() {
+    let controller!: PluginAgentRunController
+    const aborted = jest.fn()
+    const runStreamed = jest.fn((_prompt: string, options: PluginAgentRunOptions) => {
+      controller = createPluginAgentRun("run-7", jest.fn())
+      options.abortSignal!.addEventListener("abort", () => {
+        aborted()
+        controller.fail(new Error("aborted"))
+      })
+      return controller.run
+    })
+    const context = contextWith({ agent: { runStreamed } })
+    const deps = { getContext: () => context }
+    const pull = (action: string, id = "1") =>
+      routePythonHostRequest(
+        frame("agent.runStreamed", {
+          $stream: { action, id },
+          ...(action === "open" ? { args: ["Say hello", { model: "m" }] } : {}),
+        }),
+        deps
+      )
+    return { runStreamed, aborted, pull, run: () => controller }
+  }
+  const value = (event: unknown) => ({ ok: true, result: { done: false, value: event } })
+
+  it("delivers the run's id and each event while the run goes on", async () => {
+    const { pull, run, runStreamed } = startedRun()
+    await expect(pull("open")).resolves.toEqual({ ok: true, result: null })
+    expect(runStreamed).toHaveBeenCalledWith("Say hello", {
+      model: "m",
+      abortSignal: expect.any(AbortSignal),
+    })
+    await expect(pull("next")).resolves.toEqual(value({ type: "run-start", agentId: "run-7" }))
+    run().push({ type: "text-delta", delta: "Hel" })
+    // Before the run has ended.
+    await expect(pull("next")).resolves.toEqual(value({ type: "text-delta", delta: "Hel" }))
+    run().close(RESULT)
+    await expect(pull("next")).resolves.toEqual(value({ type: "result", result: RESULT }))
+    await expect(pull("next")).resolves.toEqual({ ok: true, result: { done: true } })
+  })
+
+  it("stops the run when Python stops reading, and only that one", async () => {
+    const first = startedRun()
+    await first.pull("open")
+    await first.pull("next")
+    const other = startedRun()
+    await other.pull("open")
+    await first.pull("close")
+    expect(first.aborted).toHaveBeenCalledTimes(1)
+    await expect(first.pull("next")).resolves.toEqual({ ok: false, error: "Unknown Python stream" })
+    expect(other.aborted).not.toHaveBeenCalled()
+    await expect(other.pull("next")).resolves.toEqual(
+      value({ type: "run-start", agentId: "run-7" })
+    )
+    await other.pull("close")
+  })
+
+  it("answers a pull while a tool is busy, and loses no event to that", async () => {
+    jest.useFakeTimers()
+    try {
+      const { pull, run } = startedRun()
+      await pull("open")
+      await pull("next")
+      const quiet = pull("next")
+      await jest.advanceTimersByTimeAsync(30_000)
+      await expect(quiet).resolves.toEqual({ ok: true, result: { done: false, waiting: true } })
+      run().push({ type: "text-delta", delta: "late" })
+      await expect(pull("next")).resolves.toEqual(value({ type: "text-delta", delta: "late" }))
+      // A failure between two pulls reaches the next one.
+      const again = pull("next")
+      await jest.advanceTimersByTimeAsync(30_000)
+      await again
+      run().fail(new Error("model refused"))
+      await expect(pull("next")).resolves.toEqual({ ok: false, error: "model refused" })
+      expect(jest.getTimerCount()).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("is its outcome when Python awaits it whole", async () => {
+    const run = createPluginAgentRun("run-7", jest.fn())
+    const whole = routePythonHostRequest(frame("agent.runStreamed", { args: ["hi"] }), {
+      getContext: () => contextWith({ agent: { runStreamed: () => run.run } }),
+    })
+    run.push({ type: "text-delta", delta: "Hello" })
+    run.close(RESULT)
+    await expect(whole).resolves.toEqual({ ok: true, result: RESULT })
+  })
 })
 
 describe("Python streaming RPC", () => {

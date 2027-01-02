@@ -209,6 +209,18 @@ export function unregisterPluginPrompts(pluginId: string, localIdPrefix = ""): v
   if (changed) emit()
 }
 
+/**
+ * Drop exactly the named prompts of a plugin. Ids it does not have are skipped;
+ * another plugin's or a shipped one is refused before anything is dropped.
+ */
+export function removePluginPrompts(pluginId: string, promptIds: readonly string[]): void {
+  const foreign = promptIds.find((id) => parsePluginPromptId(id)?.pluginId !== pluginId)
+  if (foreign !== undefined) throw new Error(`plugin ${pluginId} does not own prompt ${foreign}`)
+  let changed = false
+  for (const id of promptIds) changed = entries.delete(id) || changed
+  if (changed) emit()
+}
+
 export function getPluginPromptEntry(id: string): PluginPromptEntry | undefined {
   return entries.get(id)
 }

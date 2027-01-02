@@ -19,7 +19,8 @@
 import { PLUGIN_API_NAMESPACE_CONTRACTS } from "@cognia/plugin-contract/contracts/catalog"
 import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import type { PersistentProcessErrorShape } from "@cognia/plugin-contract/types/plugin/index"
-import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginContext, PluginLogger } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginAgentRun } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 
 /** One plugin → host RPC frame, as it arrives from the Rust runtime. */
 export interface PythonHostRequestFrame {
@@ -106,8 +107,81 @@ function describeFailure(error: unknown): string {
     : error.message
 }
 
+/**
+ * Why a Python plugin cannot call `method` at all, or undefined when it can. The
+ * catalog decides, so `ctx.supports()` and the refusal of a call cannot disagree.
+ * A raw path the catalog does not list resolves against the context instead.
+ */
+function pythonRefusal(method: string): string | undefined {
+  const [namespaceId, ...rest] = method.split(".")
+  const namespace = PLUGIN_API_NAMESPACE_CONTRACTS.find((entry) => entry.id === namespaceId)
+  const methodPath = rest.join(".")
+  const contract = namespace?.methods.find(
+    (entry) => entry.name === methodPath || methodPath.startsWith(`${entry.name}.`)
+  )
+  if (namespace && !(contract?.runtimes ?? namespace.runtimes).includes("python")) {
+    return `host call '${method}' is unavailable to python plugins`
+  }
+  if (contract?.takesCallback || contract?.resourceEffect.kind === "returned-disposer") {
+    return `host call '${method}' registers a host-side callback; declare the contribution in plugin.json instead`
+  }
+  if (contract && contract.name !== methodPath) {
+    return `host call '${method}' traverses a callable method`
+  }
+  return undefined
+}
+
+function isCataloguedPythonMethod(method: string): boolean {
+  const [namespaceId, ...rest] = method.split(".")
+  return (
+    PLUGIN_API_NAMESPACE_CONTRACTS.find((entry) => entry.id === namespaceId)?.methods.some(
+      (entry) => entry.name === rest.join(".")
+    ) === true && pythonRefusal(method) === undefined
+  )
+}
+
+/**
+ * The logger a Python child logger stands for. A logger cannot cross, so Python
+ * keeps the steps that made it and sends them with every line.
+ */
+function derivedLogger(logger: PluginLogger, steps: unknown): PluginLogger {
+  if (!Array.isArray(steps)) throw new Error("Invalid Python logger")
+  return steps.reduce<PluginLogger>((current, step) => {
+    const [kind, value] = Array.isArray(step) ? step : []
+    if (kind === "child" && typeof value === "string" && current.child) return current.child(value)
+    if (kind === "withContext" && isTraversable(value) && current.withContext)
+      return current.withContext(value)
+    throw new Error("Invalid Python logger")
+  }, logger)
+}
+
+/**
+ * An agent run as a pull stream: first the run's id, which a TypeScript plugin
+ * reads off the run, then its events. Closing the stream aborts the run through
+ * the signal it was started with.
+ */
+function agentRunEvents(run: PluginAgentRun): AsyncIterable<unknown> {
+  const events = run[Symbol.asyncIterator]()
+  let announced = false
+  return {
+    [Symbol.asyncIterator]: () => ({
+      next: () => {
+        if (announced) return events.next()
+        announced = true
+        return Promise.resolve({
+          done: false,
+          value: { type: "run-start", agentId: run.agentId },
+        })
+      },
+      return: () => events.return?.() ?? Promise.resolve({ done: true, value: undefined }),
+    }),
+  }
+}
+
 interface PythonStream {
   iterator: AsyncIterator<unknown>
+  /** The read a quiet stream has not answered yet; the next pull waits for it too. */
+  reading?: Promise<IteratorResult<unknown>>
   close: () => Promise<void>
   release: () => void
   pulling: boolean
@@ -116,6 +190,11 @@ interface PythonStream {
 
 const MAX_PYTHON_STREAMS = 64
 const PYTHON_STREAM_IDLE_TTL_MS = 5 * 60 * 1000
+/**
+ * How long one pull waits before it says that nothing came yet. Well under the
+ * plugin's host-call timeout, which would otherwise end a run whose tool is busy.
+ */
+const PYTHON_STREAM_QUIET_MS = 30 * 1000
 const MAX_COLLAPSED_CHUNKS = 4096
 const MAX_COLLAPSED_BYTES = 16 * 1024 * 1024
 
@@ -129,8 +208,8 @@ function sweepIdlePythonStreams(streams: Map<string, PythonStream>, now: number)
   }
 }
 
-// Chat and streaming RPC share one pull protocol. Only chat also supports
-// aggregation. Each stream allows one pending read and an explicit close.
+// Chat, agent runs and streaming RPC share one pull protocol. Chat and agent runs
+// can also be awaited whole. Each stream allows one pending read and an explicit close.
 async function streamCall(
   context: PluginContext,
   generation: string,
@@ -159,6 +238,11 @@ async function streamCall(
     if (method === "ai.chat") {
       const [messages, options] = params.args
       source = invoke(messages, { ...options, signal: controller.signal })
+    } else if (method === "agent.runStreamed") {
+      const [prompt, options] = params.args
+      source = agentRunEvents(
+        invoke(prompt, { ...options, abortSignal: controller.signal }) as PluginAgentRun
+      )
     } else {
       const [target, name, args = [], options] = params.args
       if (typeof target !== "string" || typeof name !== "string" || !Array.isArray(args))
@@ -201,8 +285,21 @@ async function streamCall(
   stream.pulling = true
   stream.lastActiveAt = now
   try {
-    const item = await stream.iterator.next()
+    if (!stream.reading) {
+      stream.reading = stream.iterator.next()
+      // Nobody waits for it when the stream is closed between two pulls.
+      stream.reading.catch(() => undefined)
+    }
+    let quiet: ReturnType<typeof setTimeout> | undefined
+    const item = await Promise.race([
+      stream.reading,
+      new Promise<undefined>((resolve) => {
+        quiet = setTimeout(resolve, PYTHON_STREAM_QUIET_MS, undefined)
+      }),
+    ]).finally(() => clearTimeout(quiet))
     stream.lastActiveAt = Date.now()
+    if (!item) return { done: false, waiting: true }
+    stream.reading = undefined
     if (item.done) {
       stream.release()
       return { done: true }
@@ -231,6 +328,10 @@ export async function routePythonHostRequest(
   frame: PythonHostRequestFrame,
   deps: PythonHostRequestDeps
 ): Promise<PythonHostCallOutcome> {
+  if (frame.method === "ctx.supports") {
+    const [method] = unpackHostCallArgs(frame.params)
+    return { ok: true, result: typeof method === "string" && isCataloguedPythonMethod(method) }
+  }
   const segments = frame.method.split(".").filter((part) => part.length > 0)
   if (segments.length < 2) {
     return {
@@ -248,23 +349,17 @@ export async function routePythonHostRequest(
   // proxy. Raw ctx.call frames must not resurrect JS-only callback/module APIs.
   // Preserve existing raw aliases not yet catalogued in an available namespace;
   // they still resolve against the permission-guarded context below.
-  const namespace = PLUGIN_API_NAMESPACE_CONTRACTS.find((entry) => entry.id === segments[0])
-  const methodPath = segments.slice(1).join(".")
-  const contract = namespace?.methods.find(
-    (entry) => entry.name === methodPath || methodPath.startsWith(`${entry.name}.`)
-  )
-  if (namespace && !(contract?.runtimes ?? namespace.runtimes).includes("python")) {
-    return { ok: false, error: `host call '${frame.method}' is unavailable to python plugins` }
-  }
-  if (contract?.takesCallback || contract?.resourceEffect.kind === "returned-disposer") {
+  const refusal = pythonRefusal(segments.join("."))
+  if (refusal) return { ok: false, error: refusal }
+  if (frame.method === "logger.child" || frame.method === "logger.withContext") {
     return {
       ok: false,
-      error: `host call '${frame.method}' registers a host-side callback; declare the contribution in plugin.json instead`,
+      error: `host call '${frame.method}' returns a logger, which cannot cross; use ctx.${frame.method}(...), which keeps it in the plugin`,
     }
   }
-  if (contract && contract.name !== methodPath) {
-    return { ok: false, error: `host call '${frame.method}' traverses a callable method` }
-  }
+  const contract = PLUGIN_API_NAMESPACE_CONTRACTS.find(
+    (entry) => entry.id === segments[0]
+  )?.methods.find((entry) => entry.name === segments.slice(1).join("."))
 
   const context = deps.getContext(frame.pluginId)
   if (!context) {
@@ -286,6 +381,15 @@ export async function routePythonHostRequest(
   }
 
   const methodName = segments[segments.length - 1]
+  let params = frame.params
+  if (segments[0] === "logger" && isTraversable(params) && "$logger" in params) {
+    try {
+      holder = derivedLogger(context.logger, params.$logger)
+    } catch (error) {
+      return { ok: false, error: describeFailure(error) }
+    }
+    params = { args: params.args }
+  }
   if (!isTraversable(holder)) {
     return { ok: false, error: `host call '${frame.method}' is not available` }
   }
@@ -297,7 +401,9 @@ export async function routePythonHostRequest(
   try {
     if (
       contract?.id.endsWith(".callStream") ||
-      (contract?.id === "ai.chat" && isTraversable(frame.params) && "$stream" in frame.params)
+      ((contract?.id === "ai.chat" || contract?.id === "agent.runStreamed") &&
+        isTraversable(frame.params) &&
+        "$stream" in frame.params)
     ) {
       const result = await streamCall(
         context,
@@ -308,7 +414,7 @@ export async function routePythonHostRequest(
       )
       return { ok: true, result }
     }
-    const args = [...unpackHostCallArgs(frame.params)]
+    const args = [...unpackHostCallArgs(params)]
     if (frame.method === "fs.writeBinary") {
       const content = args[1]
       if (
@@ -329,6 +435,9 @@ export async function routePythonHostRequest(
     const result = await (fn as (...args: unknown[]) => unknown).apply(holder, args)
     if (frame.method === "fs.readBinary" && result instanceof Uint8Array)
       return { ok: true, result: { $bytes: encodeBase64(result) } }
+    // Awaited whole, a run is its outcome; its events are for the one who streams it.
+    if (contract?.id === "agent.runStreamed")
+      return { ok: true, result: toWireValue(await (result as PluginAgentRun).result) }
     return { ok: true, result: toWireValue(await collapseAsyncIterable(result)) }
   } catch (error) {
     return { ok: false, error: describeFailure(error) }

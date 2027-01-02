@@ -71,9 +71,41 @@ async def first_update():
         await stream.aclose()
 ```
 
+`ctx.agent.run_streamed(prompt, options)` pulls an agent run the same way:
+first `run-start` with the run's id, then text and tool events, then `result`.
+Closing the stream stops the run. `await ctx.agent.runStreamed(...)` waits for
+the outcome instead.
+
+```python
+async def summarize(prompt):
+    stream = ctx.agent.run_streamed(prompt)
+    try:
+        async for event in stream:
+            if event["type"] == "text-delta":
+                print(event["delta"], end="")
+    finally:
+        await stream.aclose()
+```
+
 `await ctx.fs.readBinary(path)` returns Python `bytes`.
 `await ctx.fs.writeBinary(path, data)` accepts `bytes`, `bytearray` or
 `memoryview`. The encoded write request must fit one 16 MiB NDJSON frame.
+
+## Handles and callbacks
+
+A host object reaches Python as data, without its methods. What those methods
+do is available by id:
+
+| The host returns        | Use                                                                                 |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| an agent session        | `ctx.agent.sessions.send(id, prompt)`, `.history(id)`, `.end(id)`                   |
+| registered prompts      | `ctx.prompts.unregister(prompt_ids)`                                                |
+| a progress notification | `ctx.notifications.update(id, {...})`, `.dismiss(id)`                               |
+| a child logger          | `ctx.logger.child(name)` and `.withContext({...})` return one with the same methods |
+
+Methods that take a callback cannot be called from Python, and the SDK does not
+list them. `await ctx.supports("agent.sessions.send")` answers for one method on
+the running host.
 
 ## Layout
 

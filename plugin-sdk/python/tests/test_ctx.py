@@ -73,8 +73,9 @@ def test_methods_are_exactly_the_contracts_methods():
         # `dir()` lists what attribute access resolves at THIS level, so a
         # grouped method contributes its group head (`sessions`) rather than
         # the dotted name — the same shape as the TypeScript object.
+        # A method that needs a callback is refused, so it is not listed.
         assert set(dir(getattr(cognia.ctx, namespace["id"]))) == {
-            name.split(".", 1)[0] for name in expected
+            name.split(".", 1)[0] for name in expected - CALLBACK_HOST_METHODS[namespace["id"]]
         }
 
 
@@ -528,6 +529,82 @@ def test_chat_stream_pulls_and_closes(fresh_runtime):
     asyncio.run(run())
     assert actions == ["open", "next", "close"]
     assert len(stream_ids) == 1
+
+
+def test_run_streamed_yields_events_and_passes_over_a_quiet_host(fresh_runtime):
+    actions = []
+    replies = iter([
+        {"done": False, "value": {"type": "run-start", "agentId": "r1"}},
+        {"done": False, "waiting": True},
+        {"done": False, "value": {"type": "text-delta", "delta": "Hi"}},
+    ])
+
+    def handler(method, params):
+        assert method == "agent.runStreamed"
+        action = params["$stream"]["action"]
+        actions.append(action)
+        if action == "open":
+            assert params["args"] == ["Say hi", {"model": "m"}]
+        if action == "next":
+            return next(replies)
+
+    fresh_runtime.set_host_call_handler(handler)
+
+    async def run():
+        stream = cognia.ctx.run_streamed("Say hi", {"model": "m"})
+        assert (await stream.__anext__())["agentId"] == "r1"
+        assert (await stream.__anext__())["delta"] == "Hi"
+        await stream.aclose()
+
+    asyncio.run(run())
+    assert actions == ["open", "next", "next", "next", "close"]
+
+
+def test_sessions_are_driven_by_id(fresh_runtime):
+    seen = _record_calls(fresh_runtime, result={"text": "ok"})
+
+    async def run():
+        sessions = cognia.ctx.agent.sessions
+        await sessions.send("s1", "hello", {"model": "m"})
+        await sessions.history("s1")
+        await sessions.end("s1")
+
+    asyncio.run(run())
+    assert seen == [
+        ("agent.sessions.send", {"args": ["s1", "hello", {"model": "m"}]}),
+        ("agent.sessions.history", {"args": ["s1"]}),
+        ("agent.sessions.end", {"args": ["s1"]}),
+    ]
+
+
+def test_derived_loggers_send_their_steps_with_each_line(fresh_runtime):
+    seen = _record_calls(fresh_runtime)
+
+    async def run():
+        log = cognia.ctx.logger.child("import").withContext({"job": 7})
+        await log.info("row", {"n": 1})
+        await cognia.ctx.logger.withContext({"job": 8}).warn("slow")
+
+    asyncio.run(run())
+    assert seen == [
+        ("logger.info", {
+            "args": ["row", {"n": 1}],
+            "$logger": [["child", "import"], ["withContext", {"job": 7}]],
+        }),
+        ("logger.warn", {"args": ["slow"], "$logger": [["withContext", {"job": 8}]]}),
+    ]
+    with pytest.raises(AttributeError):
+        cognia.ctx.logger.child("import").nope
+
+
+def test_supports_answers_before_the_call(fresh_runtime):
+    def supports(method):
+        return asyncio.run(cognia.ctx.supports(method))
+
+    assert supports("agent.sessions.send")
+    assert supports("prompts.unregister")
+    for refused in ("agent.registerTool", "fs.watch", "window.create", "agent.nope", "agent", ""):
+        assert not supports(refused), refused
 
 
 @pytest.mark.parametrize("path", ["events.ipc", "services", "libraries"])

@@ -8,6 +8,10 @@
  * deletes the session. Resume across reload works because the SDK session id is
  * persisted on the row.
  *
+ * Everything a session handle does is also a method that takes the session id,
+ * for a caller that holds only data: a Python plugin gets `{ id }` from `create`
+ * and `resume`, because no function crosses to it.
+ *
  * Dependency-free leaf. Runtime in `lib/plugin/agent-sdk/session.ts`.
  */
 
@@ -22,9 +26,10 @@ export interface PluginCreateSessionOptions {
   cwd?: string
   /**
    * Cumulative token budget across the session's turns (Package F). When the
-   * budget is exhausted, the next `send` throws `PluginBudgetExceededError`.
-   * Enforced from each turn's reported usage (text channel; the sidecar does
-   * not surface per-turn usage, so it is best-effort there).
+   * budget is exhausted, the next `send` throws `PluginBudgetExceededError`, on
+   * this handle and on every other one of the session, `resume` after a reload
+   * included. Counted from the usage each turn reports; a turn that reports none
+   * counts as nothing.
    */
   maxTokens?: number
   /**
@@ -60,6 +65,12 @@ export interface PluginSessionSendResult {
   routeKind?: "gateway" | "direct"
   /** Set when the turn degraded to a lesser rail than requested (ADR-0090). */
   degradedReason?: string
+  /**
+   * The model answered, but the turn could not be added to the history. Do not
+   * send the prompt again: it has run. The host keeps the turn and saves it
+   * before the next `send` or `history`, which reject while it still cannot.
+   */
+  historyError?: string
 }
 
 /** A single past turn in a session's history. */
@@ -74,9 +85,12 @@ export interface PluginAgentSession {
   readonly id: string
   /** Run one turn that resumes the prior conversation. */
   send: (prompt: string, options?: PluginSessionSendOptions) => Promise<PluginSessionSendResult>
-  /** Read the persisted conversation history. */
+  /** Read the persisted conversation history. Rejects when it cannot be read in full. */
   history: () => Promise<PluginSessionMessage[]>
-  /** Delete the session and its messages. */
+  /**
+   * Delete the session and its messages. Rejects when they could not be deleted,
+   * and can then be called again; a session that is already gone is no error.
+   */
   end: () => Promise<void>
 }
 
@@ -86,4 +100,14 @@ export interface PluginAgentSessionsAPI {
   create: (options?: PluginCreateSessionOptions) => Promise<PluginAgentSession>
   /** Resume an existing session by id (e.g. after reload). */
   resume: (sessionId: string) => Promise<PluginAgentSession>
+  /** {@link PluginAgentSession.send} by session id. Needs `session:write`. */
+  send: (
+    sessionId: string,
+    prompt: string,
+    options?: PluginSessionSendOptions
+  ) => Promise<PluginSessionSendResult>
+  /** {@link PluginAgentSession.history} by session id. Needs `session:read`. */
+  history: (sessionId: string) => Promise<PluginSessionMessage[]>
+  /** {@link PluginAgentSession.end} by session id. Needs `session:write`. */
+  end: (sessionId: string) => Promise<void>
 }

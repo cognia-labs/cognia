@@ -274,7 +274,16 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.agent.sessions.create": {
     kind: "none",
   },
+  "ctx.agent.sessions.end": {
+    kind: "none",
+  },
+  "ctx.agent.sessions.history": {
+    kind: "none",
+  },
   "ctx.agent.sessions.resume": {
+    kind: "none",
+  },
+  "ctx.agent.sessions.send": {
     kind: "none",
   },
   "ctx.agent.unregisterMode": {
@@ -1066,6 +1075,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     disposeMethod: "unregister",
   },
   "ctx.prompts.resolve": {
+    kind: "none",
+  },
+  "ctx.prompts.unregister": {
     kind: "none",
   },
   "ctx.dexie.rawDb": {

@@ -3,18 +3,24 @@
  *
  * Wraps a durable `ChatSession` so a plugin can hold a conversation across
  * turns. Each `send` runs through `executeAgent` in persistent-session mode
- * (no create/delete; the SDK session id is persisted for resume) and records
- * the user + assistant turns to Dexie so `history()` survives reload. On the
- * text channel (no sidecar) prior turns are replayed into the model so the
+ * (no create/delete; the SDK session id is persisted for resume) and adds the
+ * user + assistant turn to Dexie so `history()` survives reload. On the text
+ * channel (no sidecar) prior turns are replayed into the model so the
  * conversation still has memory — degraded but functional.
+ *
+ * The session row holds the budget and what was spent of it, so every handle on
+ * the session, resumed ones included, counts against the same limit.
  *
  * Permission-agnostic: gating (session:read / session:write) lives in
  * `context.ts`. Heavy deps are lazy-imported.
  */
 
 import type { UIMessage } from "ai"
+import type { ChatSession } from "@cognia/agent-config-types"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
-import { createPluginBudget, type PluginBudget } from "./budget"
+import { createMutex, type Mutex } from "@cognia/primitives"
+import { createPluginBudget } from "./budget"
+import { getDb } from "@/lib/db/schema"
 import { preparePluginHistory } from "@/lib/execution/personal-visibility"
 import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { personalOperationSources } from "@/lib/execution/personal-operation"
@@ -45,12 +51,80 @@ function toSessionMessage(message: UIMessage): PluginSessionMessage {
   return { role, content: uiMessageText(message) }
 }
 
+/** A turn the model has answered and the database does not hold yet. */
+interface UnsavedTurn {
+  messages: UIMessage[]
+  tokens: number
+}
+
+interface SessionTurns {
+  unsaved: UnsavedTurn[]
+  saving: Mutex
+  lastMessageAt: number
+}
+
+/** By database and session id: one entry for all handles on a session. */
+const sessionTurns = new Map<string, SessionTurns>()
+
+const sessionKey = (id: string): string => `${getDb().name}:${id}`
+
+function turnsOf(key: string): SessionTurns {
+  let turns = sessionTurns.get(key)
+  if (!turns) {
+    turns = { unsaved: [], saving: createMutex(), lastMessageAt: 0 }
+    sessionTurns.set(key, turns)
+  }
+  return turns
+}
+
+function sessionGone(id: string): DOMException {
+  return new DOMException(`Agent session "${id}" no longer exists`, "NotFoundError")
+}
+
+async function readSession(id: string): Promise<ChatSession> {
+  const row = await getDb().sessions.get(id)
+  if (!row) throw sessionGone(id)
+  return row
+}
+
+/** Write what is left unsaved, oldest first. What was written is not written again. */
+async function saveTurns(key: string, id: string): Promise<void> {
+  const turns = sessionTurns.get(key)
+  if (!turns?.unsaved.length) return
+  await turns.saving.runExclusive(async () => {
+    const { commitMessageDelta, stampSessionLastMessage } = await import("@/lib/db/messages")
+    for (let turn = turns.unsaved[0]; turn; turn = turns.unsaved[0]) {
+      const db = getDb()
+      const { tokens, messages } = turn
+      // Spending first: forgetting it would let the next turn run over the limit.
+      const found = await db.sessions
+        .where("id")
+        .equals(id)
+        .modify((row) => {
+          if (row.agentBudget && tokens) row.agentBudget.usedTokens += tokens
+        })
+      if (!found) {
+        turns.unsaved.length = 0
+        throw sessionGone(id)
+      }
+      turn.tokens = 0
+      await commitMessageDelta(id, { upserts: messages, requireSession: true })
+      turns.unsaved.shift()
+      const last = messages.at(-1)!
+      await stampSessionLastMessage(id, {
+        parts: last.parts,
+        createdAt: (last.metadata as { createdAt: number }).createdAt,
+      })
+    }
+  })
+}
+
 function buildSession(
   id: string,
   base: { characterId?: string; cwd?: string },
-  budget?: PluginBudget,
   pluginId?: string
 ): PluginAgentSession {
+  const key = sessionKey(id)
   const send = async (
     prompt: string,
     options: PluginSessionSendOptions = {}
@@ -65,8 +139,11 @@ function buildSession(
     if (typeof prompt !== "string" || !prompt) {
       throw new Error("session.send requires a non-empty prompt")
     }
-    // Refuse the turn when the cumulative budget is already exhausted.
-    budget?.assertWithin()
+    // A turn that could not be saved is part of the context and of the spending:
+    // the next one runs only once it is stored.
+    await saveTurns(key, id)
+    const { agentBudget } = await readSession(id)
+    if (agentBudget) createPluginBudget(agentBudget).assertWithin()
     // ADR-0090: unified authority (surface "plugin") behind the flag.
     const [{ executeAgentTurnFromRenderer }, messagesDb] = await Promise.all([
       import("@/lib/ai/agent/execution/agent-execution-service"),
@@ -109,27 +186,35 @@ function buildSession(
       { surface: "plugin" }
     )
 
-    // Record the turn so history() survives reload.
-    const userMsg: UIMessage = {
-      id: newMessageId(),
-      role: "user",
-      parts: [{ type: "text", text: prompt }],
-      // The plugin's prompt, not the person's (ADR-0239).
-      metadata: automatedTurnMetadata("plugin"),
-    }
-    const assistantMsg: UIMessage = {
-      id: newMessageId(),
-      role: "assistant",
-      parts: [{ type: "text", text: result.text }],
-      ...(result.messageMetadata ? { metadata: result.messageMetadata } : {}),
-    }
-    await messagesDb
-      .persistMessages(id, [...existing, userMsg, assistantMsg])
-      .catch(() => undefined)
-
-    // Track usage against the session budget (text channel surfaces usage;
-    // the sidecar does not, so this is best-effort there).
-    if (result.usage) budget?.record({ totalTokens: result.usage.totalTokens })
+    // Added to what is stored, never written over it: another send, or the person,
+    // may have written to this conversation while the model answered.
+    const turns = turnsOf(key)
+    const askedAt = Math.max(Date.now(), turns.lastMessageAt + 1)
+    turns.lastMessageAt = askedAt + 1
+    turns.unsaved.push({
+      tokens: result.usage?.totalTokens ?? 0,
+      messages: [
+        {
+          id: newMessageId(),
+          role: "user",
+          parts: [{ type: "text", text: prompt }],
+          // The plugin's prompt, not the person's (ADR-0239).
+          metadata: { ...automatedTurnMetadata("plugin"), createdAt: askedAt },
+        },
+        {
+          id: newMessageId(),
+          role: "assistant",
+          parts: [{ type: "text", text: result.text }],
+          metadata: { ...result.messageMetadata, createdAt: askedAt + 1 },
+        },
+      ],
+    })
+    // The model has answered and was paid for: a failed save must not look like a
+    // turn to run again.
+    const historyError = await saveTurns(key, id).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    )
 
     return {
       text: result.text,
@@ -141,10 +226,12 @@ function buildSession(
       ...(result.runtime ? { runtime: result.runtime } : {}),
       ...(result.routeKind ? { routeKind: result.routeKind } : {}),
       ...(result.degradedReason ? { degradedReason: result.degradedReason } : {}),
+      ...(historyError !== undefined ? { historyError } : {}),
     }
   }
 
   const history = async (): Promise<PluginSessionMessage[]> => {
+    await saveTurns(key, id)
     const messagesDb = await import("@/lib/db/messages")
     const rows = await messagesDb.listMessages(id)
     const projection = await preparePluginHistory(
@@ -154,12 +241,15 @@ function buildSession(
     return projection.messages.map(toSessionMessage)
   }
 
-  const end = async (): Promise<void> => {
-    const sessionsDb = await import("@/lib/db/sessions")
-    await sessionsDb.deleteSession(id).catch(() => undefined)
-  }
+  return { id, send, history, end: () => endPluginAgentSession(id) }
+}
 
-  return { id, send, history, end }
+/** Delete a plugin agent session by id. One that is already gone is no error. */
+export async function endPluginAgentSession(sessionId: string): Promise<void> {
+  const key = sessionKey(sessionId)
+  const sessionsDb = await import("@/lib/db/sessions")
+  await sessionsDb.deleteSession(sessionId)
+  sessionTurns.delete(key)
 }
 
 /** Create a new durable plugin agent session. */
@@ -173,21 +263,22 @@ export async function createPluginAgentSession(
     programmaticCreator: "plugin-agent-sdk",
     ...(options.characterId ? { characterId: options.characterId } : {}),
     ...(options.cwd ? { workingDir: options.cwd } : {}),
+    ...(options.maxTokens || options.maxBudgetUsd
+      ? {
+          agentBudget: {
+            ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}),
+            ...(options.maxBudgetUsd ? { maxBudgetUsd: options.maxBudgetUsd } : {}),
+            usedTokens: 0,
+          },
+        }
+      : {}),
   })
-  const budget =
-    options.maxTokens || options.maxBudgetUsd
-      ? createPluginBudget({
-          ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}),
-          ...(options.maxBudgetUsd ? { maxBudgetUsd: options.maxBudgetUsd } : {}),
-        })
-      : undefined
   return buildSession(
     session.id,
     {
       ...(options.characterId ? { characterId: options.characterId } : {}),
       ...(options.cwd ? { cwd: options.cwd } : {}),
     },
-    budget,
     pluginId
   )
 }
@@ -208,7 +299,6 @@ export async function resumePluginAgentSession(
       ...(row.characterId ? { characterId: row.characterId } : {}),
       ...(row.workingDir ? { cwd: row.workingDir } : {}),
     },
-    undefined,
     pluginId
   )
 }

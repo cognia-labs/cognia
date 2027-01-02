@@ -480,6 +480,9 @@ async def _pull_stream(method, args):
             item = await request("next")
             if item["done"]:
                 return
+            # The host answers a quiet stream so that this call does not time out.
+            if item.get("waiting"):
+                continue
             yield item["value"]
     except BaseException:
         # The stream was opened. Close on an error, cancellation or early stop,
@@ -489,6 +492,36 @@ async def _pull_stream(method, args):
         except Exception:
             pass
         raise
+
+
+class _Logger:
+    """A logger made by ``ctx.logger.child`` or ``withContext``.
+
+    A logger cannot cross the pipe. This keeps the steps that made it and sends
+    them with every line; the host applies them to the plugin's own logger.
+    """
+
+    __slots__ = ("_steps",)
+
+    def __init__(self, steps):
+        self._steps = steps
+
+    def child(self, scope):
+        return _Logger([*self._steps, ["child", scope]])
+
+    def withContext(self, context):
+        return _Logger([*self._steps, ["withContext", context]])
+
+    def __getattr__(self, level):
+        if level.startswith("_"):
+            raise AttributeError(level)
+
+        async def write(message, *args):
+            return await _host_call(
+                f"logger.{level}", {"args": [message, *args], "$logger": self._steps}
+            )
+
+        return write
 
 
 class _HostNamespace:
@@ -515,6 +548,8 @@ class _HostNamespace:
                 )
 
             return call_stream
+        if path in ("logger.child", "logger.withContext"):
+            return getattr(_Logger([]), method)
         return _HostNamespace(path)
 
     async def __call__(self, *args, **kwargs):
@@ -539,6 +574,19 @@ class _HostCtx:
     def chat_stream(self, messages, options=None):
         """Pull one ai.chat chunk per iteration. Use aclosing for early exit."""
         return _pull_stream("ai.chat", [messages, options or {}])
+
+    def run_streamed(self, prompt, options=None):
+        """Run an agent and pull its events: ``run-start`` with the run's id,
+        then ``text-delta``, ``tool-call``, ``tool-result`` and ``result``.
+
+        Ending the iteration early stops the run, so use aclosing for that.
+        ``await ctx.agent.runStreamed(...)`` waits for the outcome instead.
+        """
+        return _pull_stream("agent.runStreamed", [prompt, options or {}])
+
+    async def supports(self, method):
+        """Whether a Python plugin can call ``<namespace>.<method>`` on this host."""
+        return await _host_call("ctx.supports", {"args": [method]})
 
     def run_sync(self, awaitable, timeout=None):
         """Block a worker thread on a `ctx.*` coroutine.

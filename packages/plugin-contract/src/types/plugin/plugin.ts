@@ -5869,7 +5869,10 @@ export interface PluginNotificationCenterAPI {
   /** Subscribe to notification actions */
   onAction: (handler: (id: string, action: string) => void) => () => void
 
-  /** Create a progress notification */
+  /**
+   * Create a progress notification. `id` works with `update` and `dismiss`, which
+   * is how a Python plugin, which receives only the id, drives it.
+   */
   createProgress: (
     title: string,
     message: string

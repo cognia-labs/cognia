@@ -2159,9 +2159,45 @@
           }
         },
         {
+          "id": "agent.sessions.end",
+          "name": "sessions.end",
+          "requiredPermissions": ["session:write"],
+          "consentTier": "policy",
+          "risk": "high",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "agent.sessions.history",
+          "name": "sessions.history",
+          "requiredPermissions": ["session:read"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "agent.sessions.resume",
           "name": "sessions.resume",
           "requiredPermissions": ["session:read"],
+          "consentTier": "policy",
+          "risk": "high",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "agent.sessions.send",
+          "name": "sessions.send",
+          "requiredPermissions": ["session:write"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -5789,6 +5825,18 @@
         {
           "id": "prompts.resolve",
           "name": "resolve",
+          "requiredPermissions": [],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "prompts.unregister",
+          "name": "unregister",
           "requiredPermissions": [],
           "consentTier": "none",
           "risk": "low",

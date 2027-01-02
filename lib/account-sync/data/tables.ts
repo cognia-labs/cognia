@@ -156,6 +156,8 @@ const SESSION_FIELDS = {
   accountId: "local",
   // Unattended turn ownership names this host's plugin or Bot installation.
   agentTurnOwner: "local",
+  // A plugin's agent session runs on, and is paid for by, this host.
+  agentBudget: "local",
   projectRole: "local",
   projectThread: "local",
   // The thread PR watch's pointer, kept current on the device that watches it.

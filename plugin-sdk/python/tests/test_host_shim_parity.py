@@ -228,6 +228,8 @@ spec = importlib.util.spec_from_file_location("library_host", sys.argv[1])
 host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
 seen = []
+lines = []
+quiet = []
 def reply(frame):
     json.dumps(frame)
     method = frame["method"]
@@ -237,16 +239,22 @@ def reply(frame):
         assert params["args"][1] == {"$bytes":"AQL/"}
     elif method == "fs.readBinary":
         result = {"$bytes":"AQL/"}
+    elif method == "ctx.supports":
+        result = params["args"][0] == "agent.run"
+    elif method.startswith("logger."):
+        lines.append((method, params))
     elif method == "services.describeExposedMethods":
         assert params == {"args": ["weather"]}
         result = [{"name": "watch", "streaming": True}]
     else:
         action = params["$stream"]["action"]
         seen.append((method, action))
-        if method != "ai.chat" and action == "open":
+        if method.endswith(".callStream") and action == "open":
             assert params["args"] == ["numbers", "watch", [1], {"timeoutMs": 1000}]
+        if method == "agent.runStreamed" and action == "open":
+            assert params["args"] == ["Say hi", {"model": "m"}]
         if action == "next":
-            result = {"done":False, "value":"one"}
+            result = quiet.pop() if quiet else {"done":False, "value":"one"}
     host._HOST_PENDING[frame["id"]].set_result({"ok":True,"result":result})
 host._write_frame = reply
 async def run():
@@ -269,6 +277,21 @@ async def run():
         assert await stream.__anext__() == "one"
         await stream.aclose()
         assert seen == [(method, action) for action in ["open", "next", "close"]]
+    seen.clear()
+    quiet.append({"done":False, "waiting":True})
+    stream = ctx.run_streamed("Say hi", {"model": "m"})
+    assert await stream.__anext__() == "one"
+    await stream.aclose()
+    assert seen == [("agent.runStreamed", action) for action in ["open", "next", "next", "close"]]
+    assert await ctx.supports("agent.run") is True
+    assert await ctx.supports("fs.watch") is False
+    await ctx.logger.child("import").withContext({"job": 7}).info("row", {"n": 1})
+    await ctx.logger.info("plain")
+    assert lines == [
+        ("logger.info", {"args": ["row", {"n": 1}],
+                         "$logger": [["child", "import"], ["withContext", {"job": 7}]]}),
+        ("logger.info", {"args": ["plain"]}),
+    ]
 asyncio.run(run())
 host._STDIN_POOL.shutdown(wait=False)
 host._WORK_POOL.shutdown(wait=False)

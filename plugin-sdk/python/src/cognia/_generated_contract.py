@@ -4701,10 +4701,52 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "agent.sessions.end",
+                "name": "sessions.end",
+                "requiredPermissions": [
+                    "session:write",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "agent.sessions.history",
+                "name": "sessions.history",
+                "requiredPermissions": [
+                    "session:read",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "agent.sessions.resume",
                 "name": "sessions.resume",
                 "requiredPermissions": [
                     "session:read",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "agent.sessions.send",
+                "name": "sessions.send",
+                "requiredPermissions": [
+                    "session:write",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -9015,6 +9057,18 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "prompts.resolve",
                 "name": "resolve",
+                "requiredPermissions": [],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "prompts.unregister",
+                "name": "unregister",
                 "requiredPermissions": [],
                 "consentTier": "none",
                 "risk": "low",

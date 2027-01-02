@@ -9,6 +9,7 @@ import {
   pluginPromptDefinition,
   pluginPromptId,
   registerPluginPrompts,
+  removePluginPrompts,
   unregisterPluginPrompts,
 } from "./plugin-prompts"
 import { getPromptDefinition, listPromptDefinitions } from "./catalog"
@@ -232,5 +233,23 @@ describe("registry", () => {
     ])
     unregisterPluginPrompts("p")
     expect(listPluginPromptEntries().map((entry) => entry.def.id)).toEqual(["plugin:q/subagent.y"])
+  })
+
+  it("removes the named prompts and none of them when one is another owner's", () => {
+    const prompt = (id: string) => ({ id, title: id, defaultBody: `${id}.` })
+    registerPluginPrompts("p", [prompt("a"), prompt("ab"), prompt("c")], CONSUMER)
+    registerPluginPrompts("q", [prompt("a")], CONSUMER)
+    const ids = () => listPluginPromptEntries().map((entry) => entry.def.id)
+    const changed = jest.fn()
+    const stop = onPluginPromptsChanged(changed)
+    for (const foreign of ["plugin:q/a", "generation.title.chat", "a"])
+      expect(() => removePluginPrompts("p", ["plugin:p/a", foreign])).toThrow(/does not own/)
+    expect(ids()).toHaveLength(4)
+    removePluginPrompts("p", ["plugin:p/gone"])
+    expect(changed).not.toHaveBeenCalled()
+    removePluginPrompts("p", ["plugin:p/a", "plugin:p/c", "plugin:p/gone"])
+    expect(ids()).toEqual(["plugin:p/ab", "plugin:q/a"])
+    expect(changed).toHaveBeenCalledTimes(1)
+    stop()
   })
 })

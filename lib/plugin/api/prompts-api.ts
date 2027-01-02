@@ -29,6 +29,7 @@ import {
   getPluginPromptEntry,
   pluginPromptId,
   registerPluginPrompts,
+  removePluginPrompts,
   type PluginPromptDeclaration,
 } from "@/lib/prompts/plugin-prompts"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
@@ -66,6 +67,12 @@ export function createPromptsAPI(pluginId: string): PluginPromptsAPI {
       logger.info(`[prompts] registered ${promptIds.length} prompt(s)`)
       return { promptIds, unregister }
     },
+    unregister(promptIds) {
+      if (!Array.isArray(promptIds)) {
+        throw new Error("[prompts-api] unregister() takes an array of prompt ids")
+      }
+      removePluginPrompts(pluginId, promptIds)
+    },
     async resolve(id, options = {}) {
       const entry = getPluginPromptEntry(pluginPromptId(pluginId, id))
       if (!entry || entry.pluginId !== pluginId) {
@@ -90,5 +97,5 @@ export function createPromptsAPI(pluginId: string): PluginPromptsAPI {
       }
     },
   }
-  return createGuardedAPI(pluginId, api, {}, { unguarded: ["register", "resolve"] })
+  return createGuardedAPI(pluginId, api, {}, { unguarded: ["register", "unregister", "resolve"] })
 }

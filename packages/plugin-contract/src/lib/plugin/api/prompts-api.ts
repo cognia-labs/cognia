@@ -33,6 +33,11 @@ export interface PluginResolvedPrompt {
 export interface PluginPromptsAPI {
   /** Declare prompts as Prompt Center slots. Replaces earlier ones with the same ids. */
   register(declarations: readonly PluginPromptDeclaration[]): PluginPromptRegistration
+  /**
+   * Remove this plugin's prompts by the ids `register` returned, for a caller that
+   * cannot hold its `unregister` function (Python). Unknown ids are skipped.
+   */
+  unregister(promptIds: readonly string[]): void
   /** The text to send for one of this plugin's registered prompts. */
   resolve(id: string, options?: PluginPromptResolveOptions): Promise<PluginResolvedPrompt>
 }

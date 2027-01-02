@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-from typing import Any, AsyncGenerator, Awaitable, Dict, FrozenSet, Optional
+from typing import Any, AsyncGenerator, Awaitable, Dict, FrozenSet, List, Optional
 
 from ._generated_contract import API_NAMESPACE_CONTRACTS
 from .runtime import HostCallError, Runtime, get_active_runtime
@@ -40,6 +40,7 @@ __all__ = [
     "CALLBACK_HOST_METHODS",
     "Ctx",
     "HostCallError",
+    "HostLogger",
     "HostNamespace",
     "PYTHON_HOST_NAMESPACES",
     "ctx",
@@ -141,11 +142,15 @@ class HostNamespace:
         self._prefix = prefix
 
     def _children(self) -> FrozenSet[str]:
-        """Immediate attribute names at this level: leaves and group heads."""
+        """What can be called at this level: leaves and group heads.
+
+        Without the callback methods, so ``dir(ctx.agent)`` and the "Available"
+        list of an error name nothing that would be refused.
+        """
         depth = len(self._prefix)
         return frozenset(
             method[depth:].split(".", 1)[0]
-            for method in self._methods
+            for method in self._methods - self._callbacks
             if method.startswith(self._prefix)
         )
 
@@ -196,6 +201,9 @@ class HostNamespace:
 
             return call_stream
 
+        if namespace == "logger" and attribute in ("child", "withContext"):
+            return getattr(HostLogger(runtime, []), attribute)
+
         async def call(*args: Any, **kwargs: Any) -> Any:
             return await runtime.host_call(
                 f"{namespace}.{path}", pack_params(args, kwargs)
@@ -212,6 +220,37 @@ class HostNamespace:
     def __repr__(self) -> str:
         path = f".{self._prefix.rstrip('.')}" if self._prefix else ""
         return f"<cognia.ctx.{self._name}{path} ({len(self._children())} members)>"
+
+
+class HostLogger:
+    """A logger made by ``ctx.logger.child`` or ``ctx.logger.withContext``.
+
+    A logger cannot cross the pipe. This keeps the steps that made it and sends
+    them with every line; the host applies them to the plugin's own logger.
+    """
+
+    __slots__ = ("_runtime", "_steps")
+
+    def __init__(self, runtime: Runtime, steps: List[List[Any]]) -> None:
+        self._runtime = runtime
+        self._steps = steps
+
+    def child(self, scope: str) -> "HostLogger":
+        return HostLogger(self._runtime, [*self._steps, ["child", scope]])
+
+    def withContext(self, context: Dict[str, Any]) -> "HostLogger":  # noqa: N802
+        return HostLogger(self._runtime, [*self._steps, ["withContext", context]])
+
+    def __getattr__(self, level: str) -> Any:
+        if level.startswith("_") or level not in PYTHON_HOST_NAMESPACES["logger"]:
+            raise AttributeError(level)
+
+        async def write(message: str, *args: Any) -> Any:
+            return await self._runtime.host_call(
+                f"logger.{level}", {"args": [message, *args], "$logger": self._steps}
+            )
+
+        return write
 
 
 _STREAM_IDS = itertools.count(1)
@@ -231,6 +270,9 @@ async def _pull_stream(runtime: Runtime, method: str, args: list) -> AsyncGenera
             item = await request("next")
             if item["done"]:
                 return
+            # The host answers a quiet stream so that this call does not time out.
+            if item.get("waiting"):
+                continue
             yield item["value"]
     except GeneratorExit:
         await request("close")
@@ -292,6 +334,28 @@ class Ctx:
     ) -> AsyncGenerator[Any, None]:
         """Pull one ai.chat chunk per iteration. Use aclosing for early exit."""
         return _pull_stream(self.runtime, "ai.chat", [messages, options or {}])
+
+    def run_streamed(
+        self, prompt: str, options: Optional[Dict[str, Any]] = None
+    ) -> AsyncGenerator[Any, None]:
+        """Run an agent and pull its events: ``run-start`` with the run's id,
+        then ``text-delta``, ``tool-call``, ``tool-result`` and ``result``.
+
+        Ending the iteration early stops the run, so use aclosing for that.
+        ``await ctx.agent.runStreamed(...)`` waits for the outcome instead.
+        """
+        return _pull_stream(self.runtime, "agent.runStreamed", [prompt, options or {}])
+
+    async def supports(self, method: str) -> bool:
+        """Whether a Python plugin can call ``<namespace>.<method>``.
+
+        The embedded host asks the running host; offline the contract this SDK
+        was built from answers.
+        """
+        namespace, _, name = method.partition(".")
+        return name in PYTHON_HOST_NAMESPACES.get(
+            namespace, frozenset()
+        ) - CALLBACK_HOST_METHODS.get(namespace, frozenset())
 
     def run_sync(
         self, awaitable: Awaitable[Any], timeout: Optional[float] = None
