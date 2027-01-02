@@ -24,12 +24,17 @@
 //! `select!` poll and unwinds cleanly.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cognia_signaling_core::{
-    limits::{TokenBucket, DATA_RATE_CAPACITY, DATA_RATE_REFILL_PER_SEC},
+    limits::{
+        max_frame_bytes, TokenBucket, DATA_BYTE_RATE_CAPACITY, DATA_BYTE_RATE_REFILL_PER_SEC,
+        DATA_RATE_CAPACITY, DATA_RATE_REFILL_PER_SEC, SIGNAL_RATE_CAPACITY,
+        SIGNAL_RATE_REFILL_PER_SEC,
+    },
     proto::{
         ClientFrame, EnvelopeKind, PeerRole, PeerSnapshot, RelayLane, RoomDescriptor, ServerFrame,
         SignalingEnvelope, SubscribeProof,
@@ -334,10 +339,77 @@ struct PeerState {
     relay_mux: Option<Arc<RelayMuxHub>>,
     relay_out_rx: Option<mpsc::Receiver<RelayFrame>>,
     relay_data_tx: Option<mpsc::Sender<Vec<u8>>>,
+    pending_relay_data: Option<Vec<u8>>,
+    paused_until: Arc<AtomicU64>,
     pending_remote_ice: PendingRemoteIce,
 }
 
 impl PeerState {
+    fn receive_data(&mut self, frame: Vec<u8>) -> Result<(), SessionError> {
+        let Some(tx) = self.relay_data_tx.as_ref() else {
+            return Ok(());
+        };
+        match tx.try_send(frame) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(bytes)) => {
+                self.pending_relay_data = Some(bytes);
+                Ok(())
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(SessionError::Protocol("relay dispatcher closed".into()))
+            }
+        }
+    }
+
+    fn handle_refusal(
+        &mut self,
+        code: String,
+        message: &str,
+        raw: &str,
+    ) -> Result<(), SessionError> {
+        let details = serde_json::from_str::<Value>(raw).unwrap_or_default();
+        let retry_after = details["retryAfterMs"].as_u64();
+        let scope = details["scope"].as_str();
+        if code == cognia_signaling_core::limits::RELAY_QUOTA_EXCEEDED_CODE
+            && matches!(scope, None | Some("room"))
+            && matches!(details["lane"].as_str(), None | Some("data"))
+        {
+            let retry = retry_after
+                .or_else(|| {
+                    cognia_signaling_core::limits::parse_relay_quota_retry_after_ms(message)
+                })
+                .unwrap_or(RELAY_QUOTA_DEFAULT_PAUSE_MS);
+            self.pause_data(retry);
+            return Ok(());
+        }
+        if code == "session_replaced"
+            || scope == Some("connection")
+            || (scope.is_none() && matches!(code.as_str(), "rate_limited" | "auth_failed"))
+        {
+            return Err(SessionError::Refused { code, retry_after });
+        }
+        log::warn!("signaling::client: server rejected a frame: {code}");
+        Ok(())
+    }
+
+    fn pause_data(&mut self, retry_after: u64) {
+        self.paused_until.store(
+            (now_ms() as u64).saturating_add(retry_after),
+            Ordering::Release,
+        );
+        if let Some(carrier) = &self.carrier {
+            carrier.pause_relay_data_for(retry_after);
+        }
+        if let Some(mux) = &self.relay_mux {
+            mux.close_all();
+        }
+        if let Some(rx) = &mut self.relay_out_rx {
+            for _ in 0..rx.len() {
+                let _ = rx.try_recv();
+            }
+        }
+    }
+
     fn relay_active(&self) -> bool {
         self.carrier.as_ref().is_some_and(|c| c.relay_open())
     }
@@ -382,6 +454,7 @@ impl PeerState {
         }
         self.relay_out_rx = None;
         self.relay_data_tx = None;
+        self.pending_relay_data = None;
         if let Some(guard) = self.dispatcher.take() {
             guard.abort();
         }
@@ -389,6 +462,21 @@ impl PeerState {
             peer.close().await;
         }
     }
+}
+
+async fn flush_pending_data(
+    pending: &mut Option<Vec<u8>>,
+    tx: Option<&mpsc::Sender<Vec<u8>>>,
+) -> Result<(), SessionError> {
+    let tx = tx.ok_or_else(|| SessionError::Protocol("missing relay dispatcher".into()))?;
+    let slot = tx
+        .reserve()
+        .await
+        .map_err(|_| SessionError::Protocol("relay dispatcher closed".into()))?;
+    if let Some(frame) = pending.take() {
+        slot.send(frame);
+    }
+    Ok(())
 }
 
 /// Decrypted body of a `data` envelope: one physical frame for the
@@ -582,7 +670,22 @@ async fn run_with_reconnect(
         config.tier_writer.set(DeviceTier::Offline);
         let session_started = Instant::now();
         let mut rejected = false;
-        match run_one_session(&config, state.clone(), cancel_rx.clone()).await {
+        let mut retry_after_ms = 0;
+        let outcome = run_one_session(&config, state.clone(), cancel_rx.clone()).await;
+        if config
+            .pairing
+            .as_ref()
+            .is_some_and(|room| room.is_redeemed())
+        {
+            if let Err(error) = &outcome {
+                log::warn!("signaling::client: final pairing write failed: {error}");
+            }
+            if let Some(hub) = super::installed_hub() {
+                hub.close_pairing_room(&config.rendezvous_id);
+            }
+            return;
+        }
+        match outcome {
             Ok(()) => {
                 log::info!("signaling::client[{label}]: session ended cleanly");
                 attempt = 0;
@@ -600,7 +703,17 @@ async fn run_with_reconnect(
             }
             Err(e) => {
                 let text = e.to_string();
-                rejected = is_permanent_rejection(&text);
+                match &e {
+                    SessionError::Refused { code, .. } if code == "session_replaced" => {
+                        config.tier_writer.set_with_error(DeviceTier::Failed, text);
+                        return;
+                    }
+                    SessionError::Refused { code, retry_after } => {
+                        rejected = code == "auth_failed";
+                        retry_after_ms = retry_after.unwrap_or(0);
+                    }
+                    _ => rejected = is_permanent_rejection(&text),
+                }
                 match classify_failure(rejected, session_started.elapsed()) {
                     SessionFailure::DroppedAfterHealthy => {
                         healthy_drops = healthy_drops.saturating_add(1);
@@ -654,8 +767,9 @@ async fn run_with_reconnect(
                 attempt = attempt.saturating_add(1);
             }
         }
-        let delay =
-            Duration::from_millis(reconnect_delay_ms(attempt, rejected, rand::random::<u64>()));
+        let delay = Duration::from_millis(
+            reconnect_delay_ms(attempt, rejected, rand::random::<u64>()).max(retry_after_ms),
+        );
         tokio::select! {
             biased;
             // Same primitive for the same reason: `changed()` answers a dropped
@@ -671,6 +785,10 @@ async fn run_with_reconnect(
 #[derive(Debug)]
 enum SessionError {
     Cancelled,
+    Refused {
+        code: String,
+        retry_after: Option<u64>,
+    },
     Websocket(String),
     Protocol(String),
 }
@@ -679,6 +797,7 @@ impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => write!(f, "cancelled"),
+            Self::Refused { code, .. } => write!(f, "signaling refused: {code}"),
             Self::Websocket(e) => write!(f, "websocket: {e}"),
             Self::Protocol(e) => write!(f, "protocol: {e}"),
         }
@@ -686,6 +805,8 @@ impl std::fmt::Display for SessionError {
 }
 
 struct PeerCrypto {
+    relay_binary_data: bool,
+    pairing_chunks: super::datachannel_framing::ChunkReassembler,
     proof: SubscribeProof,
     inbound_key: [u8; 32],
     outbound_key: [u8; 32],
@@ -696,6 +817,7 @@ struct PeerCrypto {
 }
 
 struct SessionCrypto {
+    relay_binary_supported: bool,
     identity: SignalingIdentity,
     ephemeral: EphemeralKey,
     own_proof: SubscribeProof,
@@ -771,6 +893,8 @@ impl SessionCrypto {
         let peer_data_tag = compute_session_epoch_tag(&snapshot.proof.session_id, &snapshot.proof.epoch);
         self.seen_peer_sessions.insert(key);
         self.peer = Some(PeerCrypto {
+            relay_binary_data: false,
+            pairing_chunks: Default::default(),
             proof: snapshot.proof.clone(),
             inbound_key,
             outbound_key,
@@ -785,6 +909,83 @@ impl SessionCrypto {
         // stay constant for the lifetime of this WebSocket, so keeping `next_data_seq`
         // strictly monotonic prevents AES-256-GCM nonce reuse across PeerJoined replays.
         Ok(())
+    }
+
+    fn negotiate_binary(&mut self, hello: &Value) -> bool {
+        let enabled = self.relay_binary_supported && hello["relayBinaryData"] == true;
+        if let Some(peer) = &mut self.peer {
+            peer.relay_binary_data = enabled;
+        }
+        enabled
+    }
+
+    async fn send_data(
+        &mut self,
+        out_tx: &mpsc::Sender<SocketWrite>,
+        room_id: &str,
+        next_seq: &mut u64,
+        frame: RelayFrame,
+    ) -> Result<(), SessionError> {
+        let peer = self
+            .peer
+            .as_ref()
+            .ok_or_else(|| SessionError::Protocol("mobile peer is not authenticated".into()))?;
+        if !peer.relay_binary_data {
+            let body = relay_frame_body(frame);
+            let send = |body: &Value, seq: u64| {
+                self.build_outbound(room_id, seq, EnvelopeKind::Data, body)
+            };
+            if let Some(text) = body["text"].as_str() {
+                use super::datachannel_framing::{encode_chunked_message, MAX_FRAME_BYTES};
+                if serde_json::to_vec(&body)
+                    .map_err(|e| SessionError::Protocol(e.to_string()))?
+                    .len()
+                    > MAX_FRAME_BYTES
+                {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    for chunk in encode_chunked_message(text.as_bytes(), &id)
+                        .map_err(|e| SessionError::Protocol(e.to_string()))?
+                    {
+                        let env = send(&relay_frame_body(RelayFrame::Text(chunk)), *next_seq)?;
+                        *next_seq += 1;
+                        push_relay(out_tx, room_id, &env, RelayLane::Data).await?;
+                    }
+                    return Ok(());
+                }
+            }
+            let env = send(&body, *next_seq)?;
+            *next_seq += 1;
+            return push_relay(out_tx, room_id, &env, RelayLane::Data).await;
+        }
+        let (kind, payload, allow_compression) = match frame {
+            RelayFrame::Text(bytes) => {
+                let allow = !is_sensitive_json_payload(&bytes);
+                (BinaryDataKind::Text, bytes, allow)
+            }
+            RelayFrame::SensitiveText(bytes) => (BinaryDataKind::Text, bytes, false),
+            RelayFrame::Binary(bytes) => (BinaryDataKind::Binary, bytes, false),
+            RelayFrame::Mux(mux) => (
+                BinaryDataKind::Mux,
+                encode_binary_mux_frame(&mux).map_err(envelope_err)?,
+                false,
+            ),
+        };
+        let seq = self.next_data_seq;
+        let wire = encrypt_binary_data_frame(
+            room_id,
+            PeerRole::Desktop,
+            &self.own_proof.session_id,
+            &self.own_proof.epoch,
+            peer.own_data_tag,
+            seq,
+            kind,
+            &payload,
+            &peer.outbound_data,
+            allow_compression,
+        )
+        .map_err(envelope_err)?;
+        self.next_data_seq = self.next_data_seq.saturating_add(1);
+        enqueue_socket_write(out_tx, Message::Binary(wire.into()), Some(RelayLane::Data)).await
     }
 
     fn build_outbound(
@@ -961,6 +1162,7 @@ async fn run_one_session(
     .map_err(|e| SessionError::Websocket(e.to_string()))?;
     let (write, mut read) = ws_stream.split();
     let mut crypto = SessionCrypto {
+        relay_binary_supported: false,
         identity,
         ephemeral,
         own_proof,
@@ -976,30 +1178,42 @@ async fn run_one_session(
     // aborts the writer on every return/cancellation path, including errors.
     let (out_tx, out_rx) = mpsc::channel::<SocketWrite>(64);
     let mut writer = tokio::task::JoinSet::new();
-    writer.spawn(run_socket_writer(write, out_rx));
 
     // Per-peer state: recreated each time a fresh PeerSession is built
     // (i.e., each new offer) and, in relay mode, from the peer's `hello`.
     let mut ps = PeerState::default();
+    writer.spawn(run_socket_writer(
+        write,
+        out_rx,
+        Arc::clone(&ps.paused_until),
+    ));
 
     // Outbound envelope sequence counter (sender = "desktop").
     let mut next_seq: u64 = 1;
-    let mut relay_binary_data = false;
     let mut keepalive = tokio::time::interval(Duration::from_secs(20));
     keepalive.tick().await; // skip the immediate first tick
     let mut subscribe_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
     let mut pong_deadline: Option<tokio::time::Instant> = None;
+    // Pace candidates before assigning the shared envelope sequence. Leave
+    // room for subscribe, hello, the answer and an application heartbeat.
+    let mut ice_due = tokio::time::Instant::now();
+    let ice_spacing = Duration::from_secs(1) / (SIGNAL_RATE_REFILL_PER_SEC - 1);
+    let ice_burst = ice_spacing * (SIGNAL_RATE_CAPACITY - 4);
 
     // Cancellation must also interrupt an await inside a selected branch
     // (for example a saturated socket writer), not only the next loop poll.
     let mut urgent_cancel = cancel_rx.clone();
     let outcome = cancellable(&mut urgent_cancel, async {
     loop {
+        if config.pairing.as_ref().is_some_and(|room| room.is_redeemed()) {
+            return Ok(());
+        }
         // Helpers for `select!` — extract receivers that may be `None` and
         // gate the branch on `Option::is_some()` via `if let`.
         let ice_branch = ps.peer_ice_rx.as_mut();
         let state_branch = ps.peer_state_rx.as_mut();
         let relay_branch = ps.relay_out_rx.as_mut();
+        let backpressured = ps.pending_relay_data.is_some();
 
         // Fair selection keeps a continuously ready media producer from
         // starving socket reads, keepalives, peer changes or cancellation.
@@ -1019,68 +1233,16 @@ async fn run_one_session(
 
             // ADR-0170: a frame the dispatcher could not put on a DataChannel.
             // Seal it into a `data` envelope on the relay's data lane.
-            Some(frame) = async {
-                match relay_branch {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
+            Some(frame) = next_relay_frame(relay_branch, &out_tx) => {
+                if ps.carrier.as_ref().is_some_and(|carrier| carrier.relay_data_usable()) {
+                    crypto.send_data(&out_tx, &config.rendezvous_id, &mut next_seq, frame).await?;
                 }
-            } => {
-                if !relay_binary_data {
-                    let env = crypto.build_outbound(
-                        &config.rendezvous_id,
-                        next_seq,
-                        EnvelopeKind::Data,
-                        &relay_frame_body(frame),
-                    )?;
-                    next_seq += 1;
-                    push_relay(&out_tx, &config.rendezvous_id, &env, RelayLane::Data).await?;
-                    continue;
-                }
-                let peer = crypto
-                    .peer
-                    .as_ref()
-                    .ok_or_else(|| SessionError::Protocol("mobile peer is not authenticated".into()))?;
-                let (kind, payload, allow_compression) = match frame {
-                    RelayFrame::Text(bytes) => {
-                        let allow = !is_sensitive_json_payload(&bytes);
-                        (BinaryDataKind::Text, bytes, allow)
-                    }
-                    RelayFrame::SensitiveText(bytes) => (BinaryDataKind::Text, bytes, false),
-                    RelayFrame::Binary(bytes) => (BinaryDataKind::Binary, bytes, false),
-                    RelayFrame::Mux(mux) => (
-                        BinaryDataKind::Mux,
-                        encode_binary_mux_frame(&mux).map_err(envelope_err)?,
-                        false,
-                    ),
-                };
-                let seq = crypto.next_data_seq;
-                let wire = encrypt_binary_data_frame(
-                    &config.rendezvous_id,
-                    PeerRole::Desktop,
-                    &crypto.own_proof.session_id,
-                    &crypto.own_proof.epoch,
-                    peer.own_data_tag,
-                    seq,
-                    kind,
-                    &payload,
-                    &peer.outbound_data,
-                    allow_compression,
-                )
-                .map_err(envelope_err)?;
-                crypto.next_data_seq = crypto.next_data_seq.saturating_add(1);
-                enqueue_socket_write(
-                    &out_tx,
-                    Message::Binary(wire.into()),
-                    Some(RelayLane::Data),
-                )
-                .await?;
             }
-
 
             _ = keepalive.tick() => {
                 let frame = serde_json::to_string(&ClientFrame::Ping)
                     .expect("serialize ping");
-                enqueue_socket_write(&out_tx, Message::Text(frame.into()), None).await?;
+                enqueue_socket_write(&out_tx, Message::Text(frame.into()), Some(RelayLane::Signal)).await?;
                 pong_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(10));
             }
 
@@ -1103,11 +1265,16 @@ async fn run_one_session(
             }
 
             Some(candidate) = async {
+                let next = ice_due + ice_spacing;
+                if next > tokio::time::Instant::now() + ice_burst {
+                    tokio::time::sleep_until(next - ice_burst).await;
+                }
                 match ice_branch {
                     Some(rx) => rx.recv().await,
                     None => std::future::pending().await,
                 }
             } => {
+                ice_due = ice_due.max(tokio::time::Instant::now()) + ice_spacing;
                 // Forward our ICE candidate to the mobile peer as a signed
                 // rtc:ice envelope.
                 let body = json!({ "candidate": candidate });
@@ -1155,7 +1322,12 @@ async fn run_one_session(
                 }
             }
 
-            msg = read.next() => {
+            // A full dispatcher may itself be blocked on relay_out_rx. Keep
+            // draining that queue while this single inbound frame waits.
+            result = flush_pending_data(&mut ps.pending_relay_data, ps.relay_data_tx.as_ref()),
+                if backpressured => result?,
+
+            msg = read.next(), if !backpressured => {
                 let Some(msg) = msg else {
                     return Err(SessionError::Websocket("stream ended".into()));
                 };
@@ -1172,7 +1344,7 @@ async fn run_one_session(
                                 ));
                             }
                             ServerFrame::Subscribed { peers, .. } => {
-                                relay_binary_data = relay_binary_advertised(&text);
+                                crypto.relay_binary_supported = relay_binary_advertised(&text);
                                 subscribe_deadline = None;
                                 log::info!(
                                     "signaling::client[{}]: subscribed",
@@ -1254,31 +1426,11 @@ async fn run_one_session(
                             ServerFrame::Pong => {
                                 pong_deadline = None;
                             }
-                            ServerFrame::Error { code, message } => {
-                                log::warn!(
-                                    "signaling::client[{}]: server error {code}: {message}",
-                                    config.device_id
-                                );
-                                if code == cognia_signaling_core::limits::RELAY_QUOTA_EXCEEDED_CODE {
-                                    // The room spent its relay byte quota. The
-                                    // socket stays up for signalling; stop
-                                    // offering data to the relay until the reset
-                                    // instead of earning a refusal per frame.
-                                    let retry_after = cognia_signaling_core::limits::parse_relay_quota_retry_after_ms(&message)
-                                        .unwrap_or(RELAY_QUOTA_DEFAULT_PAUSE_MS);
-                                    if let Some(carrier) = ps.carrier.as_ref() {
-                                        carrier.pause_relay_data_for(retry_after);
-                                    }
-                                    continue;
+                            ServerFrame::Error { code, message, .. } => {
+                                if code == "session_replaced" {
+                                    ps.teardown_all(&config.device_id).await;
                                 }
-                                if matches!(
-                                    code.as_str(),
-                                    "rate_limited" | "auth_failed" | "session_replaced"
-                                ) {
-                                    return Err(SessionError::Protocol(format!(
-                                        "rate limited by signaling server: {message}"
-                                    )));
-                                }
+                                ps.handle_refusal(code, &message, &text)?;
                             }
                         }
                     }
@@ -1343,14 +1495,7 @@ async fn run_one_session(
                                                 }
                                             }
                                             BinaryDataKind::Text | BinaryDataKind::Binary => {
-                                                if let Some(data_tx) = ps.relay_data_tx.as_ref() {
-                                                    if data_tx.send(decoded.payload).await.is_err() {
-                                                        log::warn!(
-                                                            "signaling::client[{}]: dispatcher is gone; dropping binary data frame",
-                                                            config.device_id
-                                                        );
-                                                    }
-                                                }
+                                                ps.receive_data(decoded.payload)?;
                                             }
                                         }
                                     }
@@ -1371,6 +1516,7 @@ async fn run_one_session(
     }
     }).await;
     match outcome {
+        Ok(Ok(())) => finish_pairing_reply(out_tx, &mut writer).await,
         Ok(result) => result,
         Err(error) => {
             writer.abort_all();
@@ -1380,12 +1526,36 @@ async fn run_one_session(
     }
 }
 
+async fn finish_pairing_reply(
+    sender: mpsc::Sender<SocketWrite>,
+    writer: &mut tokio::task::JoinSet<Result<(), SessionError>>,
+) -> Result<(), SessionError> {
+    drop(sender);
+    match writer.join_next().await {
+        Some(Ok(result)) => result,
+        Some(Err(error)) => Err(SessionError::Websocket(error.to_string())),
+        None => Err(SessionError::Websocket("outbound writer closed".into())),
+    }
+}
+
 /// FIFO is essential: signed signal/data envelopes share one replay sequence.
 /// Pacing happens after enqueue, so decrypting inbound traffic and responding
 /// to cancellation never waits for the full media transfer to drain.
 struct SocketWrite {
     message: Message,
     lane: Option<RelayLane>,
+    queued_at_ms: u64,
+}
+
+async fn next_relay_frame(
+    relay: Option<&mut mpsc::Receiver<RelayFrame>>,
+    writer: &mpsc::Sender<SocketWrite>,
+) -> Option<RelayFrame> {
+    let rx = relay?;
+    // The session is the only producer. Wait inside select, before taking
+    // a reply, for a JSON start + two chunks and one spare control slot.
+    let _capacity = writer.reserve_many(4).await.ok()?;
+    rx.recv().await
 }
 
 async fn enqueue_socket_write(
@@ -1393,58 +1563,81 @@ async fn enqueue_socket_write(
     message: Message,
     lane: Option<RelayLane>,
 ) -> Result<(), SessionError> {
+    if lane.is_some_and(|lane| message.len() > max_frame_bytes(lane)) {
+        return Err(SessionError::Protocol(
+            "outbound signaling frame too large".into(),
+        ));
+    }
     tokio::time::timeout(
         Duration::from_secs(10),
-        sender.send(SocketWrite { message, lane }),
+        sender.send(SocketWrite {
+            message,
+            lane,
+            queued_at_ms: now_ms() as u64,
+        }),
     )
     .await
     .map_err(|_| SessionError::Websocket("outbound queue stalled".into()))?
     .map_err(|_| SessionError::Websocket("outbound writer closed".into()))
 }
 
-/// Mirrors `cognia-signaling-core::limits::LaneBuckets::try_take_data_bytes`
-/// so the Host never trips the server's 4 MiB burst / 2 MiB/s byte-rate cap
-/// when transferring >4 MiB binary resources at 32 KiB per frame.
-struct DataByteBucket {
-    capacity: f64,
-    tokens: f64,
-    refill_per_sec: f64,
+struct WriterBudget {
+    signal: TokenBucket,
+    data: TokenBucket,
+    bytes: f64,
     last_ms: f64,
 }
 
-impl DataByteBucket {
-    const CAPACITY_BYTES: f64 = (4 * 1024 * 1024) as f64;
-    const REFILL_BYTES_PER_SEC: f64 = (2 * 1024 * 1024) as f64;
+impl WriterBudget {
+    // Reserve 250 ms of burst capacity for frames that arrive at the relay
+    // closer together than they left the writer. Keep the full refill rates.
+    const BYTE_BURST: f64 = (DATA_BYTE_RATE_CAPACITY - DATA_BYTE_RATE_REFILL_PER_SEC / 4) as f64;
 
     fn new() -> Self {
+        let mut signal = TokenBucket::new(SIGNAL_RATE_CAPACITY, SIGNAL_RATE_REFILL_PER_SEC);
+        signal.try_take(0.0); // The subscription preceded the writer.
         Self {
-            capacity: Self::CAPACITY_BYTES,
-            tokens: Self::CAPACITY_BYTES,
-            refill_per_sec: Self::REFILL_BYTES_PER_SEC,
+            signal,
+            data: TokenBucket::new(
+                DATA_RATE_CAPACITY - DATA_RATE_REFILL_PER_SEC / 4,
+                DATA_RATE_REFILL_PER_SEC,
+            ),
+            bytes: Self::BYTE_BURST,
             last_ms: 0.0,
         }
     }
 
-    fn try_take(&mut self, bytes: usize, now_ms: f64) -> Option<Duration> {
-        let elapsed = (now_ms - self.last_ms).max(0.0) / 1000.0;
-        if elapsed > 0.0 {
-            self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
-            self.last_ms = now_ms;
+    fn admit(&mut self, frame: &SocketWrite, now_ms: f64) -> bool {
+        match frame.lane {
+            Some(RelayLane::Data) => {
+                let elapsed = (now_ms - self.last_ms) / 1_000.0;
+                self.bytes = (self.bytes + elapsed * DATA_BYTE_RATE_REFILL_PER_SEC as f64)
+                    .min(Self::BYTE_BURST);
+                self.last_ms = now_ms;
+                let cost = frame.message.len().max(1) as f64;
+                if self.bytes < cost || !self.data.try_take(now_ms) {
+                    return false;
+                }
+                self.bytes -= cost;
+                true
+            }
+            Some(RelayLane::Signal) => self.signal.try_take(now_ms),
+            None => true,
         }
-        let cost = (bytes.max(1)) as f64;
-        if self.tokens >= cost {
-            self.tokens -= cost;
-            None
-        } else {
-            let wait_secs = (cost - self.tokens) / self.refill_per_sec;
-            Some(Duration::from_secs_f64(wait_secs.max(0.001)))
-        }
+    }
+}
+
+impl SocketWrite {
+    fn expired(&self, paused_until: &AtomicU64) -> bool {
+        self.lane == Some(RelayLane::Data)
+            && self.queued_at_ms < paused_until.load(Ordering::Acquire)
     }
 }
 
 async fn run_socket_writer<W>(
     mut sink: W,
     mut receiver: mpsc::Receiver<SocketWrite>,
+    paused_until: Arc<AtomicU64>,
 ) -> Result<(), SessionError>
 where
     W: futures_util::Sink<Message> + Unpin,
@@ -1453,25 +1646,9 @@ where
     const MAX_BATCH_FRAMES: usize = 16;
     const MAX_BATCH_BYTES: usize = 512 * 1024;
     let started = tokio::time::Instant::now();
-    let mut data_budget = TokenBucket::new(DATA_RATE_CAPACITY, DATA_RATE_REFILL_PER_SEC);
-    let mut byte_budget = DataByteBucket::new();
+    let mut limits = WriterBudget::new();
     let mut pending: Option<SocketWrite> = None;
-
-    let try_admit_data = |frame_len: usize,
-                          now_ms: f64,
-                          frames: &mut TokenBucket,
-                          bytes: &mut DataByteBucket|
-     -> Option<Duration> {
-        if let Some(wait) = bytes.try_take(frame_len, now_ms) {
-            return Some(wait);
-        }
-        if !frames.try_take(now_ms) {
-            // Refund byte tokens so repeated retries don't double-charge bytes.
-            bytes.tokens = (bytes.tokens + (frame_len.max(1)) as f64).min(bytes.capacity);
-            return Some(Duration::from_millis(16));
-        }
-        None
-    };
+    let now_ms = || started.elapsed().as_secs_f64() * 1_000.0;
 
     loop {
         let first = match pending.take() {
@@ -1481,15 +1658,11 @@ where
                 None => break,
             },
         };
-        if first.lane == Some(RelayLane::Data) {
-            loop {
-                let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-                match try_admit_data(first.message.len(), now_ms, &mut data_budget, &mut byte_budget)
-                {
-                    None => break,
-                    Some(wait) => tokio::time::sleep(wait).await,
-                }
-            }
+        while !first.expired(&paused_until) && !limits.admit(&first, now_ms()) {
+            tokio::time::sleep(Duration::from_millis(16)).await;
+        }
+        if first.expired(&paused_until) {
+            continue;
         }
         let mut batch_frames = 1usize;
         let mut batch_bytes = first.message.len();
@@ -1503,19 +1676,12 @@ where
         while batch_frames < MAX_BATCH_FRAMES && batch_bytes < MAX_BATCH_BYTES {
             match receiver.try_recv() {
                 Ok(next) => {
-                    if next.lane == Some(RelayLane::Data) {
-                        let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-                        if try_admit_data(
-                            next.message.len(),
-                            now_ms,
-                            &mut data_budget,
-                            &mut byte_budget,
-                        )
-                        .is_some()
-                        {
-                            pending = Some(next);
-                            break;
-                        }
+                    if next.expired(&paused_until) {
+                        continue;
+                    }
+                    if !limits.admit(&next, now_ms()) {
+                        pending = Some(next);
+                        break;
                     }
                     batch_frames += 1;
                     batch_bytes += next.message.len();
@@ -1533,7 +1699,10 @@ where
             .map_err(|_| SessionError::Websocket("outbound socket stalled".into()))?
             .map_err(|error| SessionError::Websocket(error.to_string()))?;
     }
-    Ok(())
+    tokio::time::timeout(Duration::from_secs(10), sink.close())
+        .await
+        .map_err(|_| SessionError::Websocket("outbound close stalled".into()))?
+        .map_err(|error| SessionError::Websocket(error.to_string()))
 }
 
 async fn push_relay(
@@ -1759,6 +1928,7 @@ async fn handle_relay(
                 from_role.as_str()
             );
             if hello_wants_relay(&body) {
+                let binary = crypto.negotiate_binary(&body);
                 open_relay_lane(config, state, ps);
                 // Answer so the peer knows the lane is live on this end. A
                 // Host built before the lane never replies, and the peer
@@ -1767,7 +1937,7 @@ async fn handle_relay(
                     &config.rendezvous_id,
                     *next_seq,
                     EnvelopeKind::Hello,
-                    &json!({ "deviceId": "host", "relay": true, "relayMux": true, "eventBarrier": true }),
+                    &json!({ "deviceId": "host", "relay": true, "relayMux": true, "eventBarrier": true, "relayBinaryData": binary }),
                 )?;
                 *next_seq += 1;
                 push_relay(out_tx, &config.rendezvous_id, &reply, RelayLane::Signal).await?;
@@ -1783,20 +1953,7 @@ async fn handle_relay(
                 dispatch_inbound_relay_mux(mux_frame, config, state, ps);
                 return Ok(());
             }
-            let Some(data_tx) = ps.relay_data_tx.as_ref() else {
-                log::warn!(
-                    "signaling::client[{}]: data envelope before the relay lane was opened",
-                    config.device_id
-                );
-                return Ok(());
-            };
-            let bytes = parsed.into_bytes()?;
-            if data_tx.send(bytes).await.is_err() {
-                log::warn!(
-                    "signaling::client[{}]: dispatcher is gone; dropping relayed frame",
-                    config.device_id
-                );
-            }
+            ps.receive_data(parsed.into_bytes()?)?;
         }
         EnvelopeKind::RtcOffer => {
             let sdp = body
@@ -2032,11 +2189,12 @@ async fn handle_pairing_envelope(
             if !hello_wants_relay(&body) {
                 return Ok(());
             }
+            let binary = crypto.negotiate_binary(&body);
             let reply = crypto.build_outbound(
                 &config.rendezvous_id,
                 *next_seq,
                 EnvelopeKind::Hello,
-                &json!({ "deviceId": "host", "relay": true }),
+                &json!({ "deviceId": "host", "relay": true, "relayBinaryData": binary }),
             )?;
             *next_seq += 1;
             push_relay(out_tx, &config.rendezvous_id, &reply, RelayLane::Signal).await
@@ -2045,9 +2203,37 @@ async fn handle_pairing_envelope(
             let bytes = serde_json::from_value::<DataBody>(body)
                 .map_err(|e| SessionError::Protocol(format!("data envelope: {e}")))?
                 .into_bytes()?;
-            // Pairing requests are small, so a frame is a whole message. A
-            // chunked one is refused rather than reassembled: there is no
-            // legitimate multi-frame pairing request.
+            use super::datachannel_framing::{ack, cancel, ReassemblyResult};
+            let peer = crypto
+                .peer
+                .as_mut()
+                .ok_or_else(|| SessionError::Protocol("mobile peer is not authenticated".into()))?;
+            let bytes = match peer.pairing_chunks.accept(&bytes, now_ms()) {
+                ReassemblyResult::Message { bytes, message_id } => {
+                    if let Some(id) = message_id {
+                        crypto
+                            .send_data(
+                                out_tx,
+                                &config.rendezvous_id,
+                                next_seq,
+                                RelayFrame::Text(ack(&id)),
+                            )
+                            .await?;
+                    }
+                    bytes
+                }
+                ReassemblyResult::Cancel { message_id, reason } if !message_id.is_empty() => {
+                    return crypto
+                        .send_data(
+                            out_tx,
+                            &config.rendezvous_id,
+                            next_seq,
+                            RelayFrame::Text(cancel(&message_id, reason)),
+                        )
+                        .await;
+                }
+                _ => return Ok(()),
+            };
             let Ok(rpc) = serde_json::from_slice::<InboundRpc>(&bytes) else {
                 log::debug!(
                     "signaling::client[{}]: ignoring non-RPC frame in a pairing room",
@@ -2055,109 +2241,45 @@ async fn handle_pairing_envelope(
                 );
                 return Ok(());
             };
+            let refused = |code: &str, message: &str| ResponseFrame {
+                id: rpc.id.clone(),
+                ok: false,
+                result: None,
+                error: Some(ErrorBody::simple(code, message)),
+            };
             let response = if rpc.method != PAIR_HTTP_METHOD {
-                (
-                    ResponseFrame {
-                        id: rpc.id,
-                        ok: false,
-                        result: None,
-                        error: Some(ErrorBody::simple(
-                            "pair_method_only",
-                            "a pairing room only answers pair.http",
-                        )),
-                    },
-                    None,
-                )
+                refused("pair_method_only", "a pairing room only answers pair.http")
+            } else if room.is_redeemed() {
+                refused("pair_room_closed", "pairing room already redeemed")
             } else {
                 match serde_json::from_value::<PairHttpRequest>(rpc.params) {
-                    Err(error) => (
-                        ResponseFrame {
-                            id: rpc.id,
-                            ok: false,
-                            result: None,
-                            error: Some(ErrorBody::simple(
-                                "pair_invalid_request",
-                                error.to_string(),
-                            )),
-                        },
-                        None::<(&'static str, bool)>,
-                    ),
-                    Ok(request) => {
-                        let req_path = request.path.split('?').next().unwrap_or("").to_string();
-                        if room.is_redeemed() {
-                            (
-                                ResponseFrame {
-                                    id: rpc.id,
-                                    ok: false,
-                                    result: None,
-                                    error: Some(ErrorBody::simple(
-                                        "pair_room_closed",
-                                        "pairing room already redeemed",
-                                    )),
-                                },
-                                None,
-                            )
-                        } else {
-                            match pairing::admit(&request, room.expires_at_ms, now_ms()) {
-                                Err(refusal) => (
+                    Err(error) => refused("pair_invalid_request", &error.to_string()),
+                    Ok(request) => match pairing::admit(&request, room.expires_at_ms, now_ms()) {
+                        Err(reason) => refused(reason.code(), "pairing request refused"),
+                        Ok(()) => {
+                            let token = request.path.split('?').next() == Some("/api/auth/token");
+                            match pairing::answer(room, state, request, "127.0.0.1").await {
+                                Err(error) => refused("pair_router_failed", &error),
+                                Ok(answer) => {
+                                    if token && (200..300).contains(&answer.status) {
+                                        room.mark_redeemed();
+                                    }
                                     ResponseFrame {
                                         id: rpc.id,
-                                        ok: false,
-                                        result: None,
-                                        error: Some(ErrorBody::simple(
-                                            refusal.code(),
-                                            "pairing request refused",
-                                        )),
-                                    },
-                                    None,
-                                ),
-                                Ok(()) => match pairing::answer(room, state, request, "127.0.0.1")
-                                    .await
-                                {
-                                    Ok(answer) => {
-                                        let succeeded = (200..300).contains(&answer.status);
-                                        let close_action = if succeeded && req_path == "/api/auth/token" {
-                                            room.mark_redeemed();
-                                            Some(("immediate", true))
-                                        } else if succeeded
-                                            && req_path == "/api/auth/device/register"
-                                        {
-                                            Some(("grace", false))
-                                        } else {
-                                            None
-                                        };
-                                        (
-                                            ResponseFrame {
-                                                id: rpc.id,
-                                                ok: true,
-                                                result: Some(
-                                                    serde_json::to_value(answer)
-                                                        .unwrap_or(Value::Null),
-                                                ),
-                                                error: None,
-                                            },
-                                            close_action,
-                                        )
+                                        ok: true,
+                                        result: Some(
+                                            serde_json::to_value(answer).map_err(|e| {
+                                                SessionError::Protocol(e.to_string())
+                                            })?,
+                                        ),
+                                        error: None,
                                     }
-                                    Err(error) => (
-                                        ResponseFrame {
-                                            id: rpc.id,
-                                            ok: false,
-                                            result: None,
-                                            error: Some(ErrorBody::simple(
-                                                "pair_router_failed",
-                                                error,
-                                            )),
-                                        },
-                                        None,
-                                    ),
-                                },
+                                }
                             }
                         }
-                    }
+                    },
                 }
             };
-            let (response, close_action) = response;
             let frame = OutboundFrame::Response(response);
             let bytes =
                 serde_json::to_vec(&frame).map_err(|e| SessionError::Protocol(e.to_string()))?;
@@ -2165,30 +2287,14 @@ async fn handle_pairing_envelope(
             let frames = super::datachannel_framing::encode_message(&bytes, &message_id)
                 .map_err(|e| SessionError::Protocol(e.to_string()))?;
             for frame in frames {
-                let env = crypto.build_outbound(
-                    &config.rendezvous_id,
-                    *next_seq,
-                    EnvelopeKind::Data,
-                    &relay_frame_body(RelayFrame::Text(frame)),
-                )?;
-                *next_seq += 1;
-                push_relay(out_tx, &config.rendezvous_id, &env, RelayLane::Data).await?;
-            }
-            // Close the one-shot pairing room immediately once token issuance
-            // succeeds (or after a brief 5s grace window post-registration if
-            // the peer finishes `/api/auth/token` over LAN instead of relay).
-            if let Some((_, immediate)) = close_action {
-                let room_id = config.rendezvous_id.clone();
-                if let Some(hub) = super::installed_hub() {
-                    if immediate {
-                        hub.close_pairing_room(&room_id);
-                    } else {
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_secs(5)).await;
-                            hub.close_pairing_room(&room_id);
-                        });
-                    }
-                }
+                crypto
+                    .send_data(
+                        out_tx,
+                        &config.rendezvous_id,
+                        next_seq,
+                        RelayFrame::SensitiveText(frame),
+                    )
+                    .await?;
             }
             Ok(())
         }
@@ -2208,6 +2314,11 @@ fn open_relay_lane(config: &ClientConfig, state: &SharedState, ps: &mut PeerStat
     let (data_tx, data_rx) = mpsc::channel(INBOUND_FRAME_QUEUE_CAPACITY);
     let relay_mux = RelayMuxHub::new(relay_tx.clone());
     let carrier = DataCarrier::with_relay(relay_tx);
+    carrier.pause_relay_data_for(
+        ps.paused_until
+            .load(Ordering::Acquire)
+            .saturating_sub(now_ms() as u64),
+    );
     let handle = spawn_dispatcher(
         Arc::clone(&carrier),
         data_rx,
@@ -2660,7 +2771,7 @@ mod tests {
     /// `Subscribe` lands. That frame is the last thing `run_one_session` sends
     /// before entering its `select!` loop, so the report is the signal that the
     /// loop, and nothing earlier, is what observes the cancel.
-    async fn stub_relay() -> (String, tokio::sync::oneshot::Receiver<()>) {
+    async fn stub_relay(replace: bool) -> (String, tokio::sync::oneshot::Receiver<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind stub relay");
@@ -2694,6 +2805,12 @@ mod tests {
                 if matches!(frame, Message::Text(_)) {
                     if let Some(tx) = subscribed_tx.take() {
                         let _ = tx.send(());
+                        if replace {
+                            ws.send(Message::Text(
+                                json!({"kind":"error","code":"session_replaced","message":"new session"})
+                                    .to_string().into()
+                            )).await.unwrap();
+                        }
                     }
                 }
             }
@@ -2718,7 +2835,7 @@ mod tests {
         // of failing it. On a detached thread the spin cannot block this test's
         // runtime or the harness process, so the timeout below reports the
         // regression and the run moves on.
-        let (url, subscribed) = stub_relay().await;
+        let (url, subscribed) = stub_relay(false).await;
         let config = test_client_config(&url, "rtc-cancel-drop-device");
         let state = test_shared_state();
         let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -2746,6 +2863,593 @@ mod tests {
         assert!(cancelled, "the session should unwind as `Cancelled`");
     }
 
+    fn pairing_config(url: &str, router: axum::Router) -> (ClientConfig, SignalingIdentity) {
+        let mut config = test_client_config(url, "pairing-test");
+        config.pairing = Some(super::super::pairing::PairingRoom::with_router(router));
+        let mobile = SignalingIdentity::generate();
+        config.room_descriptor.mobile_signing_key = mobile.public_key_base64();
+        config.rendezvous_id = derive_room_id(&config.room_descriptor);
+        config.room_descriptor.room_id = config.rendezvous_id.clone();
+        (config, mobile)
+    }
+
+    fn local_pairing_config() -> (ClientConfig, SignalingIdentity) {
+        let port: u16 = std::env::var("COGNIA_TEST_RELAY_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let url = format!("ws://127.0.0.1:{port}/signaling");
+        let router = axum::Router::new()
+            .route(
+                "/api/auth/config",
+                axum::routing::post(|| async { "x".repeat(224 * 1024) }),
+            )
+            .route(
+                "/api/auth/device/register",
+                axum::routing::post(|| async { "registered" }),
+            )
+            .route(
+                "/api/auth/device/challenge",
+                axum::routing::post(|| async { "challenge" }),
+            )
+            .route(
+                "/api/auth/token",
+                axum::routing::post(|| async { "issued" }),
+            );
+        pairing_config(&url, router)
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires the app Node dependencies and a local relay at COGNIA_TEST_RELAY_PORT"]
+    async fn local_relay_application_pairing() {
+        use super::super::{install_hub, SignalingHub};
+        use tokio::io::AsyncWriteExt;
+        let (config, mobile) = local_pairing_config();
+        let invite = serde_json::to_vec(&json!({
+            "url": config.signaling_url,
+            "room": config.room_descriptor,
+            "mobilePrivateKeyJwk": mobile.to_jwk()
+        }))
+        .unwrap();
+        let hub = SignalingHub::new();
+        install_hub(Some(&hub));
+        let room = config.pairing.clone().unwrap();
+        let rid = config.rendezvous_id.clone();
+        let handle = spawn(config, test_shared_state());
+        hub.pairing_rooms.lock().insert(rid, handle);
+        let mut child = tokio::process::Command::new("node")
+            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .args(["--import", "tsx", "scripts/smoke/signaling-pair.ts"])
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&invite).await.unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(45), child.wait())
+            .await
+            .expect("application pairing timed out")
+            .unwrap();
+        install_hub(None);
+        assert!(status.success());
+        assert!(room.is_redeemed());
+        assert!(hub.open_pairing_room_ids().is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires local Axum or workerd at COGNIA_TEST_RELAY_PORT"]
+    async fn local_relay_finishes_slow_pairing_and_delivers_the_final_reply() {
+        use super::super::{install_hub, SignalingHub};
+        let (config, mobile) = local_pairing_config();
+        let url = config.signaling_url.clone();
+        let room = config.pairing.clone().unwrap();
+        let rid = config.rendezvous_id.clone();
+        let (mut ws, _) = connect_async(append_rid(&url, &rid)).await.unwrap();
+        async fn next<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+            stream: &mut tokio_tungstenite::WebSocketStream<T>,
+        ) -> Message {
+            tokio::time::timeout(Duration::from_secs(3), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        }
+        let parse =
+            |frame: Message| serde_json::from_str::<ServerFrame>(frame.to_text().unwrap()).unwrap();
+        let ServerFrame::Challenge { challenge, .. } = parse(next(&mut ws).await) else {
+            panic!()
+        };
+        let key = EphemeralKey::generate();
+        let proof = build_subscribe_proof(
+            &config.room_descriptor,
+            PeerRole::Mobile,
+            fresh_id(),
+            fresh_id(),
+            now_ms(),
+            challenge,
+            &key,
+            &mobile,
+        );
+        let send =
+            |frame: ClientFrame| Message::Text(serde_json::to_string(&frame).unwrap().into());
+        ws.send(send(ClientFrame::Subscribe {
+            descriptor: Box::new(config.room_descriptor.clone()),
+            proof: Box::new(proof.clone()),
+        }))
+        .await
+        .unwrap();
+        let subscribed = next(&mut ws).await;
+        assert!(relay_binary_advertised(subscribed.to_text().unwrap()));
+        let hub = SignalingHub::new();
+        install_hub(Some(&hub));
+        let handle = spawn(config, test_shared_state());
+        hub.pairing_rooms.lock().insert(rid.clone(), handle);
+        let ServerFrame::PeerJoined { peer, .. } = parse(next(&mut ws).await) else {
+            panic!()
+        };
+        let host = peer.proof;
+        let hello = build_envelope(
+            &rid,
+            PeerRole::Mobile,
+            &proof.session_id,
+            &proof.epoch,
+            1,
+            now_ms(),
+            EnvelopeKind::Hello,
+            &json!({"relay":true,"relayBinaryData":true}),
+            &mobile,
+            &key.derive_direction_key(&host.ecdh_public_key, &rid, PeerRole::Mobile, &proof.epoch)
+                .unwrap(),
+        )
+        .unwrap();
+        ws.send(send(ClientFrame::Relay {
+            rendezvous_id: rid.clone(),
+            lane: RelayLane::Signal,
+            payload: serde_json::to_string(&hello).unwrap(),
+        }))
+        .await
+        .unwrap();
+        assert!(matches!(
+            parse(next(&mut ws).await),
+            ServerFrame::Relay {
+                lane: RelayLane::Signal,
+                ..
+            }
+        ));
+        let out = derive_binary_data_direction_material(
+            &key,
+            &host.ecdh_public_key,
+            &rid,
+            PeerRole::Mobile,
+            &proof.epoch,
+        )
+        .unwrap();
+        let inbound = derive_binary_data_direction_material(
+            &key,
+            &host.ecdh_public_key,
+            &rid,
+            PeerRole::Desktop,
+            &host.epoch,
+        )
+        .unwrap();
+        let request = |seq: u64, path: &str| {
+            let rpc = json!({"id":seq.to_string(),"method":"pair.http","protocolVersion":2,
+                "params":{"path":format!("/api/auth/{path}"),"method":"POST"}});
+            let data = encrypt_binary_data_frame(
+                &rid,
+                PeerRole::Mobile,
+                &proof.session_id,
+                &proof.epoch,
+                compute_session_epoch_tag(&proof.session_id, &proof.epoch),
+                seq,
+                BinaryDataKind::Text,
+                &serde_json::to_vec(&rpc).unwrap(),
+                &out,
+                false,
+            )
+            .unwrap();
+            Message::Binary(data.into())
+        };
+        for seq in 1..=16 {
+            ws.send(request(seq, "config")).await.unwrap();
+        }
+        let response = "x".repeat(224 * 1024);
+        let mut reassembler = super::super::datachannel_framing::ChunkReassembler::default();
+        let mut wire_bytes = 0;
+        let replies = std::iter::repeat_n(("config", response.as_str()), 16).chain([
+            ("device/register", "registered"),
+            ("device/challenge", "challenge"),
+            ("token", "issued"),
+        ]);
+        for (i, (path, result)) in replies.enumerate() {
+            if path == "device/challenge" {
+                tokio::time::sleep(Duration::from_millis(5_200)).await;
+                assert!(!room.is_redeemed() && hub.open_pairing_room_ids().contains(&rid));
+            }
+            if path != "config" {
+                ws.send(request(i as u64 + 1, path)).await.unwrap();
+            }
+            let reply = loop {
+                use super::super::datachannel_framing::ReassemblyResult;
+                let frame = next(&mut ws).await;
+                if !frame.is_binary() {
+                    let kind = match frame {
+                        Message::Text(_) => match parse(frame) {
+                            ServerFrame::PeerLeft { .. } => "peerLeft".to_string(),
+                            ServerFrame::Error { code, .. } => code,
+                            _ => "unexpected text".to_string(),
+                        },
+                        _ => "unexpected control".to_string(),
+                    };
+                    panic!("reply {i} interrupted by {kind} after {wire_bytes} bytes");
+                }
+                wire_bytes += frame.len();
+                let data = decrypt_binary_data_frame(
+                    &frame.into_data(),
+                    &rid,
+                    PeerRole::Desktop,
+                    &host.session_id,
+                    &host.epoch,
+                    compute_session_epoch_tag(&host.session_id, &host.epoch),
+                    &inbound,
+                )
+                .unwrap();
+                assert!(!data.compressed);
+                match reassembler.accept(&data.payload, now_ms()) {
+                    ReassemblyResult::Message { bytes, .. } => {
+                        break serde_json::from_slice::<Value>(&bytes).unwrap()
+                    }
+                    ReassemblyResult::Partial => continue,
+                    _ => panic!("invalid reply chunk"),
+                }
+            };
+            assert_eq!(reply["id"], (i + 1).to_string());
+            assert_eq!(reply["result"]["body"], result);
+        }
+        assert!(wire_bytes > 4 * 1024 * 1024);
+        assert!(matches!(
+            parse(next(&mut ws).await),
+            ServerFrame::PeerLeft {
+                role: PeerRole::Desktop,
+                ..
+            }
+        ));
+        assert!(room.is_redeemed());
+        assert!(hub.open_pairing_room_ids().is_empty());
+        install_hub(None);
+    }
+
+    #[tokio::test]
+    async fn json_pairing_reply_fits_relay_even_with_heavy_escaping() {
+        let router = axum::Router::new().route(
+            "/api/auth/config",
+            axum::routing::get(|| async { "\\".repeat(16_000) }),
+        );
+        let (config, mobile) = pairing_config("ws://127.0.0.1/signaling", router);
+        let room = config.pairing.clone().unwrap();
+        let identity = SignalingIdentity::from_private_bytes(
+            &URL_SAFE_NO_PAD.decode(&config.signing_private_key).unwrap(),
+        )
+        .unwrap();
+        let ephemeral = EphemeralKey::generate();
+        let mobile_ephemeral = EphemeralKey::generate();
+        let proof = |role, key: &EphemeralKey, signer: &SignalingIdentity| {
+            build_subscribe_proof(
+                &config.room_descriptor,
+                role,
+                fresh_id(),
+                fresh_id(),
+                now_ms(),
+                URL_SAFE_NO_PAD.encode([0u8; 32]),
+                key,
+                signer,
+            )
+        };
+        let own_proof = proof(PeerRole::Desktop, &ephemeral, &identity);
+        let mut crypto = SessionCrypto {
+            relay_binary_supported: false,
+            identity,
+            ephemeral,
+            own_proof,
+            peer: None,
+            seen_peer_sessions: Default::default(),
+            replay: StrictReplayWindow::default(),
+            data_replay: BinaryDataReplayWindow::default(),
+            next_data_seq: 1,
+        };
+        crypto
+            .accept_peer(
+                &config.room_descriptor,
+                &PeerSnapshot {
+                    proof: proof(PeerRole::Mobile, &mobile_ephemeral, &mobile),
+                    joined_at_ms: now_ms(),
+                },
+            )
+            .unwrap();
+        assert!(!crypto.negotiate_binary(&json!({"relayBinaryData":true})));
+        crypto.relay_binary_supported = true;
+        assert!(crypto.negotiate_binary(&json!({"relayBinaryData":true})));
+        assert!(!crypto.negotiate_binary(&json!({"relay":true})));
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut next_seq = 1;
+        let request = json!({
+            "id": "json", "method":"pair.http", "protocolVersion":2,
+            "params":{"path":"/api/auth/config","method":"GET","body":"\\".repeat(16_000)}
+        })
+        .to_string();
+        let state = test_shared_state();
+        for chunk in
+            super::super::datachannel_framing::encode_chunked_message(request.as_bytes(), "request")
+                .unwrap()
+        {
+            handle_pairing_envelope(
+                &room,
+                EnvelopeKind::Data,
+                relay_frame_body(RelayFrame::Text(chunk)),
+                &config,
+                &state,
+                &tx,
+                &mut next_seq,
+                &mut crypto,
+            )
+            .await
+            .unwrap();
+        }
+        drop(tx);
+        let mut reassembler = super::super::datachannel_framing::ChunkReassembler::default();
+        let mut reply = None;
+        while let Some(write) = rx.recv().await {
+            assert!(
+                write.message.len() <= cognia_signaling_core::limits::DATA_MAX_FRAME_BYTES,
+                "JSON wire frame is {} bytes",
+                write.message.len()
+            );
+            let ClientFrame::Relay { payload, .. } =
+                serde_json::from_str(write.message.to_text().unwrap()).unwrap()
+            else {
+                panic!()
+            };
+            let env: SignalingEnvelope = serde_json::from_str(&payload).unwrap();
+            let data = verify_and_decrypt_envelope(
+                &env,
+                &config.rendezvous_id,
+                PeerRole::Desktop,
+                &config.room_descriptor.desktop_signing_key,
+                &crypto.peer.as_ref().unwrap().outbound_key,
+                now_ms(),
+            )
+            .unwrap();
+            let frame = serde_json::from_value::<DataBody>(data)
+                .unwrap()
+                .into_bytes()
+                .unwrap();
+            if let super::super::datachannel_framing::ReassemblyResult::Message { bytes, .. } =
+                reassembler.accept(&frame, now_ms())
+            {
+                reply = Some(serde_json::from_slice::<Value>(&bytes).unwrap());
+            }
+        }
+        assert_eq!(reply.unwrap()["result"]["body"], "\\".repeat(16_000));
+    }
+
+    #[tokio::test]
+    async fn full_duplex_replay_drains_while_an_rpc_waits_behind_an_ack() {
+        let (input, mut dispatch) = mpsc::channel(1);
+        let (output, mut relay) = mpsc::channel(1);
+        let carrier = DataCarrier::with_relay(output);
+        let mut ps = PeerState {
+            relay_data_tx: Some(input),
+            ..Default::default()
+        };
+        let ack = super::super::datachannel_framing::ack("replay");
+        let rpc = br#"{"id":"after","method":"read","protocolVersion":2}"#.to_vec();
+        ps.receive_data(ack.clone()).unwrap();
+        ps.receive_data(rpc.clone()).unwrap();
+        assert!(ps.pending_relay_data.is_some());
+        let producer = async {
+            carrier.send_bytes(vec![b'a'; 100_000]).await.unwrap();
+            assert_eq!(dispatch.recv().await.unwrap(), ack);
+            assert_eq!(dispatch.recv().await.unwrap(), rpc);
+        };
+        let session = async {
+            let mut frames = 0;
+            loop {
+                tokio::select! {
+                    result = flush_pending_data(&mut ps.pending_relay_data, ps.relay_data_tx.as_ref()) => {
+                        result.unwrap();
+                        break;
+                    }
+                    Some(_) = relay.recv() => frames += 1,
+                }
+            }
+            assert!(frames > 1, "writer must drain before the dispatcher reads");
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(producer, session);
+        })
+        .await
+        .expect("full input must not prevent the session from draining output");
+    }
+
+    #[tokio::test]
+    async fn cancellation_leaves_a_reply_queued_while_the_writer_is_full() {
+        let (writer, _reader) = mpsc::channel(4);
+        for _ in 0..4 {
+            enqueue_socket_write(
+                &writer,
+                Message::Text("queued".into()),
+                Some(RelayLane::Data),
+            )
+            .await
+            .unwrap();
+        }
+        let (tx, mut relay) = mpsc::channel(1);
+        let frame = RelayFrame::Text(b"reply".to_vec());
+        tx.send(frame.clone()).await.unwrap();
+        let (cancel, mut stop) = watch::channel(false);
+        let wait = cancellable(&mut stop, next_relay_frame(Some(&mut relay), &writer));
+        {
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                _ = &mut wait => panic!("a full socket writer must leave replies queued"),
+                _ = std::future::ready(()) => {}
+            }
+            cancel.send(true).unwrap();
+            assert!(matches!(wait.await, Err(SessionError::Cancelled)));
+        }
+        assert_eq!(relay.try_recv().unwrap(), frame);
+    }
+
+    #[tokio::test]
+    async fn final_pairing_reply_waits_for_the_writer_flush() {
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let sink = Box::pin(futures_util::sink::unfold(
+            Some(blocked),
+            |mut blocked, message: Message| async move {
+                assert_eq!(message.to_text().unwrap(), "final");
+                blocked.take().unwrap().await.unwrap();
+                Ok::<_, std::io::Error>(blocked)
+            },
+        ));
+        let (tx, rx) = mpsc::channel(1);
+        let mut writer = tokio::task::JoinSet::new();
+        writer.spawn(run_socket_writer(sink, rx, Arc::default()));
+        enqueue_socket_write(&tx, Message::Text("final".into()), Some(RelayLane::Data))
+            .await
+            .unwrap();
+        let done = finish_pairing_reply(tx, &mut writer);
+        tokio::pin!(done);
+        tokio::select! {
+            _ = &mut done => panic!("final reply was still blocked"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), done)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn quota_interrupts_queued_data_without_losing_signals_or_replaying() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let (relay_tx, relay_rx) = mpsc::channel(2);
+        let carrier = DataCarrier::with_relay(relay_tx);
+        let mut ps = PeerState {
+            carrier: Some(carrier.clone()),
+            relay_out_rx: Some(relay_rx),
+            ..Default::default()
+        };
+        carrier.send_bytes(b"reply".to_vec()).await.unwrap();
+        enqueue_socket_write(&tx, Message::Text("old".into()), Some(RelayLane::Data))
+            .await
+            .unwrap();
+        enqueue_socket_write(&tx, Message::Text("hello".into()), Some(RelayLane::Signal))
+            .await
+            .unwrap();
+        ps.handle_refusal(
+            "relay_quota_exceeded".into(),
+            "opaque",
+            r#"{"lane":"data","scope":"room","retryAfterMs":30000}"#,
+        )
+        .unwrap();
+        let remaining = ps
+            .paused_until
+            .load(Ordering::Acquire)
+            .saturating_sub(now_ms() as u64);
+        assert!((29_000..=30_000).contains(&remaining));
+        assert!(ps.relay_active());
+        assert!(!carrier.relay_data_usable());
+        assert!(ps.relay_out_rx.as_mut().unwrap().try_recv().is_err());
+        assert!(rx.recv().await.unwrap().expired(&ps.paused_until));
+        assert!(!rx.recv().await.unwrap().expired(&ps.paused_until));
+        ps.handle_refusal("rate_limited".into(), "", r#"{"scope":"frame"}"#)
+            .unwrap();
+        assert!(matches!(
+            ps.handle_refusal(
+                "rate_limited".into(),
+                "",
+                r#"{"scope":"connection","retryAfterMs":1234}"#
+            ),
+            Err(SessionError::Refused {
+                retry_after: Some(1234),
+                ..
+            })
+        ));
+        let message = cognia_signaling_core::limits::relay_quota_message(9000);
+        ps.handle_refusal("relay_quota_exceeded".into(), &message, "{}")
+            .unwrap();
+        let remaining = ps
+            .paused_until
+            .load(Ordering::Acquire)
+            .saturating_sub(now_ms() as u64);
+        assert!((8000..=9000).contains(&remaining));
+    }
+
+    #[test]
+    fn a_full_data_window_keeps_a_quarter_second_of_byte_headroom() {
+        let mut budget = WriterBudget::new();
+        let frame = SocketWrite {
+            message: Message::Binary(vec![0; 32 * 1024].into()),
+            lane: Some(RelayLane::Data),
+            queued_at_ms: 0,
+        };
+        for _ in 0..112 {
+            assert!(budget.admit(&frame, 0.0));
+        }
+        assert!(!budget.admit(&frame, 0.0));
+        for _ in 0..16 {
+            assert!(budget.admit(&frame, 250.0));
+        }
+        assert!(!budget.admit(&frame, 250.0));
+    }
+
+    #[tokio::test]
+    async fn a_replaced_host_stops_without_reclaiming_the_role() {
+        let (url, subscribed) = stub_relay(true).await;
+        let config = test_client_config(&url, "replaced-host");
+        let (_cancel, cancel_rx) = watch::channel(false);
+        let task = tokio::spawn(run_with_reconnect(config, test_shared_state(), cancel_rx));
+        subscribed.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("replaced host must end its reconnect loop")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ice_bursts_respect_the_signal_budget_after_subscribe() {
+        let (sender, receiver) = mpsc::channel(64);
+        let started = tokio::time::Instant::now();
+        let mut relay = cognia_signaling_core::limits::LaneBuckets::new();
+        assert!(relay.try_take(RelayLane::Signal, 0.0));
+        let sink = Box::pin(futures_util::sink::unfold(
+            relay,
+            move |mut relay, _| async move {
+                let now = started.elapsed().as_secs_f64() * 1_000.0;
+                assert!(
+                    relay.try_take(RelayLane::Signal, now),
+                    "relay would close at {now}ms"
+                );
+                Ok::<_, std::io::Error>(relay)
+            },
+        ));
+        for _ in 0..24 {
+            enqueue_socket_write(
+                &sender,
+                Message::Text("candidate".into()),
+                Some(RelayLane::Signal),
+            )
+            .await
+            .unwrap();
+        }
+        drop(sender);
+        run_socket_writer(sink, receiver, Arc::default())
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(500));
+    }
+
     #[tokio::test]
     async fn relay_writer_drains_more_than_64_frames_and_paces_data_budget() {
         let (sender, receiver) = mpsc::channel(64);
@@ -2758,7 +3462,7 @@ mod tests {
                 Ok::<_, std::io::Error>(record)
             },
         ));
-        let writer = tokio::spawn(run_socket_writer(sink, receiver));
+        let writer = tokio::spawn(run_socket_writer(sink, receiver, Arc::default()));
         let producer = async {
             for index in 0..512 {
                 enqueue_socket_write(
@@ -2793,7 +3497,7 @@ mod tests {
         let sink = Box::pin(futures_util::sink::unfold((), |(), _message| async {
             Err::<(), _>(std::io::Error::other("broken socket"))
         }));
-        let writer = tokio::spawn(run_socket_writer(sink, receiver));
+        let writer = tokio::spawn(run_socket_writer(sink, receiver, Arc::default()));
         enqueue_socket_write(&sender, Message::Text("first".into()), None)
             .await
             .unwrap();

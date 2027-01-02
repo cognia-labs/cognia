@@ -61,6 +61,56 @@ describe("createOutboundRunner", () => {
     clearActiveRuntimeTargetContext()
   })
 
+  it.each([
+    { reason: "a newly mounted runner finds an empty queue", quiesce: false },
+    { reason: "the runner quiesces while reading a populated queue", quiesce: true },
+  ])("does not open a writer when $reason", async ({ quiesce }) => {
+    if (quiesce) await enqueue({ command: "connector_send", payload: {} })
+    const call = jest.fn()
+    const runner = createOutboundRunner({ dispatcher: { call }, enforceMobile: false, scope })
+    const store = jest.spyOn(IDBTransaction.prototype, "objectStore")
+    try {
+      const draining = runner.kick()
+      if (quiesce) await runner.quiesce()
+      await draining
+      const modes = [...new Set(store.mock.contexts)]
+        .filter((tx) => tx.objectStoreNames.contains("mobileOutboundQueue"))
+        .map((tx) => tx.mode)
+      expect(modes).toEqual(["readonly"])
+      expect(call).not.toHaveBeenCalled()
+      expect(runner.isDraining()).toBe(false)
+    } finally {
+      store.mockRestore()
+      await runner.stop()
+    }
+  })
+
+  it("delivers an enqueue kicked while an earlier empty read is returning", async () => {
+    const call = jest.fn().mockResolvedValue({ ok: true })
+    const runner = createOutboundRunner({ dispatcher: { call }, enforceMobile: false, scope })
+    const table = getDb().mobileOutboundQueue
+    const count = table.count.bind(table)
+    const concurrent: Promise<void>[] = []
+    const probe = jest.spyOn(table, "count").mockImplementationOnce(() =>
+      count().then(async (size) => {
+        expect(size).toBe(0)
+        await enqueue({ command: "connector_send", payload: {} })
+        concurrent.push(runner.kick(), runner.kick())
+        return size
+      })
+    )
+    try {
+      await runner.kick()
+      await Promise.all(concurrent)
+      expect(probe).toHaveBeenCalledTimes(2)
+      expect(call).toHaveBeenCalledTimes(1)
+      expect(await listByStatus("sent")).toHaveLength(1)
+    } finally {
+      probe.mockRestore()
+      await runner.stop()
+    }
+  })
+
   it("links an accepted Inbox reply to the real Host job", async () => {
     const id = "client-1"
     const key = crypto.randomUUID()

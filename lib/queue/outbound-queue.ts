@@ -28,6 +28,7 @@ import {
   CLAIM_RENEW_INTERVAL_MS,
   claimNext,
   deleteRow,
+  hasOutboundRows,
   listByStatus,
   markHostStateResult,
   markCollabConflict,
@@ -259,6 +260,7 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
   let stopped = false
   let unsubNetwork: (() => void) | null = null
   let activeDrain: Promise<void> | null = null
+  let kickedDuringProbe = false
   /** Rows the pre-flight gate refused, and when each may be asked about again. */
   const frozenUntil = new Map<string, number>()
   /** The one pending wake-up (backoff expiry, abandoned claim, frozen recheck). */
@@ -321,10 +323,24 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
   function drain(): Promise<void> {
     if (stopped) return Promise.resolve()
     if (enforceMobile && detectNativePlatform() !== "mobile") return Promise.resolve()
-    if (activeDrain) return activeDrain
+    if (activeDrain) {
+      kickedDuringProbe = true
+      return activeDrain
+    }
     activeDrain = (async () => {
       draining = true
       try {
+        // An empty boot needs no writers. A kick racing the read may carry
+        // an enqueue newer than its snapshot, so recheck before going idle.
+        let hasRows: boolean
+        do {
+          kickedDuringProbe = false
+          hasRows = await hasOutboundRows()
+        } while (!stopped && !hasRows && kickedDuringProbe)
+        if (stopped || !hasRows) {
+          clearWake()
+          return
+        }
         // Every drain, not just the first. `releaseStaleClaims` only frees a
         // claim nobody has renewed for `CLAIM_ABANDONED_AFTER_MS`, and every
         // live dispatcher renews its own (see `holdClaim`), so this can never

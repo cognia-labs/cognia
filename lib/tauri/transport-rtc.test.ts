@@ -1918,6 +1918,40 @@ describe("TransportRtc", () => {
       rtc.close()
     })
 
+    it.each(["offer", "description", "reject"])(
+      "ignores a stale restart after a new peer opens (%s)",
+      async (stage) => {
+        const { rtc, sigs, pcs } = makeIceRestartable({ iceRestartTimeoutMs: 1000 })
+        const connected = rtc.connect()
+        await open(sigs, pcs)
+        await connected
+        let finish!: () => void
+        const gate = new Promise<void>((resolve) => {
+          finish = resolve
+        })
+        const setLocal = jest.spyOn(pcs[0], "setLocalDescription")
+        if (stage === "description") setLocal.mockImplementationOnce(() => gate)
+        else {
+          jest.spyOn(pcs[0], "createOffer").mockImplementationOnce(async () => {
+            await gate
+            if (stage === "reject") throw new Error("retired pc")
+            return { type: "offer", sdp: "retired pc" }
+          })
+        }
+        pcs[0].setIceState("failed")
+        await Promise.resolve()
+        rtc.close()
+        const replacement = rtc.connect()
+        await open(sigs, pcs)
+        await replacement
+        finish()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(rtc.getState()).toBe("open")
+        expect(sigs[1].sent.filter((m) => m.kind === "rtc:offer")).toHaveLength(1)
+        expect(setLocal).toHaveBeenCalledTimes(stage === "description" ? 1 : 0)
+      }
+    )
+
     it("cancels recovery when a transient disconnect heals within the 5s grace phase", async () => {
       const { rtc, sigs, pcs } = makeIceRestartable({ disconnectedGraceMs: 20 })
       const connect = rtc.connect()
@@ -2018,6 +2052,122 @@ describe("TransportRtc", () => {
   })
   describe("relay data lane (ADR-0170)", () => {
     const hostHello = (relay = true) => envelope("hello", { deviceId: "host", relay }, 1)
+
+    it.each([
+      [false, true, false],
+      [true, false, false],
+      [true, true, true],
+    ])("negotiates binary with relay %s and peer %s", async (relay, peer, useBinary) => {
+      const { rtc, sig } = makeRtc({ p2p: false })
+      const sendBinaryData = jest.fn(async () => {})
+      Object.assign(sig, { isBinaryDataLaneReady: () => relay, sendBinaryData })
+      const connected = rtc.connect()
+      await Promise.resolve()
+      expect((sig.sent[0].body as { relayBinaryData?: boolean }).relayBinaryData === true).toBe(
+        relay
+      )
+      sig.emitEnvelope(envelope("hello", { relay: true, ...(peer && { relayBinaryData: true }) }))
+      await connected
+      expect(sendBinaryData.mock.calls.length > 0).toBe(useBinary)
+      expect(sig.sent.some(({ kind }) => kind === "data")).toBe(!useBinary)
+    })
+
+    it("chunks escape-heavy RPCs before sending JSON relay envelopes", async () => {
+      const { rtc, sig } = makeRtc({ p2p: false })
+      const connected = rtc.connect()
+      await Promise.resolve()
+      sig.emitEnvelope(hostHello())
+      await connected
+      const message = '"'.repeat(16_000)
+      const answer = rtc.call("write", { message })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const reassembler = new RtcChunkReassembler()
+      for (const { kind, body } of sig.sent) {
+        if (kind !== "data") continue
+        expect(new TextEncoder().encode(JSON.stringify(body)).byteLength).toBeLessThanOrEqual(32768)
+        const result = reassembler.accept((body as { text: string }).text)
+        if (result.kind !== "message" || !result.messageId) continue
+        const request = JSON.parse(reassembler.decode(result))
+        expect(request.params).toEqual({ message })
+        sig.emitEnvelope(
+          envelope("data", { text: JSON.stringify({ id: request.id, ok: true, result: "ok" }) })
+        )
+      }
+      await expect(answer).resolves.toBe("ok")
+    })
+
+    it.each([true, false])(
+      "keeps the relay-only deadline across reconnect (hello sent %s)",
+      async (helloSent) => {
+        jest.useFakeTimers()
+        try {
+          const { rtc, sig } = makeRtc({
+            p2p: false,
+            peerWaitTimeoutMs: 12000,
+            relayHandshakeTimeoutMs: 12000,
+          })
+          if (!helloSent) sig.peersOnSubscribe = []
+          const failure = rtc.connect().catch((error: unknown) => error)
+          await jest.advanceTimersByTimeAsync(8000)
+          expect(sig.sent.some((message) => message.kind === "hello")).toBe(helloSent)
+          for (const listener of sig.listeners.state) listener("reconnecting")
+          for (const listener of sig.listeners.subscribed) listener({ peers: [] })
+          await jest.advanceTimersByTimeAsync(3999)
+          expect(rtc.getState()).toBe("awaiting-peer")
+          await jest.advanceTimersByTimeAsync(1)
+          expect(rtc.getState()).toBe("failed")
+          expect(await failure).toBeInstanceOf(Error)
+          expect(sig.closed).toBe(true)
+        } finally {
+          jest.useRealTimers()
+        }
+      }
+    )
+
+    it("keeps direct RPCs open during a late relay refusal and resumes events after quota reset", async () => {
+      jest.useFakeTimers()
+      try {
+        const { rtc, sig, pcs } = makeRtc()
+        const connected = rtc.connect()
+        await jest.advanceTimersByTimeAsync(0)
+        sig.emitEnvelope(hostHello())
+        await connected
+        const relayed = rtc.call("write").catch((error: unknown) => error)
+        await jest.advanceTimersByTimeAsync(0)
+        const dc = pcs[0].channels[0]
+        dc.open()
+        const direct = rtc.call("read")
+        const refusal = {
+          code: RELAY_QUOTA_EXCEEDED_CODE,
+          message: "retry_after_ms=9000",
+          retryAfterMs: 1000,
+          lane: "data",
+          scope: "room",
+        }
+        for (const listener of sig.listeners.error) listener(refusal)
+        expect(rtc.getRelayQuotaResetAt()).toBe(Date.now() + 1000)
+        expect(await relayed).toMatchObject({ name: "RtcRelayQuotaError", outcome: "unknown" })
+        const stateChanged = jest.fn()
+        rtc.onStateChange(stateChanged)
+        for (const listener of sig.listeners.error) listener(refusal)
+        expect(stateChanged).not.toHaveBeenCalled()
+        const request = dc.sent
+          .map((text) => JSON.parse(text))
+          .find((item) => item.method === "read")
+        dc.push({ id: request.id, ok: true, result: 42 })
+        await expect(direct).resolves.toBe(42)
+        dc.close()
+        expect(rtc.getCarrier()).toBeNull()
+        const before = sig.sent.length
+        await jest.advanceTimersByTimeAsync(1000)
+        expect(rtc.getCarrier()).toBe("relay")
+        expect(
+          sig.sent.slice(before).some(({ body }) => JSON.stringify(body).includes("event-resume"))
+        ).toBe(true)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
 
     it("opens over the relay the moment the Host acknowledges, before any DataChannel", async () => {
       const { rtc, sig, pcs } = makeRtc()
@@ -3525,6 +3675,17 @@ describe("TransportRtc request ownership and session resumption", () => {
       )
     })
 
+    it("marks an aborted request already written to the relay as outcome unknown", async () => {
+      const { rtc } = await openRelay()
+      const controller = new AbortController()
+      const pending = rtc.call("write", {}, { signal: controller.signal })
+      await tick()
+      const reason = new Error("caller left")
+      controller.abort(reason)
+      await expect(pending).rejects.toMatchObject({ outcome: "unknown", cause: reason })
+      expect(reason).not.toHaveProperty("outcome")
+    })
+
     it("withdraws a half-sent chunked request so the Host never runs it", async () => {
       const { rtc, dc } = await openDirect()
       const send = dc.send.bind(dc)
@@ -3557,6 +3718,132 @@ describe("TransportRtc request ownership and session resumption", () => {
   })
 
   describe("R02: a lost signaling connection ends what it carried", () => {
+    it.each(["json", "binary"])(
+      "isolates a refused %s chunk from other relay calls",
+      async (mode) => {
+        const { rtc, sig } = makeRtc({ p2p: false })
+        const binary = mode === "binary"
+        const writes: Array<{ frameId: string; kind?: string; method?: string; id?: string }> = []
+        const record = (text: string, onFrameSent?: (id: string) => void) => {
+          const frameId = `${binary ? "b" : "j"}${writes.length + 1}`
+          writes.push({ ...JSON.parse(text), frameId })
+          onFrameSent?.(frameId)
+        }
+        Object.assign(sig, {
+          isBinaryDataLaneReady: () => binary,
+          async send(
+            kind: string,
+            body: { text: string },
+            _signal?: AbortSignal,
+            onFrameSent?: (id: string) => void
+          ) {
+            if (kind === "data") record(body.text, onFrameSent)
+          },
+          async sendBinaryData(
+            _kind: string,
+            bytes: Uint8Array,
+            options?: { onFrameSent?: (id: string) => void }
+          ) {
+            record(new TextDecoder().decode(bytes), options?.onFrameSent)
+          },
+        })
+        const connected = rtc.connect()
+        await tick()
+        sig.emitEnvelope(hostHello({ relayBinaryData: binary }))
+        await connected
+        const write = rtc.call("write", LARGE).catch((error: unknown) => error)
+        const read = rtc.call("read").catch((error: unknown) => error)
+        await tick()
+        const chunk = writes.find((frame) => frame.kind === "chunk/data")!
+        const request = writes.find((frame) => frame.method === "read")!
+        const refuse = (frameId: string) => {
+          const refusal = {
+            lane: "data",
+            scope: "frame",
+            frameId,
+            code: "frame_too_large",
+            message: "refused",
+          }
+          for (const listener of sig.listeners.error) listener(refusal)
+        }
+        refuse(chunk.frameId)
+        expect(await Promise.race([write, tick()])).toBeInstanceOf(RtcCarrierError)
+        refuse(chunk.frameId)
+        refuse(`${binary ? "j" : "b"}${request.frameId.slice(1)}`)
+        sig.emitEnvelope(
+          envelope("data", { text: JSON.stringify({ id: request.id, ok: true, result: 42 }) })
+        )
+        await expect(read).resolves.toBe(42)
+      }
+    )
+
+    it("ends every relay call on a connection-wide rate limit even with a frame ID", async () => {
+      const { rtc, sig } = await openRelay()
+      const calls = [rtc.call("write"), rtc.call("read")].map((p) =>
+        p.catch((error: unknown) => error)
+      )
+      await tick()
+      const refusal = {
+        lane: "data",
+        scope: "connection",
+        frameId: "j3",
+        code: "rate_limited",
+        message: "refused",
+      }
+      for (const listener of sig.listeners.error) listener(refusal)
+      await expect(Promise.race([Promise.all(calls), tick()])).resolves.toEqual([
+        expect.any(RtcCarrierError),
+        expect.any(RtcCarrierError),
+      ])
+    })
+
+    it.each(["legacy", "frame", "data", "connection", "peerLeft", "reconnecting"])(
+      "ends only the original relay calls after switching to direct (%s)",
+      async (scope) => {
+        const { rtc, sig, pcs } = await openRelay({ p2p: true })
+        const relayed = rtc.call("relay-write").catch((error: unknown) => error)
+        await tick()
+        const dc = pcs[0].channels[0]
+        dc.open()
+        const direct = rtc.call("direct-read")
+        const request = frames(dc.sent).find((frame) => frame.method === "direct-read")!
+        if (scope === "peerLeft") sig.emitPeerLeft()
+        else if (scope === "reconnecting") lost(sig)
+        else if (scope === "legacy") sig.emitError("frame_too_large", "refused")
+        else {
+          const rejected = {
+            code: "frame_too_large",
+            message: "refused",
+            ...(scope === "data" ? { lane: "data", scope: "frame" } : { scope }),
+          }
+          for (const listener of sig.listeners.error) listener(rejected)
+        }
+        dc.push({ id: request.id, ok: true, result: "ok" })
+        await expect(direct).resolves.toBe("ok")
+        expect(await Promise.race([relayed, tick()])).toBeInstanceOf(RtcCarrierError)
+        expect(rtc.getCarrier()).toBe("datachannel")
+      }
+    )
+
+    it("preserves a relay RPC when a signal frame or unrelated input is rejected", async () => {
+      const { rtc, sig } = await openRelay()
+      const pending = rtc.call("read")
+      await tick()
+      const request = relayed(sig).find((frame) => frame.method === "read")!
+      const rejected = {
+        code: "frame_too_large",
+        message: "refused",
+        lane: "signal",
+        scope: "frame",
+      }
+      for (const listener of sig.listeners.error) listener(rejected)
+      sig.emitError("peer_role", "unexpected peer role")
+      sig.emitEnvelope(
+        envelope("data", { text: JSON.stringify({ id: request.id, ok: true, result: 42 }) })
+      )
+      await expect(pending).resolves.toBe(42)
+    })
+
     it("fails relay requests at once", async () => {
       const { rtc, sig } = await openRelay()
       const pending = rtc.call("never-answered")

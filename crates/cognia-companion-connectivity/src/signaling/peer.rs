@@ -512,12 +512,10 @@ impl PeerSession {
         Ok(())
     }
 
-    /// Send a media resource as raw bounded DataChannel frames. Metadata is
-    /// announced separately by the dispatcher; these frames contain only the
-    /// request id, ordering fields, and the original bytes.
-    pub async fn send_binary_resource(
+    pub(super) async fn send_binary_resource(
         &self,
         request_id: &str,
+        header: String,
         bytes: &[u8],
     ) -> Result<(), PeerSendError> {
         let channel = self
@@ -526,6 +524,8 @@ impl PeerSession {
             .await
             .clone()
             .ok_or(PeerSendError::ChannelClosed)?;
+        self.send_frame(&channel, OutboundFrame::Text(header))
+            .await?;
         let chunk_bytes = super::datachannel_framing::BINARY_RESOURCE_CHUNK_BYTES;
         let total_chunks = bytes.len().max(1).div_ceil(chunk_bytes) as u32;
         if bytes.is_empty() {
@@ -1283,6 +1283,49 @@ mod tests {
         tokio::time::timeout(PAIR_TIMEOUT, pair.terminal.closed.recv())
             .await
             .expect("phone never saw the terminal channel close");
+    }
+
+    #[tokio::test]
+    async fn a_new_datachannel_cannot_overtake_a_queued_relay_resource_header() {
+        use super::super::carrier::{DataCarrier, RelayFrame};
+        use super::super::datachannel_framing::BINARY_RESOURCE_HEADER_BYTES;
+
+        let mut pair = connect_two_channel_pair().await;
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(RelayFrame::Text(Vec::new())).unwrap();
+        let carrier = DataCarrier::with_relay(tx);
+        let id = uuid::Uuid::new_v4().to_string();
+        let media = vec![7u8; 40_000];
+        let send = carrier.send_binary_resource(&id, "header".into(), &media);
+        tokio::pin!(send);
+        tokio::select! {
+            biased;
+            _ = &mut send => panic!("header must wait for queue capacity"),
+            _ = std::future::ready(()) => {}
+        }
+        carrier.attach_peer(Arc::new(pair.desktop)).await;
+        rx.recv().await.unwrap();
+        let receive = async {
+            assert_eq!(rx.recv().await, Some(RelayFrame::Text(b"header".to_vec())));
+            let mut result = Vec::new();
+            for _ in 0..2 {
+                let Some(RelayFrame::Binary(chunk)) = rx.recv().await else {
+                    panic!("missing relay chunk")
+                };
+                result.extend_from_slice(&chunk[BINARY_RESOURCE_HEADER_BYTES..]);
+            }
+            assert_eq!(result, media);
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (sent, _) = tokio::join!(send, receive);
+            sent.unwrap();
+        })
+        .await
+        .expect("chunks must follow the header on the relay");
+        pair.desktop = Arc::try_unwrap(carrier.detach_peer().await.unwrap())
+            .ok()
+            .unwrap();
+        pair.teardown().await;
     }
 
     #[tokio::test]

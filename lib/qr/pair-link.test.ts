@@ -79,7 +79,7 @@ describe("stripPairLinkPayload", () => {
     return {
       window: {
         location: { pathname: "/pair", search, hash },
-        history: { state: null, replaceState },
+        history: { state: { __NA: true }, replaceState },
       } as unknown as Window,
       replaceState,
     }

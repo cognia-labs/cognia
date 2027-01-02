@@ -96,6 +96,13 @@ impl PairingRoom {
         self.redeemed.store(true, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(super) fn with_router(router: axum::Router) -> Arc<Self> {
+        let room = Self::new(super::envelope::now_ms() + 60_000);
+        room.router.set(router).unwrap();
+        room
+    }
+
     async fn router(&self, state: &SharedState) -> axum::Router {
         self.router
             .get_or_init(|| async { crate::server::build_router(state.clone()) })

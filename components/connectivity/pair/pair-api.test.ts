@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import { encodePairPayload } from "@/lib/qr/pair-payload"
+import { testRoom } from "@/lib/signaling/testing/room"
 import { fetchCompanionAuthConfig, registerCompanionDevice } from "@/lib/tauri/companion-auth"
 import { getActiveLogtoSession, signInToLogto, updateLogtoSession } from "@/lib/logto/app-session"
 import { captureAccountScope, getActiveAccountId } from "@/lib/accounts/active-account-id"
@@ -451,14 +452,12 @@ it("hands the decode outcome back so the caller can name the exact payload fault
 describe("relay pairing path (ADR-0170)", () => {
   const relay = {
     url: "wss://signaling.test/signaling",
-    room: {
-      v: 2 as const,
-      roomId: "room-1",
+    room: testRoom({
       roomNonce: "nonce",
       desktopSigningKey: "desktop",
       mobileSigningKey: "mobile",
       notAfter: Date.now() + 60_000,
-    },
+    }),
     mobilePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "d", x: "x", y: "y" },
   }
 

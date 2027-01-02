@@ -40,6 +40,7 @@ export interface RelayPairFetcher {
 }
 
 export interface RelayPairFetcherOptions {
+  signal?: AbortSignal
   /** Test injection of the transport factory. */
   transportFactory?: (options: TransportRtcOptions) => TransportRtc
   /** Override the handshake wait (tests). */
@@ -55,7 +56,9 @@ export async function createRelayPairFetcher(
   relay: PairRelay,
   options: RelayPairFetcherOptions = {}
 ): Promise<RelayPairFetcher> {
+  options.signal?.throwIfAborted()
   const signingPrivateKey = await importSigningPrivateKey(relay.mobilePrivateKeyJwk)
+  options.signal?.throwIfAborted()
   const factory = options.transportFactory ?? ((o) => new TransportRtc(o))
   const rtc = factory({
     signalingUrl: relay.url,
@@ -71,12 +74,22 @@ export async function createRelayPairFetcher(
     relayHandshakeTimeoutMs: options.handshakeTimeoutMs ?? PAIRING_ROOM_HANDSHAKE_TIMEOUT_MS,
     peerWaitTimeoutMs: options.handshakeTimeoutMs ?? PAIRING_ROOM_HANDSHAKE_TIMEOUT_MS,
   })
-  await rtc.connect()
   let closed = false
   const close = () => {
     if (closed) return
     closed = true
     rtc.close()
+  }
+  options.signal?.addEventListener("abort", close, { once: true })
+  try {
+    await rtc.connect()
+    options.signal?.throwIfAborted()
+  } catch (error) {
+    close()
+    options.signal?.throwIfAborted()
+    throw error
+  } finally {
+    options.signal?.removeEventListener("abort", close)
   }
   const fetcher = async (url: string, init: PinnedFetchInit = {}): Promise<Response> => {
     if (closed) throw new Error("relay pairing room is closed")
@@ -91,12 +104,19 @@ export async function createRelayPairFetcher(
       for (const [key, value] of Object.entries(source)) headers.push([key, String(value)])
     }
     const body = typeof init.body === "string" ? init.body : undefined
-    const answer = await rtc.call<PairHttpResponse>("pair.http", {
-      method: (init.method ?? "GET").toUpperCase(),
-      path: `${parsed.pathname}${parsed.search}`,
-      headers,
-      body,
-    })
+    const answer = await rtc.call<PairHttpResponse>(
+      "pair.http",
+      {
+        method: (init.method ?? "GET").toUpperCase(),
+        path: `${parsed.pathname}${parsed.search}`,
+        headers,
+        body,
+      },
+      {
+        signal: init.signal ?? undefined,
+        deadlineAt: init.timeoutMs === undefined ? undefined : Date.now() + init.timeoutMs,
+      }
+    )
     if (
       !answer ||
       typeof answer !== "object" ||

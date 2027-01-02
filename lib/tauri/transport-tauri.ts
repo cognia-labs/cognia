@@ -8,6 +8,8 @@ import { localInvocation } from "./local-environment-commands"
 import { safeUnlisten } from "./safe-unlisten"
 import { dispatchHostDiagnostic } from "@/lib/diagnostics/bus"
 
+export { emit as emitLocalEvent } from "@tauri-apps/api/event"
+
 /**
  * Production transport for desktop Tauri mode.
  *

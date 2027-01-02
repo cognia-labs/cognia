@@ -73,7 +73,7 @@ RPC 请求使用 `{id, method, params, idempotencyKey, protocolVersion: 2}`。�
 
 ## 资源与运营边界
 
-Axum 和 Worker 强制执行有界帧、令牌桶速率限制、角色基数、会话替换和 45 秒套接字租赁。Axum 使用有界对等队列并驱逐慢用用户。Worker状态存在可休眠的 WebSocket 附件中，并通过持久对象警报检查。
+Axum 和 Worker 限制帧大小和发送速率，每个角色只保留一个会话。Axum 的连接租约为 45 秒，出站队列已满时断开慢连接。Worker 每 60 秒检查一次 90 秒的租约，检查时计入 WebSocket 附件和最近一次自动回复心跳的时间。
 
 TURN 凭证这些配置寿命短暂，在过期前刷新，并且有代级保护，因此过时的异步结果无法覆盖新的配置。BYO STUN/TURN保持加法性，凭证保持在安全存储中。
 

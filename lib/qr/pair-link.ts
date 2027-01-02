@@ -69,8 +69,9 @@ export function stripPairLinkPayload(window: Window): void {
   hash.delete(PAIR_LINK_PARAM)
   const query = search.toString()
   const fragment = hash.toString()
+  // Passing the router's own state would bypass its search-parameter update.
   history.replaceState(
-    history.state,
+    null,
     "",
     `${location.pathname}${query ? `?${query}` : ""}${fragment ? `#${fragment}` : ""}`
   )

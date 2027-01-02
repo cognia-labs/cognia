@@ -679,6 +679,7 @@ export type CompanionErrorCode = "network" | "timeout" | "server_error" | string
 export class CompanionError extends Error {
   readonly code: CompanionErrorCode
   readonly retryable: boolean
+  readonly resetAt?: number
   /**
    * How long the Host asked the caller to wait, from its `Retry-After` header.
    *
@@ -693,17 +694,20 @@ export class CompanionError extends Error {
     message,
     retryable,
     retryAfterMs,
+    resetAt,
   }: {
     code: CompanionErrorCode
     message: string
     retryable: boolean
     retryAfterMs?: number
+    resetAt?: number
   }) {
     super(message)
     this.name = "CompanionError"
     this.code = code
     this.retryable = retryable
     if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs
+    if (resetAt !== undefined) this.resetAt = resetAt
   }
 }
 
@@ -3012,6 +3016,7 @@ export class CompanionTransport implements Transport {
             detail?.code ?? (response.status >= 500 ? "server_error" : `http_${response.status}`),
           message: detail?.message ?? `HTTP ${response.status}`,
           retryable: hostSaysRetryable ?? true,
+          resetAt: detail?.resetAt,
           ...(hostRetryAfterMs === null ? {} : { retryAfterMs: hostRetryAfterMs }),
         })
         // A 503 the Host itself declares unretryable is its answer about this
@@ -3865,15 +3870,19 @@ async function safeJson(response: Response): Promise<Record<string, unknown> | n
 
 function nestedError(
   body: Record<string, unknown> | null
-): { code: string; message: string; retryable?: boolean } | null {
+): { code: string; message: string; retryable?: boolean; resetAt?: number } | null {
   // The Host answers with one problem document (ADR-0175). `parseProblem`
   // also reads the nested and flat envelopes older Hosts wrote, so a refusal
   // from any Host still carries its code here instead of an HTTP status.
   const problem = parseProblem(body)
+  const resetAt = problem?.code === "member_usage_cap_reached" ? problem.details.resetAt : null
   return problem
     ? {
         code: problem.code,
         message: problem.detail,
+        ...(typeof resetAt === "number" && Number.isSafeInteger(resetAt) && resetAt > 0
+          ? { resetAt }
+          : {}),
         // The host states this (`Problem.retryable`). Absent only on an older
         // host that did not, where the caller falls back to its status guess.
         ...(hostStatedRetryable(body) ? { retryable: problem.retryable } : {}),

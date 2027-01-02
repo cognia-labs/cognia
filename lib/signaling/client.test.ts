@@ -202,8 +202,18 @@ describe("SignalingClient", () => {
     const value = await fixture()
     const { socket } = await authenticateClient(value)
     expect(value.client.isBinaryDataLaneReady()).toBe(false)
-    await value.client.send("data", { text: "hello" })
-    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ kind: "relay", lane: "data" })
+    const onFrameSent = jest.fn()
+    await value.client.send("hello", { relay: true }, undefined, onFrameSent)
+    expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty("frameSeq")
+    await value.client.send("data", { text: "hello" }, undefined, onFrameSent)
+    const frame = JSON.parse(socket.sent.at(-1)!)
+    expect(frame).toMatchObject({
+      kind: "relay",
+      lane: "data",
+      frameSeq: JSON.parse(frame.payload).seq,
+    })
+    expect(onFrameSent).toHaveBeenCalledTimes(1)
+    expect(onFrameSent).toHaveBeenCalledWith(`j${frame.frameSeq}`)
     expect(socket.sentBinary).toHaveLength(0)
   })
 
@@ -336,6 +346,148 @@ describe("SignalingClient", () => {
     expect(built).toEqual([{ text: "first" }, { text: "last" }])
   })
 
+  it("revokes a request after encoding starts and before its socket write", async () => {
+    const controller = new AbortController()
+    const value = await fixture({
+      buildEnvelope: async (args) => {
+        const encoded = await buildEnvelope(args)
+        controller.abort()
+        return encoded
+      },
+    })
+    const { socket } = await authenticateClient(value)
+    await expect(value.client.send("data", { text: "write" }, controller.signal)).rejects.toThrow(
+      "revoked before it was sent"
+    )
+    expect(socket.sent.map((raw) => JSON.parse(raw).kind)).toEqual(["subscribe"])
+  })
+
+  it("rejects oversized encoded JSON locally without disconnecting", async () => {
+    const value = await fixture()
+    const { socket } = await authenticateClient(value)
+    await expect(value.client.send("data", { text: '"'.repeat(32_000) })).rejects.toThrow(
+      "frame_too_large"
+    )
+    await value.client.send("hello", { deviceId: "peer" })
+    expect(socket.sent.map((raw) => JSON.parse(raw).kind)).toEqual(["subscribe", "relay"])
+  })
+
+  it("waits for the actual UTF-8 byte budget while sending a burst of JSON data", async () => {
+    const value = await fixture({
+      buildEnvelope: async (args) =>
+        ({ seq: args.seq, ciphertext: "界".repeat(20_000) }) as Awaited<
+          ReturnType<typeof buildEnvelope>
+        >,
+    })
+    const { socket } = await authenticateClient(value)
+    value.useFakeSendClock()
+    const sends = Array.from({ length: 100 }, () => value.client.send("data", {}))
+    await jest.advanceTimersByTimeAsync(0)
+    const sent = () => socket.sent.slice(1)
+    const sentBytes = () =>
+      sent().reduce((total, raw) => total + new TextEncoder().encode(raw).byteLength, 0)
+    expect(sentBytes()).toBeLessThanOrEqual(4 * 1024 * 1024 - 512 * 1024)
+    expect(sentBytes()).toBeGreaterThan(3 * 1024 * 1024)
+    await jest.advanceTimersByTimeAsync(1_250)
+    await Promise.all(sends)
+    expect(sent()).toHaveLength(100)
+    expect(sent().map((raw) => JSON.parse(JSON.parse(raw).payload).seq)).toEqual(
+      Array.from({ length: 100 }, (_, i) => i + 1)
+    )
+  })
+
+  it("paces ICE bursts and keeps capacity for the handshake and data", async () => {
+    const value = await fixture({
+      buildEnvelope: async (args) =>
+        ({ seq: args.seq, kind: args.kind, ciphertext: String(args.body) }) as Awaited<
+          ReturnType<typeof buildEnvelope>
+        >,
+    })
+    const { socket } = await authenticateClient(value)
+    value.useFakeSendClock()
+    const sends = Array.from({ length: 24 }, (_, i) => value.client.send("rtc:ice", i))
+    await jest.advanceTimersByTimeAsync(0)
+    const envelopes = () => socket.sent.slice(1).map((raw) => JSON.parse(JSON.parse(raw).payload))
+    expect(envelopes().length).toBeLessThan(19)
+    await value.client.send("hello", {})
+    await value.client.send("data", {})
+    expect(
+      envelopes()
+        .slice(-2)
+        .map((frame) => frame.kind)
+    ).toEqual(["hello", "data"])
+    await jest.advanceTimersByTimeAsync(1_000)
+    await Promise.all(sends)
+    expect(
+      envelopes()
+        .filter((frame) => frame.kind === "rtc:ice")
+        .map((frame) => Number(frame.ciphertext))
+    ).toEqual(Array.from({ length: 24 }, (_, i) => i))
+  })
+
+  it("forwards structured room quota metadata and still accepts legacy errors", async () => {
+    const value = await fixture()
+    const { socket } = await authenticateClient(value)
+    const errors: unknown[] = []
+    value.client.on("error", (event) => errors.push(event))
+    const legacy = { code: "relay_quota_exceeded", message: "retry_after_ms=456" }
+    const metadata = { lane: "data", scope: "room", retryAfterMs: 123 } as const
+    const refusal = {
+      code: "frame_too_large",
+      message: "refused",
+      lane: "data",
+      scope: "frame",
+      frameId: "b3",
+    } as const
+    socket.push({ kind: "error", ...legacy, ...metadata })
+    socket.push({ kind: "error", ...legacy })
+    socket.push({ kind: "error", ...refusal })
+    await flush()
+    expect(errors).toEqual([{ ...legacy, ...metadata }, legacy, refusal])
+  })
+
+  it.each(["frames", "bytes"])("limits inbound %s during slow processing", async (limit) => {
+    const value = await fixture()
+    const { socket } = await authenticateClient(value)
+    const errors: string[] = []
+    value.client.on("error", ({ code }) => errors.push(code))
+    const size = limit === "frames" ? 1 : 64 * 1024
+    const capacity = limit === "frames" ? 512 : 128
+    for (let i = 0; i < capacity; i++) {
+      socket.onmessage?.(new MessageEvent("message", { data: new ArrayBuffer(size) }))
+    }
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+    socket.onmessage?.(new MessageEvent("message", { data: new ArrayBuffer(size) }))
+    expect(errors).toEqual(["inbound_queue_overflow"])
+    expect(value.client.getState()).toBe("reconnecting")
+  })
+
+  it("processes a pong during a slow decode and expires a stalled queue", async () => {
+    const value = await fixture()
+    const { socket } = await authenticateClient(value)
+    value.useFakeSendClock()
+    const errors: string[] = []
+    value.client.on("error", ({ code }) => errors.push(code))
+    socket.push({ kind: "subscribed", rendezvousId: value.descriptor.roomId, peers: [] })
+    await flush()
+    await jest.advanceTimersByTimeAsync(20_000)
+    const slow = Object.assign(new Blob(["1234"]), {
+      arrayBuffer: () => new Promise<ArrayBuffer>(() => {}),
+    })
+    socket.onmessage?.(new MessageEvent("message", { data: slow }))
+    socket.push({ kind: "pong" })
+    await jest.advanceTimersByTimeAsync(10_000)
+    expect(errors).toEqual([])
+    expect(value.client.getInboundStats()).toMatchObject({
+      frames: 1,
+      bytes: 4,
+      oldestAgeMs: 10_000,
+    })
+    await jest.advanceTimersByTimeAsync(5_000)
+    expect(errors).toEqual(["inbound_queue_timeout"])
+    expect(value.client.getInboundStats()).toMatchObject({ frames: 0, bytes: 0 })
+  })
+
   it("does not let a blocked old session delay a replacement session", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0)
     let releaseOld!: () => void
@@ -377,10 +529,12 @@ describe("SignalingClient", () => {
     await jest.advanceTimersByTimeAsync(0)
     const relays = () =>
       socket.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.kind === "relay")
-    expect(relays()).toHaveLength(256)
+    expect(relays()).toHaveLength(240)
     await value.client.send("rtc:ice", { candidate: "still-responsive" })
     expect(JSON.parse(relays().at(-1).payload).kind).toBe("rtc:ice")
     await jest.advanceTimersByTimeAsync(4_000)
+    expect(relays()).toHaveLength(497)
+    await jest.advanceTimersByTimeAsync(250)
     await Promise.all(sends)
     expect(relays()).toHaveLength(513)
     expect(relays().map((frame) => JSON.parse(frame.payload).seq)).toEqual(
@@ -784,15 +938,17 @@ describe("SignalingClient", () => {
     const bigText = new TextEncoder().encode(JSON.stringify({ msg: "compress-me-".repeat(400) }))
     const small1 = new Uint8Array([1, 2, 3, 4])
     const small2 = new Uint8Array([5, 6, 7, 8])
+    const onFrameSent = jest.fn()
     await Promise.all([
-      value.client.sendBinaryData("text", bigText, { allowCompression: true }),
+      value.client.sendBinaryData("text", bigText, { allowCompression: true, onFrameSent }),
       value.client.sendBinaryData("mux", small1),
-      value.client.sendBinaryData("mux", small2),
+      value.client.sendBinaryData("mux", small2, { onFrameSent }),
     ])
 
     expect(socket.sentBinary).toHaveLength(3)
     const seqs = socket.sentBinary.map((frame) => peekBinaryDataHeader(frame)?.seq)
     expect(seqs).toEqual([BigInt(1), BigInt(2), BigInt(3)])
+    expect(onFrameSent.mock.calls).toEqual([[`b${seqs[0]}`], [`b${seqs[2]}`]])
 
     // A frame revoked while it is queued never reaches the wire.
     const revoked = new AbortController()
@@ -885,13 +1041,13 @@ describe("SignalingClient", () => {
     })
     await waitForState(value.client, "subscribed")
 
-    // Trigger socket backpressure sleep inside waitForBinaryBudget.
+    // Trigger socket backpressure sleep inside waitForDataBudget.
     socket.bufferedAmount = 2 * 1024 * 1024
     const p1 = value.client.sendBinaryData("mux", new Uint8Array([1, 2, 3]))
     const p2 = value.client.sendBinaryData("mux", new Uint8Array([4, 5, 6]))
     await flush()
 
-    // Disconnect while waitForBinaryBudget is awaiting sleepSessionMs.
+    // Disconnect while waitForDataBudget is awaiting sleepSessionMs.
     socket.close()
     await expect(p1).rejects.toThrow(/connection changed before binary send/)
     await expect(p2).rejects.toThrow(/connection changed before binary send/)

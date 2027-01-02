@@ -438,24 +438,14 @@ impl RelayMuxStream {
         let msg = if let Ok(msg) = rx.try_recv() {
             msg
         } else {
-            loop {
-                if self.is_closed() {
-                    return rx.try_recv().ok();
-                }
-                let closed = self.state.close_notify.notified();
-                if self.is_closed() {
-                    return rx.try_recv().ok();
-                }
-                tokio::select! {
-                    biased;
-                    maybe = rx.recv() => match maybe {
-                        Some(msg) => break msg,
-                        None => return None,
-                    },
-                    _ = closed => {
-                        return rx.try_recv().ok();
-                    }
-                }
+            let closed = self.state.close_notify.notified();
+            if self.is_closed() {
+                return rx.try_recv().ok();
+            }
+            tokio::select! {
+                biased;
+                maybe = rx.recv() => maybe?,
+                _ = closed => return rx.try_recv().ok(),
             }
         };
         let credit = u32::try_from(msg.bytes.len()).unwrap_or(u32::MAX);

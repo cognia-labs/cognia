@@ -176,6 +176,14 @@ export class RtcCarrierError extends Error {
 /** Error code the rendezvous sends when a room has spent its relay byte quota. */
 export const RELAY_QUOTA_EXCEEDED_CODE = "relay_quota_exceeded"
 
+const LEGACY_RELAY_REFUSALS = new Set([
+  "frame_too_large",
+  "binary_not_supported",
+  "malformed_frame",
+  "rate_limited",
+  "not_subscribed",
+])
+
 /**
  * The rendezvous refused a data-lane frame because the room spent its relay
  * byte quota (`cognia-services/services/signaling-server/core/src/limits.rs`). A carrier error,
@@ -184,8 +192,14 @@ export const RELAY_QUOTA_EXCEEDED_CODE = "relay_quota_exceeded"
  */
 export class RtcRelayQuotaError extends RtcCarrierError {
   override name = "RtcRelayQuotaError"
-  constructor(readonly retryAt: number) {
-    super(`TransportRtc: relay quota exhausted until ${new Date(retryAt).toISOString()}`)
+  constructor(
+    readonly retryAt: number,
+    readonly outcome: "unknown" | "not_sent" = "unknown"
+  ) {
+    const status = outcome === "unknown" ? "request outcome unknown" : "request not sent"
+    super(
+      `TransportRtc: relay quota exhausted until ${new Date(retryAt).toISOString()} (${status})`
+    )
   }
 }
 
@@ -350,8 +364,9 @@ export interface TransportRtcOptions {
    */
   negotiationTimeoutMs?: number
   /**
-   * How long (ms) to sit in `awaiting-peer` waiting for the opposite peer to
-   * join the rendezvous before giving up. `0` disables this deadline, which
+   * How long (ms) to wait for the opposite peer. Relay-only transports keep
+   * this deadline through hello acknowledgement and any intervening reconnect.
+   * `0` disables this deadline, which
    * is the production default: an offline peer is an `awaiting-peer` state,
    * not a failed connection attempt.
    */
@@ -441,6 +456,7 @@ interface Outbound {
   sent: boolean
   /** Names the request's chunks, so the Host's refusal of them reaches its caller. */
   chunkMessageId?: string
+  relayFrameIds?: Set<string>
 }
 
 interface Pending extends Outbound {
@@ -568,6 +584,7 @@ export class TransportRtc {
   private signalingDetach: (() => void) | null = null
   /** The Host answered our `hello` with `relay: true` on this signaling session. */
   private relayOpen = false
+  private relayBinaryData = false
   /** The Host also advertised `relayMux: true` for bounded byte-stream multiplexing (D2.1). */
   private relayMuxSupported = false
   private relayMuxHub: RelayMuxHub | null = null
@@ -663,7 +680,7 @@ export class TransportRtc {
   /** Pending timer for the next reconnect attempt; null when none scheduled. */
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   /** True while an ICE restart is in flight on the live peer. */
-  private iceRestarting = false
+  private iceRestart: AbortController | null = null
   /** Consecutive ICE restarts since the last recovery / DataChannel open. */
   private iceRestartAttempt = 0
   /** Timer that escalates a stalled ICE restart to a full reconnect. */
@@ -772,11 +789,17 @@ export class TransportRtc {
    * until the window resets and fail every request still waiting on it now,
    * rather than letting each one run out its own timeout.
    */
-  private handleRelayQuotaExceeded(message: string): void {
-    const retryAfter = parseRelayQuotaRetryAfterMs(message) ?? RELAY_QUOTA_DEFAULT_BACKOFF_MS
+  private handleRelayQuotaExceeded(message: string, retryAfterMs?: number): void {
+    const delay =
+      retryAfterMs !== undefined && Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0
+        ? retryAfterMs
+        : (parseRelayQuotaRetryAfterMs(message) ?? RELAY_QUOTA_DEFAULT_BACKOFF_MS)
+    const retryAfter = Math.min(delay, 24 * 60 * 60 * 1000)
+    if (this.relayQuotaTimer && this.getRelayQuotaResetAt() !== null) return
     this.relayQuotaUntil = Date.now() + retryAfter
-    if (this.dc?.readyState === "open") return
-    this.rejectPending(new RtcRelayQuotaError(this.relayQuotaUntil))
+    this.rejectPending(new RtcRelayQuotaError(this.relayQuotaUntil), null)
+    this.relayMuxHub?.closeAll()
+    this.relayTerminalChannel = null
     // Tier consumers recompute now (relay withdrawn) and again at the reset
     // (relay offered back); nothing else would wake them at that moment.
     if (this.relayQuotaTimer) clearTimeout(this.relayQuotaTimer)
@@ -950,16 +973,16 @@ export class TransportRtc {
     this.negotiationKickedOff = false
     this.setState("signaling-connecting")
 
-    // Arm the peer-wait timer up front so the whole pre-negotiation phase —
-    // WSS connect, subscribe, AND `awaiting-peer` — is bounded. Without this a
-    // rendezvous whose server is unreachable (SignalingClient retries
-    // forever) or that never gains the opposite peer would hang connect()
-    // indefinitely; `beginNegotiation` swaps it for the negotiation timeout.
+    // Relay-only callers have one deadline across every socket until hello is acknowledged.
     if (this.opts.peerWaitTimeoutMs > 0) {
       this.peerWaitTimer = setTimeout(() => {
         this.peerWaitTimer = null
         this.settleNegotiationFailure(
-          new Error("no peer joined the rendezvous within the wait window")
+          new Error(
+            this.helloSent
+              ? "the Host did not acknowledge the relay data lane within the wait window"
+              : "no peer joined the rendezvous within the wait window"
+          )
         )
       }, this.opts.peerWaitTimeoutMs)
     }
@@ -1020,7 +1043,8 @@ export class TransportRtc {
         if (state === "reconnecting" || state === "connecting") this.handleSignalingLost()
       })
 
-      const detachErr = signaling.on("error", ({ code, message }) => {
+      const detachErr = signaling.on("error", (event) => {
+        const { code, message, retryAfterMs, lane, scope, frameId } = event
         // Socket deadlines already close the socket and schedule the signaling
         // client's capped, jittered retry. Closing it here cancels that recovery.
         if (
@@ -1030,6 +1054,8 @@ export class TransportRtc {
             "subscribe_timeout",
             "pong_timeout",
             "challenge_expired",
+            "inbound_queue_overflow",
+            "inbound_queue_timeout",
           ].includes(code)
         ) {
           return
@@ -1040,15 +1066,24 @@ export class TransportRtc {
         }
         if (code === RELAY_QUOTA_EXCEEDED_CODE) {
           // Only data frames are charged, so this never breaks a handshake.
-          this.handleRelayQuotaExceeded(message)
+          this.handleRelayQuotaExceeded(message, retryAfterMs)
           return
         }
         if (this.state === "open") {
-          // A live session: the rendezvous dropped one frame (too large,
-          // rate limited, ...). The RPC or chunk that frame belonged to
-          // times out on its own and the carrier stays up; failing the whole
-          // transport here would turn one throttled frame into a reconnect
-          // storm across the DataChannel too.
+          const refusedFrame = scope === "frame" ? frameId : undefined
+          if (
+            lane === "data" ||
+            (lane === undefined &&
+              (refusedFrame !== undefined ||
+                scope === "connection" ||
+                LEGACY_RELAY_REFUSALS.has(code)))
+          ) {
+            this.rejectPending(
+              new RtcCarrierError(`TransportRtc: relay refused ${code} (request outcome unknown)`),
+              null,
+              refusedFrame
+            )
+          }
           tauriLog.warn(`TransportRtc: signaling error while open: ${code} ${message}`)
           return
         }
@@ -1133,7 +1168,7 @@ export class TransportRtc {
     if (this.helloSent) return
     if (!this.signaling) return
     this.helloSent = true
-    if (this.peerWaitTimer) {
+    if (this.opts.p2p && this.peerWaitTimer) {
       clearTimeout(this.peerWaitTimer)
       this.peerWaitTimer = null
     }
@@ -1146,7 +1181,12 @@ export class TransportRtc {
     // not from whenever the signaling queue drains.
     const signaling = this.signaling
     const generation = this.signalingGeneration
-    const hello: HelloBody = { deviceId: this.opts.deviceId, relay: true, relayMux: true }
+    const hello: HelloBody = {
+      deviceId: this.opts.deviceId,
+      relay: true,
+      relayMux: true,
+      ...(signaling.isBinaryDataLaneReady?.() && { relayBinaryData: true }),
+    }
     const sent = signaling.send("hello", hello)
     this.armRelayHandshakeTimer()
     if (this.opts.p2p && !this.pc) {
@@ -1271,6 +1311,7 @@ export class TransportRtc {
     if (!request) return undefined
     requests.delete(id)
     if (request.timer) clearTimeout(request.timer)
+    request.relayFrameIds?.clear()
     request.settled.abort()
     return request
   }
@@ -1280,11 +1321,16 @@ export class TransportRtc {
    * of hanging for up to 65 minutes. With `carrier`, only the requests bound to
    * that data channel, or to the relay when it is `null`.
    */
-  private rejectPending(error: Error, carrier?: RTCDataChannel | null): void {
+  private rejectPending(error: Error, carrier?: RTCDataChannel | null, frameId?: string): void {
     for (const requests of [this.pending, this.pendingBinary] as Array<Map<string, Outbound>>) {
       for (const [id, request] of requests) {
         if (carrier !== undefined && request.dc !== carrier) continue
-        this.release(requests, id)?.reject(error)
+        if (frameId !== undefined && !request.relayFrameIds?.has(frameId)) continue
+        this.release(requests, id)?.reject(
+          error instanceof RtcRelayQuotaError && !request.sent
+            ? new RtcRelayQuotaError(error.retryAt, "not_sent")
+            : error
+        )
       }
     }
   }
@@ -1308,6 +1354,8 @@ export class TransportRtc {
   /** The relay half of the session is gone until the next `hello`. */
   private closeRelayLane(): void {
     this.relayOpen = false
+    this.relayBinaryData = false
+    this.cancelIceRestart()
     this.relayMuxSupported = false
     this.relayMuxHub?.closeAll()
     this.relayMuxHub = null
@@ -1398,7 +1446,7 @@ export class TransportRtc {
           if (!this.relayUsable() || !signaling) {
             throw new RtcCarrierError("TransportRtc: relay unavailable for mux frame")
           }
-          if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
+          if (this.relayBinaryData) {
             await signaling.sendBinaryData("mux", encodeBinaryMuxFrame(frame))
           } else {
             await signaling.send("data", {
@@ -1448,11 +1496,11 @@ export class TransportRtc {
     this.signalingGeneration += 1
     if (this.state === "closing" || this.state === "closed" || this.state === "failed") return
     this.closeRelayLane()
-    if (this.openDataChannel()) return
     this.rejectPending(
       new RtcCarrierError("TransportRtc: the signaling connection was lost mid-request"),
       null
     )
+    if (this.openDataChannel()) return
     // The Host may never have seen a half-done offer; the next `subscribed`
     // starts a new one.
     this.dropPeerAttempt()
@@ -1473,6 +1521,10 @@ export class TransportRtc {
   private handlePeerLeft(): void {
     this.closeRelayLane()
     if (this.state === "open") {
+      this.rejectPending(
+        new RtcCarrierError("TransportRtc: peer left the rendezvous mid-session"),
+        null
+      )
       if (this.dc?.readyState === "open") {
         // The DataChannel survives a Host signaling restart (ADR-0021
         // tore everything down here; with the relay the Host coming back
@@ -1480,12 +1532,6 @@ export class TransportRtc {
         this.notifyStateListeners()
         return
       }
-      // Relay-only session lost its peer: fail relay-bound pending requests
-      // immediately so callers can retry instead of hanging until deadline.
-      this.rejectPending(
-        new RtcCarrierError("TransportRtc: peer left the rendezvous mid-session"),
-        null
-      )
       this.dropPeerAttempt()
       this.setState("reconnecting")
       return
@@ -1596,14 +1642,28 @@ export class TransportRtc {
         largeResultId,
         ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
       }
+      const interrupt = (reason: unknown) => {
+        const released = this.release(this.pending, id)
+        if (!released) return
+        if (!released.sent) {
+          released.reject(reason as Error)
+          return
+        }
+        const message = reason instanceof Error ? reason.message : String(reason)
+        released.reject(
+          Object.assign(new Error(`${message} (request outcome unknown)`, { cause: reason }), {
+            name: reason instanceof Error ? reason.name : "Error",
+            outcome: "unknown",
+          })
+        )
+      }
       request.timer = setTimeout(
-        () => {
-          this.release(this.pending, id)?.reject(
+        () =>
+          interrupt(
             new Error(
               `TransportRtc: RPC '${method}' timed out${request.sent ? "" : " before it was sent"}`
             )
-          )
-        },
+          ),
         Math.max(
           0,
           Math.min(
@@ -1613,11 +1673,10 @@ export class TransportRtc {
         )
       )
       this.pending.set(id, request)
-      options.signal?.addEventListener(
-        "abort",
-        () => this.release(this.pending, id)?.reject(options.signal!.reason as Error),
-        { once: true, signal: request.settled.signal }
-      )
+      options.signal?.addEventListener("abort", () => interrupt(options.signal!.reason), {
+        once: true,
+        signal: request.settled.signal,
+      })
       void this.sendRequest(JSON.stringify(message), request).catch((error) => {
         this.release(this.pending, id)?.reject(
           error instanceof Error ? error : new Error(String(error))
@@ -2050,6 +2109,7 @@ export class TransportRtc {
       })
     }
     pc.oniceconnectionstatechange = () => {
+      if (this.pc !== pc) return
       const ice = pc.iceConnectionState
       // ICE recovered (possibly via an in-flight restart) — stop the
       // watchdog and stay open. The attempt counter is NOT reset here: a
@@ -2058,7 +2118,7 @@ export class TransportRtc {
       // (re)open resets it (see attachDataChannel.onopen).
       if (ice === "connected" || ice === "completed") {
         this.cancelDisconnectedGrace()
-        if (this.iceRestarting) {
+        if (this.iceRestart) {
           this.cancelIceRestart()
           // ICE is back, but a restart answered by a Host that rebuilt its
           // peer leaves this channel pointing at nothing. Check now rather
@@ -2068,7 +2128,6 @@ export class TransportRtc {
         return
       }
       if (ice === "disconnected" || ice === "failed") {
-        if (this.pc !== pc) return
         if (this.state !== "open" || this.dc?.readyState !== "open") {
           if (ice === "failed") this.settleNegotiationFailure(new Error(`ICE state ${ice}`))
           return
@@ -2077,7 +2136,6 @@ export class TransportRtc {
         return
       }
       if (ice !== "closed") return
-      if (this.pc !== pc) return
       if (this.state !== "open" || this.dc?.readyState !== "open") {
         // ICE collapse during initial negotiation is a hard failure for the
         // P2P attempt (the relay, if open, keeps the session).
@@ -2122,6 +2180,8 @@ export class TransportRtc {
       const body = envelope.body as HelloBody | null
       if (body && typeof body === "object" && body.relay === true) {
         this.eventBarrierSupported = body.eventBarrier === true
+        this.relayBinaryData =
+          body.relayBinaryData === true && this.signaling?.isBinaryDataLaneReady?.() === true
         this.openRelay(body.relayMux === true)
       }
       return
@@ -2255,7 +2315,7 @@ export class TransportRtc {
     }
     const signaling = this.signaling
     if (this.relayUsable() && signaling) {
-      if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
+      if (this.relayBinaryData) {
         const sendPromise =
           typeof frame === "string"
             ? signaling.sendBinaryData("text", RELAY_TEXT_ENCODER.encode(frame), {
@@ -2334,7 +2394,11 @@ export class TransportRtc {
   /** Put one request on the carrier it is bound to, chunked when it needs to be. */
   private async sendRequest(text: string, request: Outbound): Promise<void> {
     const messageId = crypto.randomUUID()
-    const frames = encodeRtcLogicalMessage(text, messageId)
+    const frames = encodeRtcLogicalMessage(
+      text,
+      messageId,
+      request.dc || this.relayBinaryData ? "raw" : "relay-json"
+    )
     // Evaluate BREACH sensitivity on the unchunked logical payload BEFORE Base64 chunking.
     const allowCompression = !isSensitiveJsonPayload(text)
     if (frames.length === 1) {
@@ -2369,6 +2433,15 @@ export class TransportRtc {
   ): Promise<void> {
     const signaling = this.signaling
     const settled = request.settled.signal
+    const options = {
+      allowCompression,
+      signal: settled,
+      onFrameSent(frameId: string) {
+        if (settled.aborted) return
+        request.relayFrameIds ??= new Set()
+        request.relayFrameIds.add(frameId)
+      },
+    }
     for (const [index, frame] of frames.entries()) {
       if (request.dc && request.dc.bufferedAmount > BUFFERED_AMOUNT_HIGH_WATER) {
         await this.waitForDataChannelCapacity(request.dc, settled)
@@ -2380,7 +2453,7 @@ export class TransportRtc {
         return
       }
       if (request.dc) this.sendDataChannelFrame(request.dc, frame)
-      else await this.sendRelayFrame(signaling, frame, { allowCompression, signal: settled })
+      else await this.sendRelayFrame(signaling, frame, options)
     }
     request.sent = true
   }
@@ -2404,17 +2477,26 @@ export class TransportRtc {
   private async sendRelayFrame(
     signaling: SignalingClient | null,
     frame: string,
-    options: { allowCompression: boolean; signal: AbortSignal }
+    options: {
+      allowCompression: boolean
+      signal: AbortSignal
+      onFrameSent: (frameId: string) => void
+    }
   ): Promise<void> {
     if (!this.relayOpen || !signaling || this.signaling !== signaling) {
       throw new RtcCarrierError("TransportRtc: relay changed during send")
     }
     if (!this.relayUsable()) throw new RtcRelayQuotaError(this.relayQuotaUntil)
     try {
-      if (signaling.isBinaryDataLaneReady?.() && signaling.sendBinaryData) {
+      if (this.relayBinaryData) {
         await signaling.sendBinaryData("text", RELAY_TEXT_ENCODER.encode(frame), options)
       } else {
-        await signaling.send("data", { text: frame } satisfies DataBody, options.signal)
+        await signaling.send(
+          "data",
+          { text: frame } satisfies DataBody,
+          options.signal,
+          options.onFrameSent
+        )
       }
     } catch (error) {
       if (
@@ -2671,20 +2753,30 @@ export class TransportRtc {
     const pc = this.pc
     const signaling = this.signaling
     if (!pc || !signaling || this.state !== "open") return
-    this.iceRestarting = true
+    const restart = new AbortController()
+    this.iceRestart = restart
+    const generation = this.signalingGeneration
+    const active = () =>
+      this.iceRestart === restart &&
+      this.pc === pc &&
+      this.signaling === signaling &&
+      this.signalingGeneration === generation &&
+      this.state === "open"
     this.iceRestartAttempt += 1
     this.iceRestartTimer = setTimeout(() => {
-      if (!this.iceRestarting) return
+      if (!active()) return
       this.cancelIceRestart()
       this.handleMidSessionDisconnect()
     }, this.opts.iceRestartTimeoutMs)
     try {
       const offer = await pc.createOffer({ iceRestart: true })
+      if (!active()) return
       await pc.setLocalDescription(offer)
-      if (!this.signaling) throw new Error("signaling closed during ICE restart")
+      if (!active()) return
       const body: RtcOfferBody = { sdp: offer.sdp ?? "", iceRestart: true }
-      await this.signaling.send("rtc:offer", body)
+      await signaling.send("rtc:offer", body, restart.signal)
     } catch (err) {
+      if (!active()) return
       tauriLog.warn("TransportRtc: ICE restart failed to start", { error: err })
       this.cancelIceRestart()
       if (this.state === "open") this.handleMidSessionDisconnect()
@@ -2692,7 +2784,7 @@ export class TransportRtc {
   }
 
   private scheduleIceRecovery(pc: RTCPeerConnection): void {
-    if (this.disconnectedGraceTimer || this.iceRestarting || this.state !== "open") return
+    if (this.disconnectedGraceTimer || this.iceRestart || this.state !== "open") return
     const recover = () => {
       this.disconnectedGraceTimer = null
       if (this.pc !== pc || this.state !== "open") return
@@ -2742,7 +2834,8 @@ export class TransportRtc {
 
   /** Clear ICE-restart bookkeeping (flag + watchdog timer). */
   private cancelIceRestart(): void {
-    this.iceRestarting = false
+    this.iceRestart?.abort()
+    this.iceRestart = null
     if (this.iceRestartTimer) {
       clearTimeout(this.iceRestartTimer)
       this.iceRestartTimer = null

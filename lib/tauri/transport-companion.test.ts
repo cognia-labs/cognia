@@ -1475,10 +1475,6 @@ describe("call() — idempotency key", () => {
 
     transport = new CompanionTransport()
 
-    // All read-only commands from the Rust rpc.rs READ_ONLY_COMMANDS list.
-    // This array is the cross-language parity guard: it must stay in lockstep
-    // with READ_ONLY_COMMANDS in both rpc.rs and transport-companion.ts. A
-    // write wrongly added here would skip the Idempotency-Key on a mutation.
     const readOnlyCommands = [
       "claude_sidecar_status",
       "claude_has_api_key",
@@ -1498,10 +1494,23 @@ describe("call() — idempotency key", () => {
       "session_list",
       "message_get_by_session",
       "companion_can_control",
-      // Wave 4.1 reads.
+      "git_workspace_list",
       "git_is_repo",
       "git_repo_state",
+      "git_snapshot",
       "git_status",
+      "git_operation_status",
+      "git_discard_preview",
+      "git_recovery_list",
+      "git_reflog",
+      "git_read_blob_at_ref",
+      "git_default_branch",
+      "git_push_target",
+      "git_stack_capabilities",
+      "git_stack_history",
+      "git_stack_parents",
+      "git_stack_pending",
+      "git_stack_validate",
       "git_diff_stat",
       "git_diff_file",
       "git_diff_commit",
@@ -1572,6 +1581,8 @@ describe("call() — idempotency key", () => {
     // Representative writes across the new domains — these must NOT be in the
     // read-only set, so each gets a fresh idempotency key.
     const writeCommands = [
+      "git_stage",
+      "git_unstage",
       "git_push",
       "git_commit",
       "write_text_file",
@@ -1883,6 +1894,47 @@ describe("call() — 4xx errors", () => {
     })
     expect(stateHandler).toHaveBeenCalledWith("unauthenticated")
   })
+
+  it.each([
+    ["member_usage_cap_reached", 1801440000000, 1801440000000],
+    ["member_usage_cap_reached", "later", undefined],
+    ["rate_limited", 1801440000000, undefined],
+  ] as const)(
+    "preserves only the member cap reset for %s with %s",
+    async (code, resetAt, expected) => {
+      fetchSpy.mockResolvedValue(
+        mockResponse(
+          {
+            type: `https://cognia.dev/problems/${code}`,
+            status: 429,
+            detail: code,
+            code,
+            requestId: "cap-refusal",
+            retryable: false,
+            details: { resetAt, unrelated: "private" },
+          },
+          429
+        )
+      )
+      const baseUrl = "https://127.0.0.1:7999"
+      transport = new CompanionTransport({
+        configProvider: () => ({
+          baseUrl,
+          serviceToken: "service-token",
+          deviceId: "brain-local_acct_a",
+          serverVersion: "headless",
+        }),
+        rpcPath: "/internal/_rpc",
+      })
+      const error = await transport.call("person_model_ticket_mint").catch((e: unknown) => e)
+      expect(fetchSpy.mock.calls[0]?.[0]).toBe(`${baseUrl}/internal/_rpc/person_model_ticket_mint`)
+      expect(error).toBeInstanceOf(CompanionError)
+      expect(error).toMatchObject({ code, retryable: false })
+      expect((error as CompanionError).resetAt).toBe(expected)
+      expect(error).not.toHaveProperty("details")
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it("reads the code and the message out of the Host's problem document", async () => {
     // ADR-0175: the Host answers one RFC 9457 document, whose `detail` carries

@@ -77,3 +77,7 @@ cognia-services 提交这份锁定信息。部署时下载压缩包，以下情�
 - 线上协议证据：`pnpm -C services/status-server/probe test:live`。
 - 静态分发：在 `pnpm build` 之后运行 `node scripts/build/build-status-site.mjs`。
 - 产物：`node --test scripts/ci/publish-status-site.test.mjs`。
+
+## 2027-01-01 验证范围
+
+同域部署通过 `/signaling/healthz` 检查信令服务。每轮协议检查都新建房间并单独计量。v1 数据检查验证 JSON 回声，发布验证脚本 `scripts/smoke/signaling-client.ts` 单独检查双端二进制协商、应用层双向收发与 JSON 回退。

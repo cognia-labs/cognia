@@ -62,8 +62,9 @@ cut at 512 KiB of projected rows, so they normally stay under the bound.
 The server buckets `Relay` frames by a `lane` field the sender sets without
 the server decrypting anything: the `signal` lane keeps the 20-frame bucket
 and the 8 KiB soft cap, the `data` lane has its own bucket (256 frames,
-refilling at 64 per second) and a 64 KiB cap. Per-lane frame and byte counters
-are exported on `/metrics`. There is no hard quota this round.
+refilling at 64 per second) and a 64 KiB JSON cap. Data also has a 4 MiB
+burst, a 2 MiB/s refill and a shared room quota of 2 GiB per 24 hours by
+default. Per-lane counters are exported on `/metrics`.
 
 ### An invitation carries a relay room
 
@@ -111,7 +112,7 @@ bar render it.
 
 ## Non-goals
 
-Hosted TURN. A hosted headless service. Relay byte quotas. Tunnel or mDNS on
+Hosted TURN. A hosted headless service. Tunnel or mDNS on
 a headless Host. Mobile proxy settings. Deploying the Worker, which is the
 operator's action (`wrangler deploy` in `services/signaling-server/worker`).
 
@@ -148,15 +149,15 @@ operator's action (`wrangler deploy` in `services/signaling-server/worker`).
   `lib/tauri/relay-mux.ts`) for `cognia.terminal`, `cognia.worker`, and
   degraded-FPS `cognia.rfb` (capped at 4 FPS / 8 MiB/min, with a viewer banner
   guiding upgrades to Cloudflared, Dev Tunnels, or Tailscale). Limits enforce
-  16 max concurrent streams, 16 KiB chunks, 128 KiB initial window credits, and
+  16 max concurrent streams, 32 KiB chunks, 256 KiB initial window credits, and
   a 64 MiB/min session budget.
 - **Desktop SPKI TLS pinning & tunnel trust (`G5`)**: Desktop companion HTTP
   requests enforce SPKI certificate pinning via Rust `companion_pinned_fetch`
   for self-signed Host certs while routing Host-reported public-CA tunnel URLs
   (`*.trycloudflare.com`, `*.devtunnels.ms`, and `tunnelBaseUrl`) through the
   system CA trust store.
-- **Immediate pairing room closure (`G7`)**: Redeeming an invitation on
-  `/api/auth/token` immediately closes the one-shot signaling pairing room.
+- **Pairing room closure (`G7`)**. Redemption stops new requests.
+  The writer flushes the final token reply before closing the one-shot room.
 - **Independent Cloudflared slots & `/devices` consolidation (`G11`, `D3.4`)**:
   Companion and Connectors tunnels use separate named `cloudflared` slots so
   restarting one cannot tear down the other. Duplicate Remote Host CRUD in
@@ -172,12 +173,12 @@ operator's action (`wrangler deploy` in `services/signaling-server/worker`).
   at 60 s (`SOCKET_LEASE_MS = 90 s`) checking `getWebSocketAutoResponseTimestamp`
   so auto-responded live connections are not evicted; expired unauthenticated
   sockets are purged before enforcing `SIGNALING_MAX_CONN_PER_IP_PER_ROOM`;
-  `RELAY_QUOTA_PERSIST_STEP` remains 1 MiB with dirty-close flush to prevent
-  hibernation quota-reset bypass.
+  socket attachments preserve cumulative usage across hibernation between
+  1 MiB checkpoints. Closing a socket flushes uncheckpointed usage.
 - **Compact binary data lane & flow-control efficiency**: Both Worker
-  and Axum advertise `relayBinaryData: true` on `/healthz` (the capabilities no longer name a protocol
-  number; the app reads this flag to tell a relay it can join from an older one)
-  and forward binary data frames (`0xC1 0x01`, 18-byte fixed header, 48 KiB+256 B
+  and Axum advertise `relayBinaryData: true` on `/signaling/healthz` and in
+  `subscribed.capabilities`. Clients require mutual `hello` agreement
+  before switching from JSON. Both servers forward binary data frames (`0xC1 0x01`, 18-byte fixed header, 48 KiB+256 B
   ceiling) verbatim under a byte-rate token bucket (4 MiB burst / 2 MiB/s
   sustained). Authenticated relay peers derive a domain-separated
   HKDF data key + TLS-1.3 `base_iv XOR seq` nonce (eliminating per-frame ECDSA on

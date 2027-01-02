@@ -1,5 +1,8 @@
-// The pure half of the rendezvous health check (ADR-0170) is shared with the
-// public status Worker and probe, so it is owned by `@cognia/status-contract`
-// in cognia-labs/cognia-services and installed at the pinned revision
-// (integrations/cognia-services.json).
+import { relayHealthUrl as rootHealthUrl } from "@cognia/status-contract/relay-health"
+
 export * from "@cognia/status-contract/relay-health"
+
+export function relayHealthUrl(signalingUrl: string): string | null {
+  const root = rootHealthUrl(signalingUrl)
+  return root ? new URL("/signaling/healthz", root).href : null
+}

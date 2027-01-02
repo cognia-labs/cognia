@@ -27,7 +27,7 @@ description: "托管信令会合点承载应用数据通道。邀请携带中继
 
 超过 1 MiB 消息上限的应答放不进一条消息。客户端在每个 RPC 上附带 `largeResultId`，主机把这样的应答作为该 id 下的二进制资源返回，最大 10 MiB。更大的应答，或客户端没有附带 id 时，返回错误 `response_too_large`。2026-12-27 之前这类应答会被直接丢弃，调用方只能等到超时。同步页按投影后的行切到 512 KiB，通常不会超过这一上限。
 
-服务端按发送方标注的 `lane` 字段给 `Relay` 帧分桶，不解密任何内容：`signal` 通道保留 20 帧桶与 8 KiB 软上限，`data` 通道单独一桶（256 帧，每秒补 64 帧）与 64 KiB 上限。`/metrics` 导出按通道的帧数与字节数。本轮没有硬配额。
+服务端按发送方标注的 `lane` 字段给 `Relay` 帧分桶，不解密任何内容：`signal` 通道保留 20 帧桶与 8 KiB 软上限，`data` 通道单独一桶（256 帧，每秒补 64 帧）与 64 KiB 上限。`/metrics` 导出按通道的帧数与字节数。数据通道还限制瞬时 4 MiB、每秒补充 2 MiB，房间双向共用的配额默认为每 24 小时 2 GiB。
 
 ### 邀请携带中继房间
 
@@ -51,7 +51,7 @@ host.admin`，HTTP、WebSocket、WebRTC）：信令状态、配置、设备状�
 
 ## 非目标
 
-托管 TURN。托管无头服务。中继字节配额。无头主机上的隧道或 mDNS。移动端代理设置。部署 Worker（运营者在 `services/signaling-server/worker` 执行 `wrangler deploy`）。
+托管 TURN。托管无头服务。无头主机上的隧道或 mDNS。移动端代理设置。部署 Worker（运营者在 `services/signaling-server/worker` 执行 `wrangler deploy`）。
 
 ## 后果
 
@@ -71,7 +71,11 @@ host.admin`，HTTP、WebSocket、WebRTC）：信令状态、配置、设备状�
 
 ## 2026-11-29 修订 — Relay 有界字节流多路复用、桌面 SPKI 钉扎与配对房间即关
 
-- **Signaling Relay 有界字节流多路复用（`D2.1`）**：在不引入托管 TURN 的前提下，Signaling Relay 数据通道支持受信用窗口流控的字节流多路复用（`hello` 协商 `relayMux: true`，实现位于 `crates/cognia-companion-connectivity/src/signaling/relay_mux.rs` 与 `lib/tauri/relay-mux.ts`），覆盖 `cognia.terminal`、`cognia.worker` 及降级帧率 `cognia.rfb`（上限 4 FPS / 8 MiB/min，并在查看器中提示升级至 Cloudflared / Dev Tunnels / Tailscale）。硬上限为 16 条并发流、16 KiB 分片、128 KiB 初始窗口及 64 MiB/min 会话配额。
+- **Signaling Relay 有界字节流多路复用（`D2.1`）**：在不引入托管 TURN 的前提下，Signaling Relay 数据通道支持受信用窗口流控的字节流多路复用（`hello` 协商 `relayMux: true`，实现位于 `crates/cognia-companion-connectivity/src/signaling/relay_mux.rs` 与 `lib/tauri/relay-mux.ts`），覆盖 `cognia.terminal`、`cognia.worker` 及降级帧率 `cognia.rfb`（上限 4 FPS / 8 MiB/min，并在查看器中提示升级至 Cloudflared / Dev Tunnels / Tailscale）。硬上限为 16 条并发流、32 KiB 分片、256 KiB 初始窗口及 64 MiB/min 会话配额。
 - **桌面 SPKI TLS 钉扎与隧道信任（`G5`）**：桌面端 Companion HTTP 请求通过 Rust `companion_pinned_fetch` 对自签证书执行 SPKI 钉扎，同时将 Host 上报的公网 CA 隧道（`*.trycloudflare.com`、`*.devtunnels.ms` 及 `tunnelBaseUrl`）路由到系统 CA 信任链。
-- **配对房间核销即关（`G7`）**：`/api/auth/token` 成功核销邀请后立即关闭一次性配对信令房间。
+- **配对房间关闭（`G7`）**。核销邀请后停止接收新请求，等待写入器发出最终令牌回复后再关房。
 - **独立 `cloudflared` 槽位与 `/devices` 收口（`G11`、`D3.4`）**：Companion 与 Connectors 使用独立命名 `cloudflared` 槽位避免互杀；`设置 → 连接 → 远程主机` 中的重复 CRUD 已统一收口并引导至 `/devices`。
+
+## 2027-01-01 修订
+
+两个服务端通过 `/signaling/healthz` 和 `subscribed.capabilities` 声明 `relayBinaryData`。双方在 `hello` 中确认后才启用二进制，否则继续使用 JSON。Worker 将房间累计用量保存在 WebSocket 附件中，每跨过 1 MiB 或连接关闭时保存未写入的用量，窗口到期后清理。

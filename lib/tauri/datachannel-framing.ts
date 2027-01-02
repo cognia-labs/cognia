@@ -85,12 +85,21 @@ interface PendingMessage {
   expiresAt: number
 }
 
-export function encodeRtcLogicalMessage(text: string, messageId = crypto.randomUUID()): string[] {
+export function encodeRtcLogicalMessage(
+  text: string,
+  messageId: string = crypto.randomUUID(),
+  encoding: "raw" | "relay-json" = "raw"
+): string[] {
   const bytes = TEXT_ENCODER.encode(text)
   if (bytes.byteLength > RTC_MAX_MESSAGE_BYTES) {
     throw new Error("rtc_message_too_large")
   }
-  if (bytes.byteLength <= RTC_MAX_FRAME_BYTES) return [text]
+  if (
+    bytes.byteLength <= RTC_MAX_FRAME_BYTES &&
+    (encoding === "raw" ||
+      TEXT_ENCODER.encode(JSON.stringify({ text })).byteLength <= RTC_MAX_FRAME_BYTES)
+  )
+    return [text]
 
   const totalChunks = Math.ceil(bytes.byteLength / CHUNK_DATA_BYTES)
   const frames = [

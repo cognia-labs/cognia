@@ -1054,10 +1054,11 @@ async fn send_resource(
     media_type: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
-    // Chunk size follows the path the bytes will take: 32 KiB on a
-    // DataChannel, 20 KiB through the relay (see `carrier.rs`). The peer
-    // only checks that the announced count matches the chunk headers.
-    let total_chunks = bytes.len().max(1).div_ceil(peer.binary_chunk_bytes().await) as u32;
+    let total_chunks = bytes
+        .len()
+        .max(1)
+        .div_ceil(super::datachannel_framing::BINARY_RESOURCE_CHUNK_BYTES)
+        as u32;
     let start = BinaryResourceStart {
         kind: "binary-resource-start",
         id,
@@ -1065,10 +1066,8 @@ async fn send_resource(
         total_bytes: bytes.len(),
         total_chunks,
     };
-    peer.send_bytes(serde_json::to_vec(&start).map_err(|error| error.to_string())?)
-        .await
-        .map_err(|error| error.to_string())?;
-    peer.send_binary_resource(id, bytes)
+    let header = serde_json::to_string(&start).map_err(|error| error.to_string())?;
+    peer.send_binary_resource(id, header, bytes)
         .await
         .map_err(|error| error.to_string())
 }

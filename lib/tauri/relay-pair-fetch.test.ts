@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { createRelayPairFetcher } from "./relay-pair-fetch"
-import type { TransportRtc } from "./transport-rtc"
+import type { RtcCallOptions, TransportRtc } from "./transport-rtc"
 import type { PairRelay } from "@/lib/qr/pair-payload"
 
 jest.mock("@/lib/signaling/crypto", () => ({
@@ -29,7 +29,11 @@ class FakeRtc {
   async connect(): Promise<void> {
     if (this.connectError) throw this.connectError
   }
-  async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+  async call<T>(
+    method: string,
+    params?: Record<string, unknown>,
+    _options?: RtcCallOptions
+  ): Promise<T> {
     this.calls.push({ method, params })
     return this.answer as T
   }
@@ -99,6 +103,37 @@ describe("createRelayPairFetcher", () => {
     close()
     expect(rtc().closed).toBe(true)
     await expect(fetcher("https://h/api/auth/config")).rejects.toThrow(/closed/)
+  })
+
+  it("forwards a fetch deadline and cancellation to the relay request", async () => {
+    const { fetcherPromise, rtc } = make()
+    const { fetcher } = await fetcherPromise
+    const call = jest.spyOn(rtc(), "call")
+    const signal = new AbortController().signal
+    const before = Date.now()
+    await fetcher("https://h/api/auth/config", { timeoutMs: 4000, signal })
+    expect(call).toHaveBeenCalledWith(
+      "pair.http",
+      expect.anything(),
+      expect.objectContaining({ signal })
+    )
+    expect(call.mock.calls[0][2]?.deadlineAt).toBeGreaterThanOrEqual(before + 4000)
+    expect(call.mock.calls[0][2]?.deadlineAt).toBeLessThanOrEqual(Date.now() + 4000)
+  })
+
+  it("closes the transport if cancellation interrupts the pairing handshake", async () => {
+    const controller = new AbortController()
+    const rtc = new FakeRtc({})
+    rtc.connect = jest.fn(async () => {
+      controller.abort(new Error("cancelled"))
+    })
+    await expect(
+      createRelayPairFetcher(relay, {
+        signal: controller.signal,
+        transportFactory: () => rtc as unknown as TransportRtc,
+      })
+    ).rejects.toThrow("cancelled")
+    expect(rtc.closed).toBe(true)
   })
 
   it("surfaces a Host that never joins the room as a connect failure", async () => {

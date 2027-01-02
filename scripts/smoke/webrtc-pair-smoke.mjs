@@ -47,14 +47,16 @@ import { spawn, spawnSync } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
 import { randomBytes, webcrypto } from "node:crypto"
 import { existsSync } from "node:fs"
+import { createRequire } from "node:module"
 import path from "node:path"
 import process from "node:process"
+import { fileURLToPath } from "node:url"
 
-import { chromium } from "@playwright/test"
-
+import { closeHttpServer } from "../e2e/close-http-server.mjs"
 import { createOutServer, exportHasE2eMarker } from "../e2e/serve-out.mjs"
 
-const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..")
+const { desktopBuildLimits } = createRequire(import.meta.url)("../e2e/playwright-options.ts")
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 // The relay lives in cognia-labs/cognia-services. Build it from a checkout of
 // the revision the app pins: `pnpm cognia-services:fetch` makes one under
 // .cache/, or point COGNIA_SERVICES_ROOT at your own clone.
@@ -92,10 +94,15 @@ function fatal(msg) {
 // Build
 // ---------------------------------------------------------------------------
 
+export function buildEnvironment(parent) {
+  return { ...parent, ...desktopBuildLimits(parent) }
+}
+
 function cargoBuild(cwd, args, label) {
   log(`building ${label}…`)
   const res = spawnSync("cargo", ["build", ...args], {
     cwd,
+    env: buildEnvironment(process.env),
     stdio: "inherit",
     shell: process.platform === "win32",
   })
@@ -134,11 +141,51 @@ function ensureExport() {
 }
 
 // ---------------------------------------------------------------------------
-// Signaling server
+// Process lifecycle
 // ---------------------------------------------------------------------------
 
-async function bootSignaling(browserOrigin) {
-  const child = spawn(SIGNALING_BIN, ["--bind", "127.0.0.1:0"], {
+async function bounded(operation, timeoutMs, message) {
+  let timer
+  try {
+    return await Promise.race([
+      operation,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function stopChild(child, quit = false) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
+  const exit = new Promise((resolve) => child.once("exit", resolve))
+  const force = setTimeout(() => child.kill("SIGKILL"), 2000)
+  try {
+    if (quit && child.stdin.writable) child.stdin.end("quit\n")
+    else child.kill("SIGTERM")
+    await bounded(exit, 4000, "child process did not exit after SIGKILL")
+  } finally {
+    clearTimeout(force)
+  }
+}
+
+async function launchBrowser(loadPlaywright) {
+  // Playwright reads PWDEBUG at import time and can override headless mode.
+  const previous = process.env.PWDEBUG
+  try {
+    process.env.PWDEBUG = "0"
+    const { chromium } = await loadPlaywright()
+    return await chromium.launch({ headless: true, args: ["--no-sandbox"] })
+  } finally {
+    if (previous === undefined) delete process.env.PWDEBUG
+    else process.env.PWDEBUG = previous
+  }
+}
+
+function startSignaling(browserOrigin, spawnChild) {
+  return spawnChild(SIGNALING_BIN, ["--bind", "127.0.0.1:0"], {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
@@ -147,30 +194,35 @@ async function bootSignaling(browserOrigin) {
       SIGNALING_ALLOWED_ORIGINS: browserOrigin,
     },
   })
-  const port = await new Promise((resolve, reject) => {
+}
+
+function signalingPort(child) {
+  return new Promise((resolve, reject) => {
     let buffered = ""
-    const timeout = setTimeout(
-      () => reject(new Error(`signaling server did not announce a port in 10s:\n${buffered}`)),
-      10_000
-    )
+    const fail = (error) => {
+      clearTimeout(timeout)
+      reject(error)
+    }
+    const timeout = setTimeout(() => {
+      fail(new Error(`signaling server did not announce a port in 10s:\n${buffered}`))
+    }, 10_000)
     const onChunk = (chunk) => {
       buffered += chunk.toString().replace(/\x1b\[[0-9;]*m/g, "")
-      const m = buffered.match(/bound=127\.0\.0\.1:(\d+)/)
+      const m = buffered.match(/bound=127\.0\.0\.1:(\d+)\s/)
       if (m) {
         clearTimeout(timeout)
         child.stdout.removeListener("data", onChunk)
+        child.stdout.resume()
         resolve(Number(m[1]))
       }
     }
     child.stdout.on("data", onChunk)
-    child.stderr.on("data", () => undefined)
-    child.on("exit", (code) => {
-      clearTimeout(timeout)
-      reject(new Error(`signaling server exited early with code ${code}`))
+    child.stderr.resume()
+    child.once("error", fail)
+    child.once("exit", (code) => {
+      fail(new Error(`signaling server exited early with code ${code}`))
     })
   })
-  child.stdout.on("data", () => undefined)
-  return { child, port }
 }
 
 // ---------------------------------------------------------------------------
@@ -178,11 +230,13 @@ async function bootSignaling(browserOrigin) {
 // ---------------------------------------------------------------------------
 
 /**
- * Start the Rust answerer. Returns a controller that parses the JSON stdout
- * protocol so scenarios can await a tier, push an event, or stop it.
+ * Start the Rust answerer and observe its reported tier for each transition.
  */
-function startHarnessPeer({ signalingUrl, rid, roomDescriptor, desktopPrivateKey, deviceId }) {
-  const child = spawn(
+export function startHarnessPeer(
+  { signalingUrl, rid, roomDescriptor, desktopPrivateKey, deviceId },
+  spawnChild = spawn
+) {
+  const child = spawnChild(
     HARNESS_BIN,
     [
       "--signaling",
@@ -201,18 +255,17 @@ function startHarnessPeer({ signalingUrl, rid, roomDescriptor, desktopPrivateKey
       env: { ...process.env, COGNIA_LOG: process.env.COGNIA_LOG ?? "info" },
     }
   )
-  const tiers = []
-  const waiters = []
+  let tier
+  let failure
+  const waiters = new Set()
   let buffer = ""
-  const emit = (obj) => {
-    if (obj.kind === "tier") tiers.push(obj.tier)
-    for (const w of waiters.slice()) {
-      if (w.predicate(obj)) {
-        waiters.splice(waiters.indexOf(w), 1)
-        w.resolve(obj)
-      }
-    }
+  const fail = (error) => {
+    failure = error
+    for (const waiter of waiters) waiter.reject(error)
   }
+  child.once("error", fail)
+  child.stdin.on("error", fail)
+  child.once("exit", (code, signal) => fail(new Error(`harness peer exited: ${signal ?? code}`)))
   child.stdout.on("data", (chunk) => {
     buffer += chunk.toString()
     let nl
@@ -221,7 +274,12 @@ function startHarnessPeer({ signalingUrl, rid, roomDescriptor, desktopPrivateKey
       buffer = buffer.slice(nl + 1)
       if (!line) continue
       try {
-        emit(JSON.parse(line))
+        const message = JSON.parse(line)
+        if (message.kind !== "tier") continue
+        tier = message.tier
+        for (const waiter of waiters) {
+          if (waiter.target === tier) waiter.resolve()
+        }
       } catch {
         // non-JSON log noise — ignore
       }
@@ -232,32 +290,23 @@ function startHarnessPeer({ signalingUrl, rid, roomDescriptor, desktopPrivateKey
   })
 
   return {
-    child,
-    tiers,
-    /** Resolve once a protocol object matching `predicate` is emitted. */
-    waitFor(predicate, timeoutMs = 15_000, label = "event") {
-      return Promise.race([
-        new Promise((resolve) => waiters.push({ predicate, resolve })),
-        delay(timeoutMs).then(() => {
-          throw new Error(`harness peer: timed out waiting for ${label}`)
-        }),
-      ])
-    },
-    waitForTier(tier, timeoutMs = 15_000) {
-      if (tiers.at(-1) === tier) return Promise.resolve({ kind: "tier", tier })
-      return this.waitFor((o) => o.kind === "tier" && o.tier === tier, timeoutMs, `tier=${tier}`)
+    async waitForTier(target, timeoutMs = 15_000) {
+      if (failure) throw failure
+      if (tier === target) return
+      const { promise, resolve, reject } = Promise.withResolvers()
+      const waiter = { target, resolve, reject }
+      waiters.add(waiter)
+      try {
+        await bounded(promise, timeoutMs, `harness peer: timed out waiting for tier=${target}`)
+      } finally {
+        waiters.delete(waiter)
+      }
     },
     emitEvent(event, payload) {
+      if (failure) throw failure
       child.stdin.write(`emit-event ${event} ${JSON.stringify(payload)}\n`)
     },
-    stop() {
-      try {
-        child.stdin.write("quit\n")
-      } catch {
-        // ignored
-      }
-      child.kill()
-    },
+    stop: () => stopChild(child, true),
   }
 }
 
@@ -361,33 +410,54 @@ async function freshRoom() {
   }
 }
 
-async function run() {
-  ensureBinaries()
-  ensureExport()
-
-  const outServer = createOutServer(OUT_ROOT)
-  const httpPort = await new Promise((resolve) =>
-    outServer.listen(0, "127.0.0.1", () => resolve(outServer.address().port))
-  )
-  const pageUrl = `http://127.0.0.1:${httpPort}/`
-  log(`static export on ${pageUrl}`)
-
-  const localSignaling = REMOTE_SIGNALING_URL ? null : await bootSignaling(new URL(pageUrl).origin)
-  const signalingUrl = REMOTE_SIGNALING_URL ?? `ws://127.0.0.1:${localSignaling.port}/signaling`
-  log(`signaling server on ${signalingUrl}`)
-
-  const browser = await chromium.launch({ args: ["--no-sandbox"] })
-  const cleanupFns = [
-    () => browser.close(),
-    () =>
-      new Promise((r) => {
-        outServer.close(() => r())
-      }),
-    () => localSignaling?.child.kill(),
-  ]
-  let peer = null
-
+export async function checkRpc(api) {
   try {
+    await api.call("session_list", { limit: 1, offset: 0 })
+  } catch (err) {
+    const msg = String(err)
+    if (/service_unavailable|app_handle not available/.test(msg)) return
+    fatal(`P3: expected service_unavailable error, got ${msg}`)
+  }
+  fatal("P3: expected the harness to reject session_list, but it succeeded")
+}
+
+export function checkEvents(received) {
+  if (received.length !== 2 || received[0].payload?.n !== 1 || received[1].payload?.n !== 2) {
+    fatal("P4: expected the two emitted events in order")
+  }
+  const seqs = received.map((e) => e.seq)
+  if (!seqs.every(Number.isSafeInteger) || seqs[0] < 1 || seqs[1] <= seqs[0]) {
+    fatal(`P4: invalid event sequence: ${seqs}`)
+  }
+  log(`P4 OK — ${received.length} events, seqs=${seqs}`)
+}
+
+export async function runPair({
+  outServer = createOutServer(OUT_ROOT),
+  remote = REMOTE_SIGNALING_URL,
+  spawnChild = spawn,
+  loadPlaywright = () => import("@playwright/test"),
+} = {}) {
+  let localSignaling
+  let browser
+  let peer = null
+  const errors = []
+  try {
+    const httpPort = await new Promise((resolve, reject) => {
+      outServer.once("error", reject)
+      outServer.listen(0, "127.0.0.1", () => resolve(outServer.address().port))
+    })
+    const pageUrl = `http://127.0.0.1:${httpPort}/`
+    log(`static export on ${pageUrl}`)
+
+    let signalingUrl = remote
+    if (!signalingUrl) {
+      localSignaling = startSignaling(new URL(pageUrl).origin, spawnChild)
+      signalingUrl = `ws://127.0.0.1:${await signalingPort(localSignaling)}/signaling`
+    }
+    log(`signaling server on ${signalingUrl}`)
+
+    browser = await launchBrowser(loadPlaywright)
     const page = await browser.newPage()
     // Observe real channels: `open` also means signaling-relay availability
     // since ADR-0170. Force-relay exercises that fallback with real ICE but
@@ -455,7 +525,7 @@ async function run() {
     })
     await page.goto(browserOrigin ? `${browserOrigin}/` : pageUrl)
     try {
-      await page.waitForFunction(() => window.__cogniaE2EWebRtcReady === true, {
+      await page.waitForFunction(() => window.__cogniaE2EWebRtcReady === true, null, {
         timeout: 20_000,
       })
     } catch (error) {
@@ -467,7 +537,7 @@ async function run() {
         browserDiagnostics.push("retry: reloading after the first-open Dexie upgrade race")
         await page.reload()
         try {
-          await page.waitForFunction(() => window.__cogniaE2EWebRtcReady === true, {
+          await page.waitForFunction(() => window.__cogniaE2EWebRtcReady === true, null, {
             timeout: 30_000,
           })
           browserDiagnostics.length = 0
@@ -490,7 +560,7 @@ async function run() {
     {
       log("P1: cold start (desktop already in room)")
       const room = await freshRoom()
-      peer = startHarnessPeer({ signalingUrl, ...room })
+      peer = startHarnessPeer({ signalingUrl, ...room }, spawnChild)
       await peer.waitForTier("awaiting") // desktop subscribed, room ready
       await api.connect({
         signalingUrl,
@@ -512,18 +582,7 @@ async function run() {
       // ── P3 — RPC round-trip (reuse the open P1 channel) ───────────────────
       log("P3: RPC round-trip")
       // No dispatch host in the harness → structured service_unavailable frame.
-      let rpcResult
-      try {
-        rpcResult = await api.call("session_list", { limit: 1, offset: 0 })
-        fatal(
-          `P3: expected the harness to reject with service_unavailable, got ${JSON.stringify(rpcResult)}`
-        )
-      } catch (err) {
-        const msg = String(err)
-        if (!/service_unavailable|app_handle not available/.test(msg)) {
-          fatal(`P3: expected service_unavailable error, got ${msg}`)
-        }
-      }
+      await checkRpc(api)
       log("P3 OK — inbound RPC answered with the documented service_unavailable frame")
 
       // ── P4 — event delivery (desktop → browser) ───────────────────────────
@@ -538,21 +597,18 @@ async function run() {
         if (received.length >= 2) break
         await delay(100)
       }
-      if (received.length < 2) fatal(`P4: expected ≥2 events, got ${received.length}`)
-      const seqs = received.map((e) => e.seq)
-      for (let i = 1; i < seqs.length; i++) {
-        if (seqs[i] <= seqs[i - 1]) fatal(`P4: seq not monotonic: ${seqs}`)
-      }
-      log(`P4 OK — ${received.length} events, seqs=${seqs}`)
+      checkEvents(received)
 
       // ── P5 — mid-session disconnect + auto-reconnect ──────────────────────
       log("P5: mid-session disconnect → reconnect")
-      peer.stop()
+      await peer.stop()
+      peer = null
       await waitForAnyBrowserState(api, ["reconnecting", "awaiting-peer", "failed"], 15_000)
       // Bring the desktop back; the TS backoff schedule re-handshakes.
-      peer = startHarnessPeer({ signalingUrl, ...room })
+      peer = startHarnessPeer({ signalingUrl, ...room }, spawnChild)
       await waitForBrowserState(api, "open", 30_000)
       await assertCarrier()
+      await peer.waitForTier(FORCE_RELAY ? "relayed" : "connected")
       log("P5 OK — recovered to open after the peer restarted")
 
       // ── P7 — graceful close ───────────────────────────────────────────────
@@ -562,7 +618,7 @@ async function run() {
       // awaiting; that transition proves it observed our teardown.
       await peer.waitForTier("awaiting", 10_000)
       log("P7 OK — peer observed teardown")
-      peer.stop()
+      await peer.stop()
       peer = null
     }
 
@@ -590,7 +646,7 @@ async function run() {
         fatal(`P2: expected to hold in awaiting-peer, got ${stillWaiting}`)
       }
       // Now the desktop joins → handshake completes.
-      peer = startHarnessPeer({ signalingUrl, ...room })
+      peer = startHarnessPeer({ signalingUrl, ...room }, spawnChild)
       await waitForBrowserState(api, "open", 30_000)
       await assertCarrier()
       log("P2 OK — mobile-first cold start completed once the desktop joined")
@@ -614,28 +670,35 @@ async function run() {
       }
       log(`P6 OK — reconnectNow during ${inflight} returned 'busy'`)
       await api.close()
-      peer?.stop()
+      await peer.stop()
       peer = null
     }
-
-    log("OK — all scenarios passed")
-  } catch (err) {
-    console.error("[pair] FAIL:", err)
-    process.exitCode = 1
+  } catch (error) {
+    errors.push(error)
   } finally {
-    peer?.stop()
-    for (const fn of cleanupFns) {
-      try {
-        await fn()
-      } catch {
-        // ignored
-      }
+    const cleanup = await Promise.allSettled([
+      peer?.stop(),
+      stopChild(localSignaling),
+      outServer.listening &&
+        bounded(closeHttpServer(outServer), 5000, "export server did not close"),
+      browser && bounded(browser.close(), 5000, "browser did not close"),
+    ])
+    for (const result of cleanup) {
+      if (result.status === "rejected") errors.push(result.reason)
     }
-    await delay(50)
   }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length) throw new AggregateError(errors, "WebRTC pair run and cleanup failed")
+  log("OK — all scenarios passed")
 }
 
-run().catch((err) => {
-  console.error("[pair] FAIL (uncaught):", err)
-  process.exit(1)
-})
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    ensureBinaries()
+    ensureExport()
+    await runPair()
+  } catch (err) {
+    console.error("[pair] FAIL:", err)
+    process.exit(1)
+  }
+}

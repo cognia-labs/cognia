@@ -12,6 +12,25 @@ describe("RTC DataChannel framing", () => {
     expect(encodeRtcLogicalMessage('{"ok":true}', "m1")).toEqual(['{"ok":true}'])
   })
 
+  it("accounts for escaped relay JSON without fragmenting direct text", () => {
+    const message = JSON.stringify({ text: '"'.repeat(16_000) })
+    expect(encodeRtcLogicalMessage(message, "direct")).toEqual([message])
+    const frames = encodeRtcLogicalMessage(message, "fallback", "relay-json")
+    expect(frames.length).toBeGreaterThan(1)
+    expect(encodeRtcLogicalMessage("界".repeat(10_000), "unicode", "relay-json")).toHaveLength(1)
+    const reassembler = new RtcChunkReassembler()
+    for (const text of frames) {
+      expect(new TextEncoder().encode(JSON.stringify({ text })).byteLength).toBeLessThanOrEqual(
+        RTC_MAX_FRAME_BYTES
+      )
+      const result = reassembler.accept(text)
+      if (text === frames.at(-1)) {
+        expect(result.kind).toBe("message")
+        if (result.kind === "message") expect(reassembler.decode(result)).toBe(message)
+      }
+    }
+  })
+
   it("reassembles a large message in order and bounds each frame", () => {
     const message = JSON.stringify({ value: "x".repeat(100_000) })
     const frames = encodeRtcLogicalMessage(message, "m1")

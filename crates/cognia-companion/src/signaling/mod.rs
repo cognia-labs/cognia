@@ -375,9 +375,8 @@ impl SignalingHub {
         };
         let handle = spawn_client(config, binding.state);
         self.pairing_rooms.lock().insert(room_id.clone(), handle);
-        // Expire with the invitation. The task is cheap to keep until then and
-        // a redeemed invitation cannot be redeemed twice, so there is nothing
-        // to gain from closing earlier.
+        // Registration still needs a challenge and token. The client closes
+        // after flushing the token reply. Unfinished rooms expire here.
         let hub = INSTALLED_HUB.read().as_ref().cloned();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis((expires_at_ms - now).max(0) as u64)).await;

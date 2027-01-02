@@ -25,7 +25,7 @@ export type RelayLane = "signal" | "data"
 export type ClientFrame =
   | { kind: "subscribe"; descriptor: RoomDescriptor; proof: SubscribeProof }
   | { kind: "unsubscribe"; rendezvousId: string }
-  | { kind: "relay"; rendezvousId: string; payload: string; lane?: RelayLane }
+  | { kind: "relay"; rendezvousId: string; payload: string; lane?: RelayLane; frameSeq?: number }
   | { kind: "ping" }
 
 export interface PeerSnapshot {
@@ -52,7 +52,15 @@ export type ServerFrame =
       lane?: RelayLane
     }
   | { kind: "pong" }
-  | { kind: "error"; code: string; message: string }
+  | {
+      kind: "error"
+      code: string
+      message: string
+      retryAfterMs?: number
+      lane?: RelayLane
+      scope?: "room" | "connection" | "frame"
+      frameId?: string
+    }
 
 // ---------------------------------------------------------------------------
 // Application envelope (opaque to the signaling server)
@@ -117,6 +125,8 @@ export interface HelloBody {
    * answers, and the peer then waits for the DataChannel exactly as before.
    */
   relay?: boolean
+  /** Both peers and the rendezvous must opt in before sending binary data. */
+  relayBinaryData?: boolean
   /**
    * D2.1: the sender supports bounded byte-stream multiplexing (`data.mux`)
    * over the Signaling Relay data lane for `cognia.terminal`, `cognia.worker`,

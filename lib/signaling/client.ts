@@ -61,15 +61,25 @@ const OUTBOUND_QUEUE_CAPACITY = 64
  * `RELAY_OUTBOUND_QUEUE`.
  */
 const DATA_OUTBOUND_QUEUE_CAPACITY = 1024
+const INBOUND_MAX_FRAMES = 512
+const INBOUND_MAX_BYTES = 8 * 1024 * 1024
+const INBOUND_MAX_AGE_MS = 15_000
 // Mirrors cognia-services/services/signaling-server/core/src/limits.rs. Data cannot consume
 // the separately budgeted signaling lane, even when a large transfer queues.
-const DATA_RATE_CAPACITY = 256
+const SIGNAL_RATE_CAPACITY = 20
+const SIGNAL_RATE_PER_MS = 10 / 1_000
+const SIGNAL_MAX_FRAME_BYTES = 8 * 1024
+const DATA_MAX_FRAME_BYTES = 64 * 1024
 const DATA_RATE_PER_MS = 64 / 1_000
-const DATA_BYTE_RATE_CAPACITY = 4 * 1024 * 1024
 const DATA_BYTE_RATE_PER_MS = (2 * 1024 * 1024) / 1_000
-const SOCKET_BUFFER_HIGH_WATER = 1024 * 1024
+// The relay meters arrivals. A socket may deliver a quarter second of writes together.
+const DATA_BURST_MARGIN_MS = 250
+const DATA_RATE_CAPACITY = 256 - DATA_RATE_PER_MS * DATA_BURST_MARGIN_MS
+const SOCKET_BUFFER_HIGH_WATER = DATA_BYTE_RATE_PER_MS * DATA_BURST_MARGIN_MS
+const DATA_BYTE_RATE_CAPACITY = 4 * 1024 * 1024 - SOCKET_BUFFER_HIGH_WATER
 const SOCKET_CAPACITY_POLL_MS = 25
 const SOCKET_CAPACITY_TIMEOUT_MS = 15_000
+const UTF8 = new TextEncoder()
 const BINARY_TEXT_DECODER = new TextDecoder()
 
 export type SignalingState =
@@ -83,7 +93,7 @@ export interface SignalingEventMap {
   envelope: { fromRole: PeerRole; envelope: Envelope }
   peerJoined: PeerRole
   peerLeft: PeerRole
-  error: { code: string; message: string }
+  error: Omit<Extract<ServerFrame, { kind: "error" }>, "kind">
 }
 
 export type SignalingListener<K extends keyof SignalingEventMap> = (
@@ -120,8 +130,15 @@ interface QueuedEnvelope {
   proof: SubscribeProof
   peer: PeerCrypto
   signal?: AbortSignal
+  onFrameSent?: (frameId: string) => void
   resolve: () => void
   reject: (error: Error) => void
+}
+
+interface InboundFrame {
+  data: string | Uint8Array | Blob
+  bytes: number
+  receivedAt: number
 }
 
 interface OutboundSession {
@@ -132,14 +149,14 @@ interface OutboundSession {
   active: QueuedEnvelope | null
   running: boolean
   wakeTimer: ReturnType<typeof setTimeout> | null
+  signalTokens: number
   dataTokens: number
   dataByteTokens: number
   lastRefill: number
   blockedSince: number | null
   binarySendTail: Promise<void>
   binaryQueued: number
-  binaryWakeTimer: ReturnType<typeof setTimeout> | null
-  binaryWakeResolve: (() => void) | null
+  budgetWaiters: Map<ReturnType<typeof setTimeout>, () => void>
   cancelled: boolean
 }
 
@@ -181,7 +198,10 @@ export class SignalingClient {
   private destroyed = false
   private rejected = false
   private outboundSession: OutboundSession | null = null
-  private inboundTail: Promise<void> = Promise.resolve()
+  private inbound: InboundFrame[] = []
+  private inboundBytes = 0
+  private inboundProcessingMs = 0
+  private inboundWatchdog: ReturnType<typeof setTimeout> | null = null
   private seenPeerSessions = new Set<string>()
 
   private readonly listeners: {
@@ -218,6 +238,15 @@ export class SignalingClient {
     return this.state
   }
 
+  getInboundStats() {
+    return {
+      frames: this.inbound.length,
+      bytes: this.inboundBytes,
+      oldestAgeMs: this.inbound.length ? performance.now() - this.inbound[0].receivedAt : 0,
+      lastProcessingMs: this.inboundProcessingMs,
+    }
+  }
+
   on<K extends keyof SignalingEventMap>(event: K, listener: SignalingListener<K>): () => void {
     this.listeners[event].add(listener)
     return () => this.listeners[event].delete(listener)
@@ -230,7 +259,12 @@ export class SignalingClient {
   }
 
   /** `signal` revokes a frame that is still queued; one already written is out. */
-  async send(kind: EnvelopeKind, body: unknown, signal?: AbortSignal): Promise<void> {
+  async send(
+    kind: EnvelopeKind,
+    body: unknown,
+    signal?: AbortSignal,
+    onFrameSent?: (frameId: string) => void
+  ): Promise<void> {
     const socket = this.ws
     const session = this.outboundSession
     const proof = this.ownProof
@@ -260,7 +294,7 @@ export class SignalingClient {
       })
     }
     return new Promise<void>((resolve, reject) => {
-      queue.push({ kind, body, proof, peer, signal, resolve, reject })
+      queue.push({ kind, body, proof, peer, signal, onFrameSent, resolve, reject })
       this.wakeOutbound(session)
     })
   }
@@ -279,7 +313,13 @@ export class SignalingClient {
     try {
       while (this.outboundSession === session && (session.signal.length || session.data.length)) {
         const now = performance.now()
-        this.refillDataBuckets(session, now)
+        this.refillBuckets(session, now)
+        // Preserve a heartbeat slot and let handshakes pass a burst of ICE.
+        const signalIndex =
+          session.signalTokens >= 3 && session.signal.length
+            ? 0
+            : session.signal.findIndex((item) => item.kind !== "rtc:ice")
+        const canSignal = signalIndex >= 0 && session.signalTokens >= 2
         let delay = 0
         if (session.socket.bufferedAmount > SOCKET_BUFFER_HIGH_WATER) {
           session.blockedSince ??= now
@@ -290,8 +330,18 @@ export class SignalingClient {
           delay = SOCKET_CAPACITY_POLL_MS
         } else {
           session.blockedSince = null
-          if (!session.signal.length && session.dataTokens < 1) {
-            delay = Math.ceil((1 - session.dataTokens) / DATA_RATE_PER_MS)
+          if (!canSignal) {
+            const signalDelay = session.signal.length
+              ? ((signalIndex < 0 ? 3 : 2) - session.signalTokens) / SIGNAL_RATE_PER_MS
+              : Infinity
+            // Leave room for one full frame before allocating a signed sequence.
+            const dataDelay = session.data.length
+              ? Math.max(
+                  (1 - session.dataTokens) / DATA_RATE_PER_MS,
+                  (DATA_MAX_FRAME_BYTES - session.dataByteTokens) / DATA_BYTE_RATE_PER_MS
+                )
+              : Infinity
+            delay = Math.ceil(Math.min(signalDelay, dataDelay))
           }
         }
         if (delay > 0) {
@@ -303,13 +353,12 @@ export class SignalingClient {
         }
         // Pick before allocating the signed sequence: priority must never
         // reorder envelopes after signing or the peer rejects them as replay.
-        const item = session.signal.shift() ?? session.data.shift()!
+        const item = canSignal ? session.signal.splice(signalIndex, 1)[0] : session.data.shift()!
         if (item.signal?.aborted) {
           item.reject(revokedError())
           continue
         }
         session.active = item
-        if (relayLaneFor(item.kind) === "data") session.dataTokens--
         try {
           if (this.peerCrypto !== item.peer || this.ownProof !== item.proof) {
             throw new Error("signaling: authenticated peer changed before send")
@@ -325,6 +374,21 @@ export class SignalingClient {
             signingPrivateKey: this.opts.signingPrivateKey,
             encryptionKey: item.peer.outboundKey,
           })
+          const lane = relayLaneFor(item.kind)
+          const frame: ClientFrame = {
+            kind: "relay",
+            rendezvousId: this.opts.descriptor.roomId,
+            payload: JSON.stringify(envelope),
+            ...(lane === "data" ? { lane, frameSeq: envelope.seq } : {}),
+          }
+          const wireText = JSON.stringify(frame)
+          const wireBytes = UTF8.encode(wireText).byteLength
+          if (wireBytes > (lane === "data" ? DATA_MAX_FRAME_BYTES : SIGNAL_MAX_FRAME_BYTES)) {
+            throw new Error("signaling: frame_too_large")
+          }
+          if (lane === "data") {
+            await this.waitForDataBudget(session, session.socket, item.peer, wireBytes)
+          }
           if (
             this.outboundSession !== session ||
             this.peerCrypto !== item.peer ||
@@ -332,18 +396,10 @@ export class SignalingClient {
           ) {
             throw new Error("signaling: connection changed before send")
           }
-          const lane = relayLaneFor(item.kind)
-          const frame: ClientFrame = {
-            kind: "relay",
-            rendezvousId: this.opts.descriptor.roomId,
-            payload: JSON.stringify(envelope),
-            ...(lane === "data" ? { lane } : {}),
-          }
-          const wireText = JSON.stringify(frame)
-          if (lane === "data") {
-            session.dataByteTokens = Math.max(0, session.dataByteTokens - wireText.length)
-          }
+          if (item.signal?.aborted) throw revokedError()
+          if (lane === "signal") session.signalTokens--
           session.socket.send(wireText)
+          if (lane === "data") item.onFrameSent?.(`j${envelope.seq}`)
           item.resolve()
         } catch (error) {
           item.reject(error instanceof Error ? error : new Error(String(error)))
@@ -356,9 +412,13 @@ export class SignalingClient {
     }
   }
 
-  private refillDataBuckets(session: OutboundSession, now: number): void {
+  private refillBuckets(session: OutboundSession, now: number): void {
     const elapsed = Math.max(0, now - session.lastRefill)
     if (elapsed > 0) {
+      session.signalTokens = Math.min(
+        SIGNAL_RATE_CAPACITY,
+        session.signalTokens + elapsed * SIGNAL_RATE_PER_MS
+      )
       session.dataTokens = Math.min(
         DATA_RATE_CAPACITY,
         session.dataTokens + elapsed * DATA_RATE_PER_MS
@@ -377,13 +437,11 @@ export class SignalingClient {
     this.outboundSession = null
     session.cancelled = true
     if (session.wakeTimer !== null) this.opts.scheduler.clearTimeout(session.wakeTimer)
-    if (session.binaryWakeTimer !== null) {
-      this.opts.scheduler.clearTimeout(session.binaryWakeTimer)
-      session.binaryWakeTimer = null
+    for (const [timer, resolve] of session.budgetWaiters) {
+      this.opts.scheduler.clearTimeout(timer)
+      resolve()
     }
-    const binaryWakeResolve = session.binaryWakeResolve
-    session.binaryWakeResolve = null
-    binaryWakeResolve?.()
+    session.budgetWaiters.clear()
     const error = new Error("signaling: connection changed before send")
     session.active?.reject(error)
     for (const item of [...session.signal, ...session.data]) item.reject(error)
@@ -404,16 +462,15 @@ export class SignalingClient {
   private sleepSessionMs(session: OutboundSession, ms: number): Promise<void> {
     if (session.cancelled) return Promise.resolve()
     return new Promise((resolve) => {
-      session.binaryWakeResolve = resolve
-      session.binaryWakeTimer = this.opts.scheduler.setTimeout(() => {
-        session.binaryWakeTimer = null
-        session.binaryWakeResolve = null
+      const timer = this.opts.scheduler.setTimeout(() => {
+        session.budgetWaiters.delete(timer)
         resolve()
       }, ms)
+      session.budgetWaiters.set(timer, resolve)
     })
   }
 
-  private async waitForBinaryBudget(
+  private async waitForDataBudget(
     session: OutboundSession,
     socket: WebSocket,
     peer: PeerCrypto,
@@ -428,12 +485,12 @@ export class SignalingClient {
       socket.readyState === WebSocket.OPEN
     ) {
       const now = performance.now()
-      this.refillDataBuckets(session, now)
+      this.refillBuckets(session, now)
       if (socket.bufferedAmount > SOCKET_BUFFER_HIGH_WATER) {
         blockedSince ??= now
         if (now - blockedSince >= SOCKET_CAPACITY_TIMEOUT_MS) {
           this.failSocket("outbound_backpressure_timeout")
-          throw new Error("signaling: outbound binary backpressure timeout")
+          throw new Error("signaling: outbound data backpressure timeout")
         }
         await this.sleepSessionMs(session, SOCKET_CAPACITY_POLL_MS)
         continue
@@ -465,7 +522,11 @@ export class SignalingClient {
   sendBinaryData(
     kind: BinaryDataKind,
     payload: Uint8Array,
-    options: { allowCompression?: boolean; signal?: AbortSignal } = {}
+    options: {
+      allowCompression?: boolean
+      signal?: AbortSignal
+      onFrameSent?: (frameId: string) => void
+    } = {}
   ): Promise<void> {
     const session = this.outboundSession
     const socket = this.ws
@@ -518,7 +579,7 @@ export class SignalingClient {
           material: peer.outboundData,
           allowCompression: options.allowCompression,
         })
-        await this.waitForBinaryBudget(session, socket, peer, wire.byteLength)
+        await this.waitForDataBudget(session, socket, peer, wire.byteLength)
         if (
           session.cancelled ||
           this.outboundSession !== session ||
@@ -532,6 +593,7 @@ export class SignalingClient {
         // allocated one may stay unused.
         if (options.signal?.aborted) throw revokedError()
         socket.send(wire)
+        options.onFrameSent?.(`b${seq}`)
       } finally {
         session.binaryQueued = Math.max(0, session.binaryQueued - 1)
       }
@@ -559,7 +621,7 @@ export class SignalingClient {
   private openSocket(): void {
     if (this.destroyed) return
     this.resetSessionCrypto()
-    this.inboundTail = Promise.resolve()
+    this.clearInbound()
     this.setState(this.reconnectAttempt > 0 ? "reconnecting" : "connecting")
     const socket = this.opts.webSocketFactory(this.connectUrl())
     try {
@@ -576,14 +638,14 @@ export class SignalingClient {
       active: null,
       running: false,
       wakeTimer: null,
+      signalTokens: SIGNAL_RATE_CAPACITY,
       dataTokens: DATA_RATE_CAPACITY,
       dataByteTokens: DATA_BYTE_RATE_CAPACITY,
       lastRefill: performance.now(),
       blockedSince: null,
       binarySendTail: Promise.resolve(),
       binaryQueued: 0,
-      binaryWakeTimer: null,
-      binaryWakeResolve: null,
+      budgetWaiters: new Map(),
       cancelled: false,
     }
     this.armDeadline(CONNECT_DEADLINE_MS, "connect_timeout")
@@ -593,51 +655,38 @@ export class SignalingClient {
       this.armDeadline(SUBSCRIBE_DEADLINE_MS, "challenge_timeout")
     }
     socket.onmessage = (event: MessageEvent) => {
-      if (this.ws !== socket) return
+      if (this.ws !== socket || socket.readyState !== WebSocket.OPEN) return
       const raw = event.data
-      if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
-        const bytes =
-          raw instanceof ArrayBuffer
-            ? new Uint8Array(raw)
-            : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
-        this.inboundTail = this.inboundTail
-          .then(async () => {
-            if (this.ws === socket) await this.handleBinary(socket, bytes)
-          })
-          .catch((error) => {
-            this.emit("error", {
-              code: "frame_processing",
-              message: error instanceof Error ? error.message : String(error),
-            })
-          })
+      // Both servers send this exact keepalive. It has no ordering dependency on peer data.
+      if (raw === '{"kind":"pong"}') {
+        this.clearPongDeadline()
         return
       }
-      if (typeof Blob !== "undefined" && raw instanceof Blob) {
-        this.inboundTail = this.inboundTail
-          .then(async () => {
-            if (this.ws !== socket) return
-            const buf = await raw.arrayBuffer()
-            if (this.ws === socket) await this.handleBinary(socket, new Uint8Array(buf))
-          })
-          .catch((error) => {
-            this.emit("error", {
-              code: "frame_processing",
-              message: error instanceof Error ? error.message : String(error),
-            })
-          })
+      let data: InboundFrame["data"]
+      if (raw instanceof ArrayBuffer) data = new Uint8Array(raw)
+      else if (ArrayBuffer.isView(raw))
+        data = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+      else if (typeof Blob !== "undefined" && raw instanceof Blob) data = raw
+      else data = String(raw)
+      const bytes =
+        typeof data === "string"
+          ? UTF8.encode(data).byteLength
+          : data instanceof Uint8Array
+            ? data.byteLength
+            : data.size
+      if (
+        this.inbound.length >= INBOUND_MAX_FRAMES ||
+        this.inboundBytes + bytes > INBOUND_MAX_BYTES
+      ) {
+        this.failSocket("inbound_queue_overflow")
         return
       }
-      const text = String(raw)
-      this.inboundTail = this.inboundTail
-        .then(async () => {
-          if (this.ws === socket) await this.handleRaw(socket, text)
-        })
-        .catch((error) => {
-          this.emit("error", {
-            code: "frame_processing",
-            message: error instanceof Error ? error.message : String(error),
-          })
-        })
+      this.inboundBytes += bytes
+      this.inbound.push({ data, bytes, receivedAt: performance.now() })
+      if (this.inbound.length === 1) {
+        this.watchInbound(socket)
+        void this.drainInbound(socket)
+      }
     }
     socket.onerror = () => {
       // onclose owns recovery.
@@ -645,10 +694,60 @@ export class SignalingClient {
     socket.onclose = () => {
       if (this.ws !== socket) return
       this.ws = null
+      this.clearInbound()
       this.cancelOutbound(socket)
       this.clearConnectionTimers()
       this.resetSessionCrypto()
       if (!this.destroyed && !this.rejected) this.scheduleReconnect()
+    }
+  }
+
+  private clearInbound(): void {
+    if (this.inboundWatchdog !== null) this.opts.scheduler.clearTimeout(this.inboundWatchdog)
+    this.inboundWatchdog = null
+    this.inbound.length = 0
+    this.inboundBytes = 0
+    this.inboundProcessingMs = 0
+  }
+
+  private watchInbound(socket: WebSocket): void {
+    const remaining = INBOUND_MAX_AGE_MS - this.getInboundStats().oldestAgeMs
+    if (remaining <= 0) {
+      this.failSocket("inbound_queue_timeout")
+      return
+    }
+    this.inboundWatchdog = this.opts.scheduler.setTimeout(() => {
+      this.inboundWatchdog = null
+      if (this.ws === socket && this.inbound.length) this.watchInbound(socket)
+    }, Math.ceil(remaining))
+  }
+
+  private async drainInbound(socket: WebSocket): Promise<void> {
+    while (this.ws === socket && socket.readyState === WebSocket.OPEN && this.inbound.length) {
+      const { data, bytes } = this.inbound[0]
+      const started = performance.now()
+      try {
+        if (typeof data === "string") await this.handleRaw(socket, data)
+        else {
+          const wire = data instanceof Uint8Array ? data : new Uint8Array(await data.arrayBuffer())
+          if (this.ws === socket) await this.handleBinary(socket, wire)
+        }
+      } catch (error) {
+        if (this.ws === socket) {
+          this.emit("error", {
+            code: "frame_processing",
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+      if (this.ws !== socket) return
+      this.inboundProcessingMs = performance.now() - started
+      this.inbound.shift()
+      this.inboundBytes -= bytes
+    }
+    if (this.ws === socket && this.inboundWatchdog !== null) {
+      this.opts.scheduler.clearTimeout(this.inboundWatchdog)
+      this.inboundWatchdog = null
     }
   }
 
@@ -693,7 +792,14 @@ export class SignalingClient {
         this.clearPongDeadline()
         break
       case "error":
-        this.emit("error", { code: frame.code, message: frame.message })
+        this.emit("error", {
+          code: frame.code,
+          message: frame.message,
+          retryAfterMs: frame.retryAfterMs,
+          lane: frame.lane,
+          scope: frame.scope,
+          frameId: frame.frameId,
+        })
         if (TERMINAL_ERROR_CODES.has(frame.code)) this.reject()
         break
     }
@@ -726,6 +832,10 @@ export class SignalingClient {
         proof,
       }
       socket.send(JSON.stringify(subscribe))
+      if (this.outboundSession?.socket === socket) {
+        this.refillBuckets(this.outboundSession, performance.now())
+        this.outboundSession.signalTokens--
+      }
       this.armDeadline(SUBSCRIBE_DEADLINE_MS, "subscribe_timeout")
     } catch (error) {
       this.emit("error", {
@@ -997,6 +1107,7 @@ export class SignalingClient {
       socket.close()
     } catch {
       if (this.ws === socket) this.ws = null
+      this.clearInbound()
       this.cancelOutbound(socket)
       this.scheduleReconnect()
     }
@@ -1005,6 +1116,7 @@ export class SignalingClient {
   private closeSocket(): void {
     const socket = this.ws
     this.ws = null
+    this.clearInbound()
     this.cancelOutbound(socket)
     this.resetSessionCrypto()
     if (socket) {
@@ -1044,6 +1156,10 @@ export class SignalingClient {
     this.cancelPing()
     const ping = () => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+      if (this.outboundSession) {
+        this.refillBuckets(this.outboundSession, performance.now())
+        this.outboundSession.signalTokens--
+      }
       this.ws.send(JSON.stringify({ kind: "ping" } satisfies ClientFrame))
       this.clearPongDeadline()
       this.pongTimer = this.opts.scheduler.setTimeout(() => {

@@ -7,6 +7,22 @@ import {
   startTunnel,
   type TauriInvoker,
 } from "./tunnel-resolver"
+import { isTauri } from "@/lib/platform/detect"
+
+const localCall = jest.fn()
+jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => false) }))
+jest.mock("@/lib/tauri/transport-instance", () => ({
+  localTransport: { call: (...args: unknown[]) => localCall(...args) },
+}))
+
+it("probes the tunnel on the local desktop only, even with a remote Host", async () => {
+  expect(await probeTunnel()).toBeNull()
+  expect(localCall).not.toHaveBeenCalled()
+  jest.mocked(isTauri).mockReturnValueOnce(true)
+  localCall.mockResolvedValueOnce({ installed: true })
+  expect(await probeTunnel()).toEqual({ installed: true })
+  expect(localCall).toHaveBeenCalledWith("companion_tunnel_probe", undefined)
+})
 
 function makeInvoker(responses: Record<string, unknown>): () => Promise<TauriInvoker | null> {
   return async () => ({

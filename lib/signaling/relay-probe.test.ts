@@ -8,16 +8,18 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("relayHealthUrl", () => {
-  it("turns the wss signaling endpoint into the https health endpoint at the root", () => {
+  it("turns the wss signaling endpoint into the https health endpoint under the signaling route", () => {
     expect(relayHealthUrl("wss://signaling.cognia.cn/signaling")).toBe(
-      "https://signaling.cognia.cn/healthz"
+      "https://signaling.cognia.cn/signaling/healthz"
     )
     expect(relayHealthUrl("wss://signaling.cognia.cn/signaling?rid=x#y")).toBe(
-      "https://signaling.cognia.cn/healthz"
+      "https://signaling.cognia.cn/signaling/healthz"
     )
-    expect(relayHealthUrl("ws://127.0.0.1:7892/signaling")).toBe("http://127.0.0.1:7892/healthz")
+    expect(relayHealthUrl("ws://127.0.0.1:7892/signaling")).toBe(
+      "http://127.0.0.1:7892/signaling/healthz"
+    )
     expect(relayHealthUrl("  https://relay.example/signaling ")).toBe(
-      "https://relay.example/healthz"
+      "https://relay.example/signaling/healthz"
     )
   })
 
@@ -76,7 +78,7 @@ describe("classifyHealthz", () => {
 describe("probeRelay", () => {
   it("fetches the health URL with no credentials and reports latency", async () => {
     const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("https://signaling.cognia.cn/healthz")
+      expect(String(input)).toBe("https://signaling.cognia.cn/signaling/healthz")
       expect(init?.credentials).toBe("omit")
       return jsonResponse({
         ok: true,
@@ -91,9 +93,25 @@ describe("probeRelay", () => {
       now: () => (tick += 40),
     })
     expect(result.state).toBe("ready")
-    expect(result.healthUrl).toBe("https://signaling.cognia.cn/healthz")
+    expect(result.healthUrl).toBe("https://signaling.cognia.cn/signaling/healthz")
     expect(result.latencyMs).toBe(40)
     expect(result.backend).toBe("axum")
+  })
+
+  it("retries the legacy root endpoint when the relay lacks a scoped health route", async () => {
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({}, 404))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: true,
+          version: "1",
+          capabilities: { relayDataLane: true, lanes: ["signal", "data"] },
+        })
+      )
+    const result = await probeRelay("wss://local.example/signaling", { fetchImpl })
+    expect(result.healthUrl).toBe("https://local.example/healthz")
+    expect(result.state).toBe("ready")
   })
 
   it("reports an invalid URL without fetching", async () => {
@@ -137,7 +155,7 @@ describe("probeRelay", () => {
       throw new TypeError("Failed to fetch")
     })
     const opaqueOk = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("https://signaling.cognia.cn/healthz")
+      expect(String(input)).toBe("https://signaling.cognia.cn/signaling/healthz")
       expect(init?.mode).toBe("no-cors")
       return new Response("", { status: 200 })
     })

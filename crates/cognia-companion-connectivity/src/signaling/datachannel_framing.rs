@@ -254,11 +254,18 @@ impl ChunkReassembler {
 }
 
 pub fn encode_message(bytes: &[u8], message_id: &str) -> Result<Vec<Vec<u8>>, &'static str> {
-    if bytes.len() > MAX_MESSAGE_BYTES {
-        return Err("rtc_message_too_large");
-    }
     if bytes.len() <= MAX_FRAME_BYTES {
         return Ok(vec![bytes.to_vec()]);
+    }
+    encode_chunked_message(bytes, message_id)
+}
+
+pub fn encode_chunked_message(
+    bytes: &[u8],
+    message_id: &str,
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    if bytes.is_empty() || bytes.len() > MAX_MESSAGE_BYTES {
+        return Err("rtc_message_too_large");
     }
     let total_chunks = bytes.len().div_ceil(CHUNK_DATA_BYTES);
     let mut frames = vec![serde_json::to_vec(&ChunkFrame::Start {

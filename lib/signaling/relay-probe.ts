@@ -1,7 +1,7 @@
 /**
  * Ask the rendezvous ("Cognia Cloud", ADR-0170) what it is.
  *
- * `GET /healthz` on the signaling host is public liveness. Since ADR-0170 it
+ * `GET /signaling/healthz` on the signaling host is public liveness. Since ADR-0170 it
  * carries a `capabilities` block naming the lanes the deployment serves, so
  * a client can tell three things apart that all used to look like "the relay
  * is on": the rendezvous answers and carries the application data lane, the
@@ -117,7 +117,7 @@ export async function probeRelay(
   signalingUrl: string,
   opts: ProbeRelayOptions = {}
 ): Promise<RelayProbeResult> {
-  const healthUrl = relayHealthUrl(signalingUrl)
+  let healthUrl = relayHealthUrl(signalingUrl)
   if (!healthUrl) return { state: "invalid-url", healthUrl: null }
   const fetchImpl = opts.fetchImpl ?? createPlatformFetch()
   const now = opts.now ?? (() => Date.now())
@@ -128,13 +128,19 @@ export async function probeRelay(
   opts.signal?.addEventListener("abort", onOuterAbort, { once: true })
   const started = now()
   try {
-    const response = await fetchImpl(healthUrl, {
-      method: "GET",
-      cache: "no-store",
-      credentials: "omit",
-      headers: { accept: "application/json" },
-      signal: controller.signal,
-    })
+    const request = (url: string) =>
+      fetchImpl(url, {
+        method: "GET",
+        cache: "no-store",
+        credentials: "omit",
+        headers: { accept: "application/json" },
+        signal: controller.signal,
+      })
+    let response = await request(healthUrl)
+    if (response.status === 404) {
+      healthUrl = new URL("/healthz", healthUrl).href
+      response = await request(healthUrl)
+    }
     const latencyMs = Math.max(0, now() - started)
     if (!response.ok) {
       return {

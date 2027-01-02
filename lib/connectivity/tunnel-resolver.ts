@@ -42,9 +42,8 @@ export interface TauriInvoker {
 export const defaultTauriInvoker: () => Promise<TauriInvoker | null> = async () => {
   try {
     if (!isTauri()) return null
-    const moduleId = "@tauri-apps/api/core"
-    const mod = (await import(/* webpackIgnore: true */ moduleId)) as TauriInvoker
-    return mod
+    const { localTransport } = await import("@/lib/tauri/transport-instance")
+    return { invoke: (cmd, args) => localTransport.call(cmd, args) }
   } catch {
     return null
   }

@@ -135,25 +135,6 @@ impl DataCarrier {
         self.peer.read().await.is_some() || self.relay_open()
     }
 
-    /// Payload bytes per binary-resource chunk for whichever path a send
-    /// would take right now. The dispatcher announces `totalChunks` before
-    /// sending, so it must ask the carrier rather than assume the DataChannel
-    /// figure.
-    pub async fn binary_chunk_bytes(&self) -> usize {
-        if self.peer_channel_open().await {
-            BINARY_RESOURCE_CHUNK_BYTES
-        } else {
-            RELAY_BINARY_RESOURCE_CHUNK_BYTES
-        }
-    }
-
-    async fn peer_channel_open(&self) -> bool {
-        match self.peer.read().await.as_ref() {
-            Some(peer) => peer.channel_open().await,
-            None => false,
-        }
-    }
-
     /// Send one logical message (JSON RPC response, event, control frame).
     /// Chunked by the same `datachannel_framing` rules on both paths, so the
     /// peer's single reassembler handles either. Chunked messages take turns;
@@ -173,20 +154,23 @@ impl DataCarrier {
         self.send_relay_message(bytes).await
     }
 
-    /// Send a media resource as raw bounded chunks. `request_id` must be a
-    /// UUID string (the framing rejects anything else).
+    /// Keep the resource header and every chunk on one ordered channel.
     pub async fn send_binary_resource(
         &self,
         request_id: &str,
+        header: String,
         bytes: &[u8],
     ) -> Result<(), PeerSendError> {
+        if header.len() > MAX_FRAME_BYTES {
+            return Err(PeerSendError::Webrtc("resource header too large".into()));
+        }
         let peer = self.peer.read().await.clone();
         if let Some(peer) = peer {
-            match peer.send_binary_resource(request_id, bytes).await {
-                Err(PeerSendError::ChannelClosed) if self.relay_data_usable() => {}
-                other => return other,
+            if peer.channel_open().await {
+                return peer.send_binary_resource(request_id, header, bytes).await;
             }
         }
+        self.send_relay_message(header.into_bytes()).await?;
         let Some(tx) = self.relay_tx.as_ref().filter(|_| self.relay_data_usable()) else {
             return Err(PeerSendError::ChannelClosed);
         };
@@ -311,21 +295,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relay_binary_resource_uses_the_smaller_chunk_and_the_512_ceiling() {
+    async fn relay_binary_resource_stays_under_the_512_chunk_ceiling() {
         let (tx, mut rx) = mpsc::channel(RELAY_OUTBOUND_QUEUE);
         let carrier = DataCarrier::with_relay(tx);
-        assert_eq!(
-            carrier.binary_chunk_bytes().await,
-            RELAY_BINARY_RESOURCE_CHUNK_BYTES
-        );
         // The dispatcher's 10 MiB ceiling must fit the peer's 512-chunk cap.
         assert!((10 * 1024 * 1024usize).div_ceil(RELAY_BINARY_RESOURCE_CHUNK_BYTES) <= 512);
         let id = uuid::Uuid::new_v4().to_string();
         let bytes = vec![7u8; RELAY_BINARY_RESOURCE_CHUNK_BYTES * 2 + 1];
         carrier
-            .send_binary_resource(&id, &bytes)
+            .send_binary_resource(&id, "header".into(), &bytes)
             .await
             .expect("send");
+        assert_eq!(rx.try_recv(), Ok(RelayFrame::Text(b"header".to_vec())));
         let mut count = 0;
         while let Ok(frame) = rx.try_recv() {
             assert!(matches!(frame, RelayFrame::Binary(_)));

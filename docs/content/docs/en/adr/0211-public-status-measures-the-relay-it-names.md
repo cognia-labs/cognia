@@ -122,3 +122,10 @@ keeps building the page from the app commit in `integrations/cognia-next.json`.
 - Live protocol evidence: `pnpm -C services/status-server/probe test:live`.
 - Static distribution: `node scripts/build/build-status-site.mjs` after `pnpm build`.
 - Artifact: `node --test scripts/ci/publish-status-site.test.mjs`.
+
+## 2027-01-01 verification boundaries
+
+The HTTP check uses `/signaling/healthz` on shared domains. Each protocol run
+creates a fresh room and relay budget. The v1 data check measures JSON echo.
+The release smoke in `scripts/smoke/signaling-client.ts` separately verifies
+mutual binary negotiation, two-way application delivery and JSON fallback.

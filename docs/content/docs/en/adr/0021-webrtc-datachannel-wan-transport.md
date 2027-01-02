@@ -112,9 +112,10 @@ snapshot/read RPCs before advancing their cursor.
 ## Resource and operational boundaries
 
 Axum and Worker enforce bounded frames, token-bucket rate limits, role
-cardinality, session replacement, and a 45-second socket lease. Axum uses
-bounded peer queues and evicts slow consumers. Worker state lives in
-hibernatable WebSocket attachments and is checked by Durable Object alarms.
+cardinality and session replacement. Axum uses a 45-second socket lease,
+bounded peer queues and slow-consumer eviction. The Worker checks its
+90-second lease every 60 seconds using socket attachments and the latest
+automatic pong time.
 
 TURN credentials are short lived, refreshed before expiry, and generation
 guarded so an obsolete async result cannot overwrite newer configuration.
