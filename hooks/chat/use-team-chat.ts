@@ -53,16 +53,24 @@ import {
 } from "@/lib/chat/room/runner-host"
 import type { RoomRunner } from "@/lib/chat/room/runner"
 import { withMetadata } from "@/lib/chat/room/runner"
-import { roomSendRefusalOf, sendRoomTurn, stopRoomTurn } from "@/lib/companion/room-send-client"
+import {
+  onRoomTurnSettled,
+  roomSendRefusalOf,
+  sendRoomTurn,
+  stopRoomTurn,
+  type RoomSendRequest,
+  type RoomSendResult,
+} from "@/lib/companion/room-send-client"
 import { maybeDrainSteer } from "@/lib/chat/steer-runtime"
 import type { FollowUpIntent } from "@/lib/chat/steer"
-import { useChatStore } from "@/stores/chat"
+import { selectComposerEphemeralSkillIds, useChatStore } from "@/stores/chat"
 import { isCompanionShell } from "@/lib/chat/room/shell"
 import { isTauri } from "@/lib/tauri"
 import { isCapacitor } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { loggers } from "@cognia/logging"
 import { putBackOnStop } from "./stop-put-back"
+import { canSendRoomTurn } from "./use-chat-runtime-gate"
 
 const chatLog = loggers.chat
 
@@ -106,21 +114,61 @@ export interface TeamSendOptions {
  */
 type TeamSendFn = (content: SendContent, opts?: TeamSendOptions) => Promise<boolean>
 
+function captureRoomSkills(sessionId: string) {
+  const ids = selectComposerEphemeralSkillIds(useChatStore.getState(), sessionId)
+  if (!ids.length) return
+  const held = new Set(ids)
+  let previous = ids
+  const unsubscribe = useChatStore.subscribe((state) => {
+    const current = selectComposerEphemeralSkillIds(state, sessionId)
+    if (current === previous) return
+    previous = current
+    for (const id of held) if (!current.includes(id)) held.delete(id)
+  })
+  return {
+    ids: [...ids],
+    unsubscribe,
+    accept() {
+      unsubscribe()
+      if (held.size === 0) return
+      const state = useChatStore.getState()
+      const current = selectComposerEphemeralSkillIds(state, sessionId)
+      state.setEphemeralSkillIds(
+        current.filter((id) => !held.has(id)),
+        sessionId
+      )
+    },
+  }
+}
+
+function checkRoomAdmission(
+  result: RoomSendResult,
+  pending: ReturnType<CompanionRoomProjector["markSending"]>
+) {
+  if (!result.accepted) throw new Error("room_send was not accepted")
+  if (result.replyExpected === false || result.settlementUnavailable) pending.finish()
+  else if (result.settlementId) pending.watch(result.settlementId)
+}
+
 /**
- * A companion's `room_send` (a send, a regenerate or an edit) failed: the room
- * goes idle again and says why. A host's refusal (a shared room, a session
- * that is no team room) keeps its own code instead of reading as a fault.
+ * A host's refusal (a shared room, a session that is no team room) keeps its
+ * own code instead of reading as a fault.
  */
-function reportRoomSendFailure(sessionId: string, err: unknown): void {
+function reportRoomSendFailure(
+  sessionId: string,
+  err: unknown,
+  finishPending: () => boolean
+): void {
+  if (!finishPending()) return
   const refusal = roomSendRefusalOf(err)
-  useChatStore.getState().setSessionStatus(sessionId, "idle")
   useChatStore
     .getState()
     .setSessionDiagnostic(
       sessionId,
       refusal
         ? createDiagnostic(refusal, { source: "agent-team", meta: { sessionId } })
-        : toDiagnostic(err, { source: "agent-team", meta: { sessionId } })
+        : toDiagnostic(err, { source: "agent-team", meta: { sessionId } }),
+      { preserveTurnOutcome: true }
     )
 }
 
@@ -145,6 +193,9 @@ export function useTeamChat() {
     let unlisten: UnlistenFn | null = null
     let cancelled = false
     const { runner, projector } = engine
+    const stopSettlements = projector
+      ? onRoomTurnSettled((frame) => projector.handleSettlement(frame))
+      : undefined
 
     onClaudeMessage((evt) => (projector ? projector.handleEvent(evt) : runner.handleEvent(evt)))
       .then((u) => {
@@ -157,6 +208,7 @@ export function useTeamChat() {
 
     return () => {
       cancelled = true
+      stopSettlements?.()
       unlisten?.()
     }
   }, [engine])
@@ -169,9 +221,13 @@ export function useTeamChat() {
    * retry would otherwise leave a second bubble behind the first.
    */
   const sendViaHost = useCallback(
-    async (sessionId: string, content: SendContent, opts?: TeamSendOptions) => {
+    async (
+      sessionId: string,
+      content: SendContent,
+      opts?: TeamSendOptions & Pick<RoomSendRequest, "ephemeralSkillIds">
+    ) => {
       const projector = engine.projector
-      if (!projector) return false
+      if (!projector || !canSendRoomTurn()) return false
       let optimisticId: string | null = null
       if (!opts?.skipPersistUserTurn && !opts?.steerDrain) {
         const optimistic = withMetadata(
@@ -193,7 +249,7 @@ export function useTeamChat() {
         const before = useChatStore.getState().sessions[sessionId]?.messages ?? []
         useChatStore.getState().replaceSessionMessages(sessionId, [...before, optimistic])
       }
-      projector.markSending(sessionId)
+      const pending = projector.markSending(sessionId)
       try {
         const result = await sendRoomTurn({
           sessionId,
@@ -205,12 +261,13 @@ export function useTeamChat() {
           ...(opts?.targetMemberIds && opts.targetMemberIds.length > 0
             ? { targetMemberIds: [...opts.targetMemberIds] }
             : {}),
+          ...(opts?.ephemeralSkillIds?.length ? { ephemeralSkillIds: opts.ephemeralSkillIds } : {}),
           ...(opts?.promptPreamble ? { promptPreamble: opts.promptPreamble } : {}),
           ...(opts?.citations && opts.citations.length > 0
             ? { citations: [...opts.citations] }
             : {}),
         })
-        if (!result.accepted) throw new Error("room_send was not accepted")
+        checkRoomAdmission(result, pending)
         return true
       } catch (err) {
         if (optimisticId) {
@@ -223,7 +280,7 @@ export function useTeamChat() {
             )
           }
         }
-        reportRoomSendFailure(sessionId, err)
+        reportRoomSendFailure(sessionId, err, pending.finish)
         return false
       }
     },
@@ -243,6 +300,7 @@ export function useTeamChat() {
         useChatStore.getState().setError(tInlineErr("noSession"))
         return false
       }
+      if (!canSendRoomTurn()) return false
       if (opts?.turnRoute) {
         // Same code and reason the direct controller uses for a route into a
         // conversation that cannot take one; nothing is written to the room.
@@ -259,27 +317,35 @@ export function useTeamChat() {
         return false
       }
       const { turnRoute: _route, ...roomOpts } = opts ?? {}
-      if (engine.projector) return sendViaHost(sessionId, content, roomOpts)
+      const skills =
+        roomOpts.steerDrain || roomOpts.skipPersistUserTurn
+          ? undefined
+          : captureRoomSkills(sessionId)
+      const turn = skills ? { ...roomOpts, ephemeralSkillIds: skills.ids } : roomOpts
       // The runner resolves when the turn is over, refused or not: a refusal
       // (the concurrency cap, a session that is no local team room, a missing
       // team) only writes a diagnostic. Its admission callback is the one word
       // on whether the room took the turn — the same signal `room_send`
       // answers a companion with.
       let accepted = false
+      const onAccepted = () => {
+        accepted = true
+        skills?.accept()
+      }
       try {
-        await engine.runner.send(content, {
-          ...roomOpts,
-          sessionId,
-          onAccepted: () => {
-            accepted = true
-          },
-        })
+        if (engine.projector) {
+          if (await sendViaHost(sessionId, content, turn)) onAccepted()
+        } else {
+          await engine.runner.send(content, { ...turn, sessionId, onAccepted })
+        }
       } catch (err) {
         // Before admission nothing reached the room and the caller hears why.
         // After it the user's turn is in the room, and the runner has already
         // put the failure on the room as a diagnostic.
         if (!accepted) throw err
         chatLog.error("team turn failed after admission", err)
+      } finally {
+        if (!accepted) skills?.unsubscribe()
       }
       return accepted
     },
@@ -303,6 +369,9 @@ export function useTeamChat() {
             ...(references?.targetMemberIds?.length
               ? { targetMemberIds: references.targetMemberIds }
               : {}),
+            ...(references?.ephemeralSkillIds?.length
+              ? { ephemeralSkillIds: references.ephemeralSkillIds }
+              : {}),
           }),
         true
       )
@@ -314,7 +383,7 @@ export function useTeamChat() {
   const flushSteer = useCallback(
     (targetSessionId?: string) => {
       const sessionId = targetSessionId ?? useChatStore.getState().activeSessionId
-      if (!sessionId) return
+      if (!sessionId || !canSendRoomTurn()) return
       if (engine.projector) {
         drainSteerInto(sessionId)
         return
@@ -360,7 +429,7 @@ export function useTeamChat() {
   const interruptAndSteer = useCallback(
     async (targetSessionId?: string) => {
       const sessionId = targetSessionId ?? useChatStore.getState().activeSessionId
-      if (!sessionId) return
+      if (!sessionId || !canSendRoomTurn()) return
       if (engine.projector) {
         const queued = useChatStore.getState().sessions[sessionId]?.steerQueue ?? []
         if (queued.length === 0) return
@@ -392,15 +461,15 @@ export function useTeamChat() {
   const regenerate = useCallback(
     async (targetSessionId?: string) => {
       const sessionId = targetSessionId ?? useChatStore.getState().activeSessionId
-      if (!sessionId) return
+      if (!sessionId || !canSendRoomTurn()) return
       if (engine.projector) {
-        engine.projector.markSending(sessionId)
+        const pending = engine.projector.markSending(sessionId)
         try {
           const result = await sendRoomTurn({ sessionId, regenerate: true })
-          if (!result.accepted) throw new Error("room_send was not accepted")
+          checkRoomAdmission(result, pending)
           warnNotResent(result.notResent)
         } catch (err) {
-          reportRoomSendFailure(sessionId, err)
+          reportRoomSendFailure(sessionId, err, pending.finish)
         }
         return
       }
@@ -413,19 +482,19 @@ export function useTeamChat() {
   const editAndResend = useCallback(
     async (messageId: string, newContent: SendContent, targetSessionId?: string) => {
       const sessionId = targetSessionId ?? useChatStore.getState().activeSessionId
-      if (!sessionId) return
+      if (!sessionId || !canSendRoomTurn()) return
       if (engine.projector) {
-        engine.projector.markSending(sessionId)
+        const pending = engine.projector.markSending(sessionId)
         try {
           const result = await sendRoomTurn({
             sessionId,
             content: newContent,
             editMessageId: messageId,
           })
-          if (!result.accepted) throw new Error("room_send was not accepted")
+          checkRoomAdmission(result, pending)
           warnNotResent(result.notResent)
         } catch (err) {
-          reportRoomSendFailure(sessionId, err)
+          reportRoomSendFailure(sessionId, err, pending.finish)
         }
         return
       }

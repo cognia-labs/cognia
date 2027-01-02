@@ -90,6 +90,22 @@ beforeEach(() => {
   settingsState.settings = { alwaysAllowTools: ["Read"] }
 })
 
+it("leaves durable outcomes to the Host when projecting the companion's room status", () => {
+  const sinks = createStoreRoomSinks({ projectionOnly: true })
+  sinks.status.set("room-1", "streaming")
+  sinks.status.set("room-1", "idle", { turnOutcome: "interrupted" })
+  sinks.diagnostic("room-1", { code: "x" } as never)
+  expect(chatState.setSessionStatus.mock.calls).toEqual([
+    ["room-1", "streaming", { preserveTurnOutcome: true }],
+    ["room-1", "idle", { preserveTurnOutcome: true }],
+  ])
+  expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith(
+    "room-1",
+    { code: "x" },
+    { preserveTurnOutcome: true }
+  )
+})
+
 it("reads and writes session status and diagnostics through the chat store", () => {
   const sinks = createStoreRoomSinks()
   expect(sinks.status.get("room-1")).toBe("streaming")

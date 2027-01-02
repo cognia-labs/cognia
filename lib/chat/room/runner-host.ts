@@ -22,7 +22,10 @@
  */
 
 import type { ClaudeEvent } from "@cognia/agent-config-types"
+import { createDiagnostic } from "@cognia/diagnostics"
 import { decodeSubSession, isImRoomMemberSessionId } from "@/lib/ai/agent/team/session-id"
+import type { RoomTurnSettlement } from "@/lib/companion/room-send-client"
+import { LruCache } from "@/lib/utils/lru"
 import { RoomRunner } from "./runner"
 import { createProductionRoomDeps } from "./production-deps"
 import { createStoreRoomSinks } from "./store-sinks"
@@ -61,15 +64,20 @@ export function createCompanionProjectionDeps(base: RoomRunnerDeps): RoomRunnerD
   }
 }
 
+interface PendingSend {
+  settlementId?: string
+}
+
 export class CompanionRoomProjector {
   private readonly active = new Map<string, Set<string>>()
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  /** Rooms whose send the host accepted and whose first member has not started yet. */
-  private readonly awaitingFirstMember = new Set<string>()
+  private readonly awaitingFirstMember = new Map<string, Set<PendingSend>>()
+  private readonly earlySettlements = new LruCache<string, boolean>({ maxEntries: 256 })
+  private readonly closedMembers = new LruCache<string, "stopped" | "finished">({ maxEntries: 256 })
 
   constructor(
     readonly runner: RoomRunner,
-    private readonly sinks: Pick<RoomRunnerSinks, "status">,
+    private readonly sinks: Pick<RoomRunnerSinks, "status" | "diagnostic">,
     private readonly graceMs: number = COMPANION_IDLE_GRACE_MS
   ) {}
 
@@ -88,17 +96,62 @@ export class CompanionRoomProjector {
       const decoded = isImRoomMemberSessionId(sessionId) ? null : decodeSubSession(sessionId)
       if (decoded) {
         const roomId = decoded.teamSessionId
-        if (evt.type === "event" || evt.type === "permission_request") this.open(roomId, sessionId)
-        else if (evt.type === "session_ended") this.close(roomId, sessionId)
+        if (evt.type === "event" || evt.type === "permission_request") {
+          if (this.closedMembers.get(sessionId) === "stopped") return
+          this.open(roomId, sessionId)
+        } else if (evt.type === "session_ended") this.close(roomId, sessionId)
       }
     }
     this.runner.handleEvent(evt)
   }
 
-  /** The host accepted a send, so the room is busy until its members finish. */
-  markSending(roomId: string): void {
-    if ((this.active.get(roomId)?.size ?? 0) === 0) this.awaitingFirstMember.add(roomId)
+  /** A reply can start before the RPC resolves. A refusal may only undo its own send. */
+  markSending(roomId: string) {
+    const attempt: PendingSend = {}
+    if ((this.active.get(roomId)?.size ?? 0) === 0) {
+      const pending = this.awaitingFirstMember.get(roomId) ?? new Set<PendingSend>()
+      pending.add(attempt)
+      this.awaitingFirstMember.set(roomId, pending)
+    }
     this.markBusy(roomId)
+    return {
+      finish: () => this.finishPending(roomId, attempt, false),
+      watch: (settlementId: string) => {
+        attempt.settlementId = settlementId
+        const failed = this.earlySettlements.get(settlementId)
+        if (failed === undefined) return
+        this.earlySettlements.delete(settlementId)
+        this.finishPending(roomId, attempt, failed)
+      },
+    }
+  }
+
+  handleSettlement({ settlementId, failed }: RoomTurnSettlement): void {
+    for (const [roomId, sends] of this.awaitingFirstMember) {
+      for (const attempt of sends) {
+        if (attempt.settlementId !== settlementId) continue
+        this.finishPending(roomId, attempt, failed)
+        return
+      }
+    }
+    // The socket can deliver a terminal frame before the RPC returns its receipt.
+    if (this.awaitingFirstMember.size > 0) this.earlySettlements.set(settlementId, failed)
+  }
+
+  private finishPending(roomId: string, attempt: PendingSend, failed: boolean): boolean {
+    const pending = this.awaitingFirstMember.get(roomId)
+    if (!pending?.delete(attempt) || pending.size > 0) return false
+    this.awaitingFirstMember.delete(roomId)
+    if (this.sinks.status.get(roomId) !== "streaming") return false
+    if (failed) {
+      this.sinks.diagnostic(
+        roomId,
+        createDiagnostic("interrupted", { source: "agent-team", meta: { sessionId: roomId } })
+      )
+    } else {
+      this.sinks.status.set(roomId, "idle")
+    }
+    return true
   }
 
   /**
@@ -111,6 +164,7 @@ export class CompanionRoomProjector {
     const timer = this.idleTimers.get(roomId)
     if (timer) clearTimeout(timer)
     this.idleTimers.delete(roomId)
+    for (const sub of this.active.get(roomId) ?? []) this.closedMembers.set(sub, "stopped")
     this.active.delete(roomId)
     this.awaitingFirstMember.delete(roomId)
     this.runner.releaseStoppedTurn(roomId)
@@ -124,6 +178,7 @@ export class CompanionRoomProjector {
   }
 
   private open(roomId: string, sub: string): void {
+    this.closedMembers.delete(sub)
     const subs = this.active.get(roomId) ?? new Set<string>()
     subs.add(sub)
     this.active.set(roomId, subs)
@@ -132,6 +187,9 @@ export class CompanionRoomProjector {
   }
 
   private close(roomId: string, sub: string): void {
+    if (this.closedMembers.has(sub)) return
+    this.closedMembers.set(sub, "finished")
+    this.awaitingFirstMember.delete(roomId)
     const subs = this.active.get(roomId)
     subs?.delete(sub)
     if (subs && subs.size > 0) return
@@ -152,6 +210,8 @@ export class CompanionRoomProjector {
     for (const timer of this.idleTimers.values()) clearTimeout(timer)
     this.idleTimers.clear()
     this.active.clear()
+    this.closedMembers.clear()
+    this.earlySettlements.clear()
     this.awaitingFirstMember.clear()
     this.runner.dispose()
   }
@@ -159,7 +219,7 @@ export class CompanionRoomProjector {
 
 export function getCompanionRoomProjector(): CompanionRoomProjector {
   if (!companionProjector) {
-    const sinks = createStoreRoomSinks()
+    const sinks = createStoreRoomSinks({ projectionOnly: true })
     companionProjector = new CompanionRoomProjector(
       new RoomRunner(createCompanionProjectionDeps(createProductionRoomDeps()), sinks),
       sinks

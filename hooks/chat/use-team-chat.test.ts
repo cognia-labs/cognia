@@ -11,6 +11,7 @@ jest.mock("@/lib/tauri/transport-routing", () => ({
   onBeforeRemoteTransportChange: () => () => undefined,
 }))
 jest.mock("@/lib/companion/room-send-client", () => ({
+  onRoomTurnSettled: jest.fn(() => jest.fn()),
   sendRoomTurn: jest.fn(),
   stopRoomTurn: jest.fn(),
   roomSendRefusalOf: (err: unknown) =>
@@ -21,6 +22,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
 import type { ComposerAppendDetail } from "@/lib/chat/composer-append"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getRuntimeSnapshot, setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 
 const personalHistoryFixture = createDbTestFixture({ seeded: false })
 beforeAll(personalHistoryFixture.initialize)
@@ -112,18 +114,14 @@ jest.mock("@/lib/memory/runtime/build-deps", () => ({
 }))
 
 const buildSupervisorRosterMock = jest.fn((..._a: unknown[]) => "roster")
-const parseDispatchesMock = jest.fn((..._a: unknown[]): unknown[] => [])
 const parseMentionsMock = jest.fn((..._a: unknown[]): unknown[] => [])
 const routeTurnMock = jest.fn((..._a: unknown[]): unknown[] => [])
-const stripDispatchesMock = jest.fn((s: string) => s)
 
 jest.mock("@/lib/ai/agent/team/chat-router", () => ({
   ...jest.requireActual("@/lib/ai/agent/team/chat-router"),
   buildSupervisorRoster: (...a: unknown[]) => buildSupervisorRosterMock(...a),
-  parseDispatches: (...a: unknown[]) => parseDispatchesMock(...a),
   parseMentions: (...a: unknown[]) => parseMentionsMock(...a),
   routeTurn: (...a: unknown[]) => routeTurnMock(...a),
-  stripDispatches: (s: string) => stripDispatchesMock(s),
 }))
 
 const selectPrimaryResponderMock = jest.fn(
@@ -209,6 +207,7 @@ jest.mock("@/lib/execution/chat-lease", () => ({
 
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
+  detectPlatform: () => (isTauriMock() ? "tauri" : "web"),
   isCapacitor: jest.fn(() => false),
 }))
 jest.mock("@/lib/platform/web-companion", () => ({
@@ -230,13 +229,21 @@ interface ChatStateLike {
     citations?: unknown[]
     promptPreamble?: unknown
     targetMemberIds?: string[]
+    ephemeralSkillIds?: string[]
   }>
+  skillsBySession: Record<string, string[]>
+  setEphemeralSkillIds: (ids: string[], sessionId: string) => void
   /** Per-session status override surfaced through the `sessions` getter. */
   statusBySession: Record<string, string | undefined>
   /** Derived slice map: the active session's slice built from the flat fields. */
   readonly sessions: Record<
     string,
-    { messages: unknown[]; status?: string; steerQueue: ChatStateLike["steerQueue"] }
+    {
+      messages: unknown[]
+      status?: string
+      steerQueue: ChatStateLike["steerQueue"]
+      ephemeralSkillIds: string[]
+    }
   >
   setActiveSession: jest.Mock
   setMessages: jest.Mock
@@ -265,16 +272,19 @@ const chatState: ChatStateLike = {
   openSessionIds: ["team-1"],
   steerQueue: [],
   statusBySession: {},
+  skillsBySession: {},
+  setEphemeralSkillIds(ids, sessionId) {
+    chatState.skillsBySession[sessionId] = ids
+    for (const sub of subscribers) sub(chatState)
+  },
   get sessions() {
-    const out: Record<
-      string,
-      { messages: unknown[]; status?: string; steerQueue: ChatStateLike["steerQueue"] }
-    > = {}
+    const out: ChatStateLike["sessions"] = {}
     for (const id of chatState.openSessionIds) {
       out[id] = {
         messages: id === chatState.activeSessionId ? chatState.messages : [],
         status: chatState.statusBySession[id],
         steerQueue: chatState.steerQueue,
+        ephemeralSkillIds: chatState.skillsBySession[id] ?? [],
       }
     }
     return out
@@ -289,7 +299,7 @@ const chatState: ChatStateLike = {
     chatState.replaceMessages(msgs)
   }),
   setSessionStatus: jest.fn((id: string, st: string) => {
-    void id
+    chatState.statusBySession[id] = st
     chatState.setStatus(st)
   }),
   setSessionError: jest.fn((id: string, msg: string | null) => {
@@ -300,7 +310,7 @@ const chatState: ChatStateLike = {
   // text on the legacy field, which is why assertions on the underlying error
   // message below still hold after the migration.
   setSessionDiagnostic: jest.fn((id: string, diagnostic: { message?: string } | null) => {
-    void id
+    chatState.statusBySession[id] = diagnostic ? "error" : "idle"
     chatState.setError(diagnostic?.message ?? null)
   }),
   setSessionActiveBranch: jest.fn(),
@@ -324,6 +334,8 @@ const chatState: ChatStateLike = {
 const subscribers: Array<(s: ChatStateLike) => void> = []
 
 jest.mock("@/stores/chat", () => ({
+  selectComposerEphemeralSkillIds: jest.requireActual("@/stores/chat/chat-store")
+    .selectComposerEphemeralSkillIds,
   useChatStore: Object.assign(<T>(selector: (s: ChatStateLike) => T): T => selector(chatState), {
     getState: () => chatState,
     subscribe: (fn: (s: ChatStateLike) => void) => {
@@ -337,7 +349,13 @@ jest.mock("@/stores/chat", () => ({
 }))
 
 const settingsState = {
-  settings: { alwaysAllowTools: [] as string[] },
+  settings: {
+    alwaysAllowTools: [] as string[],
+    providerSettings: {
+      anthropic: { apiKey: "primary-key" },
+      openai: { apiKey: "fallback-key" },
+    },
+  },
   toggleAlwaysAllow: jest.fn().mockResolvedValue(undefined),
 }
 const settingsSubscribers: Array<(s: typeof settingsState) => void> = []
@@ -360,6 +378,7 @@ jest.mock("@/stores/settings", () => ({
 const uiState = {
   clearStopRequestsFor: jest.fn(),
   setMemberStatus: jest.fn(),
+  setMemberActivity: jest.fn(),
   isStopRequested: jest.fn().mockReturnValue(false),
   clearStopRequest: jest.fn(),
   requestStopMember: jest.fn(),
@@ -370,10 +389,21 @@ jest.mock("@/stores/ui", () => ({
 }))
 
 import { useTeamChat } from "./use-team-chat"
-import { __resetRoomRunnersForTests } from "@/lib/chat/room/runner-host"
+import { __resetRoomRunnersForTests, isCompanionRoomActive } from "@/lib/chat/room/runner-host"
+
+function selectPairedRoomHost() {
+  isTauriMock.mockReturnValue(false)
+  setRuntimeSnapshot({
+    target: { kind: "companion", id: "pair", platform: "web", hostKind: "desktop" },
+    vaultState: "unlocked",
+    connectionState: "online",
+    host: { compatible: true, operations: ["room_send"], grants: ["agent.run"] },
+  })
+}
 
 beforeEach(() => {
   __resetRoomRunnersForTests()
+  setRuntimeSnapshot({ target: null, vaultState: "unavailable", connectionState: "offline" })
   isTauriMock.mockReset().mockReturnValue(true)
   sendPromptMock.mockReset().mockResolvedValue(undefined)
   interruptSessionMock.mockReset().mockResolvedValue(undefined)
@@ -381,12 +411,10 @@ beforeEach(() => {
   approveToolMock.mockReset().mockResolvedValue(undefined)
   onClaudeMessageMock.mockClear()
   buildSupervisorRosterMock.mockClear()
-  parseDispatchesMock.mockClear().mockReturnValue([])
   parseMentionsMock.mockClear().mockReturnValue([])
   routeTurnMock.mockClear().mockReturnValue([])
   selectPrimaryResponderMock.mockClear()
   buildUtilityLlmClientMock.mockClear().mockReturnValue(null)
-  stripDispatchesMock.mockClear()
   persistMessagesMock.mockClear()
   truncateThreadMock.mockClear()
   listMessagesMock.mockReset().mockResolvedValue([])
@@ -412,6 +440,7 @@ beforeEach(() => {
   chatState.openSessionIds = ["team-1"]
   chatState.steerQueue = []
   chatState.statusBySession = {}
+  chatState.skillsBySession = {}
   isAtCapacityMock.mockReset().mockReturnValue(false)
   runWithExecutionLeaseMock.mockClear()
   acquireChatLeaseMock.mockReset().mockResolvedValue(undefined)
@@ -434,6 +463,7 @@ beforeEach(() => {
   chatState.referencedPaths = []
   uiState.clearStopRequestsFor.mockClear()
   uiState.setMemberStatus.mockClear()
+  uiState.setMemberActivity.mockClear()
   uiState.isStopRequested.mockReset().mockReturnValue(false)
   uiState.clearStopRequest.mockClear()
   uiState.clearMemberStatusFor.mockClear()
@@ -448,6 +478,29 @@ async function flush() {
 }
 
 describe("useTeamChat — actions", () => {
+  it("refuses standalone room turns and retries before writing a row or consuming picks", async () => {
+    const before = getRuntimeSnapshot()
+    const { result } = renderHook(() => useTeamChat())
+    chatState.skillsBySession["team-1"] = ["review"]
+    try {
+      setRuntimeSnapshot({
+        target: { kind: "standalone", id: "s", platform: "web" },
+        vaultState: "unlocked",
+        connectionState: "online",
+      })
+      await act(async () => {
+        await expect(result.current.send("hold this")).resolves.toBe(false)
+        await result.current.regenerate()
+        await result.current.editAndResend("u1", "changed")
+      })
+      expect(getSessionMock).not.toHaveBeenCalled()
+      expect(persistMessagesMock).not.toHaveBeenCalled()
+      expect(chatState.skillsBySession["team-1"]).toEqual(["review"])
+    } finally {
+      setRuntimeSnapshot(before)
+    }
+  })
+
   it("send() surfaces error when no active session", async () => {
     chatState.activeSessionId = null
     const { result } = renderHook(() => useTeamChat())
@@ -546,7 +599,7 @@ describe("useTeamChat — actions", () => {
       members: [{ characterId: "alice" }],
     })
     listCharactersByIdsMock.mockResolvedValueOnce([alice])
-    routeTurnMock.mockReturnValueOnce([])
+    routeTurnMock.mockReturnValueOnce([alice])
 
     const { result } = renderHook(() => useTeamChat())
     await flush()
@@ -1075,6 +1128,78 @@ function makeLinearTeam(members: Array<{ id: string; name: string }>) {
   routeTurnMock.mockReturnValueOnce(members)
 }
 
+async function runSupervisorTurn({
+  dispatchTo = "Worker",
+  workerReply = "Worker finished",
+  workerError,
+  includeTool = false,
+}: {
+  dispatchTo?: string
+  workerReply?: string
+  workerError?: string
+  includeTool?: boolean
+} = {}) {
+  const supervisor = { id: "sup", name: "Supervisor" }
+  const worker = { id: "worker", name: "Worker" }
+  getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
+  getTeamMock.mockResolvedValue({
+    id: "t-1",
+    orchestration: "supervisor",
+    members: [{ characterId: supervisor.id }, { characterId: worker.id }],
+    supervisorCharacterId: supervisor.id,
+  })
+  listCharactersByIdsMock.mockResolvedValue([supervisor, worker])
+  listMessagesMock.mockImplementation(async () => persistMessagesMock.mock.calls.at(-1)?.[1] ?? [])
+  chatState.replaceMessages.mockImplementation((messages: unknown[]) => {
+    chatState.messages = messages
+  })
+  const adapter = jest.requireActual<typeof import("@/lib/chat/sdk-message-adapter")>(
+    "@/lib/chat/sdk-message-adapter"
+  )
+  const applyEvent = jest.requireMock("@/lib/chat/sdk-message-adapter").applySdkEvent as jest.Mock
+  let emit!: (event: unknown) => unknown
+  onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+    emit = cb
+    return onClaudeUnsub
+  })
+  sendPromptMock.mockImplementation(async (sessionId) => {
+    const step = sendPromptMock.mock.calls.length
+    if (step === 2 && workerError) {
+      await emit({ type: "session_ended", sessionId, error: workerError })
+      return
+    }
+    const text = [
+      `Checking. <dispatch to="${dispatchTo}">Review the release</dispatch>`,
+      workerReply,
+      'Final answer. <dispatch to="Worker">Do not dispatch again</dispatch>',
+    ][step - 1]
+    const content: unknown[] = [{ type: "text", text }]
+    if (step === 3 && includeTool) {
+      content.unshift({ type: "tool_use", id: "tu1", name: "inspect", input: { file: "report" } })
+    }
+    for (const event of [
+      { type: "assistant", message: { id: `reply-${step}`, content } },
+      { type: "result", subtype: "success", duration_ms: 5 },
+    ]) {
+      applyEvent.mockImplementationOnce(adapter.applySdkEvent)
+      await emit({ type: "event", sessionId, event })
+    }
+    await emit({ type: "session_ended", sessionId, error: null })
+  })
+  const { result } = renderHook(() => useTeamChat())
+  await flush()
+  try {
+    await act(async () => {
+      await expect(result.current.send("review this")).resolves.toBe(true)
+    })
+  } finally {
+    chatState.replaceMessages.mockImplementation(() => undefined)
+  }
+  return sendPromptMock.mock.calls.map(
+    ([sessionId]) => sessionId.split("::char::")[1]?.split("::")[0]
+  )
+}
+
 describe("useTeamChat — send coverage", () => {
   const routingPlan = {
     decisionId: "team-chat-route",
@@ -1261,19 +1386,19 @@ describe("useTeamChat — send coverage", () => {
     const { applySdkEvent } = jest.requireMock("@/lib/chat/sdk-message-adapter") as {
       applySdkEvent: jest.Mock
     }
-    applySdkEvent.mockImplementationOnce(() => ({
-      messages: [
-        {
-          id: "assistant-1",
-          role: "assistant",
-          parts: [{ type: "text", text: "partial" }],
-        },
-      ],
-      turnComplete: false,
-    }))
+    applySdkEvent.mockImplementationOnce(
+      jest.requireActual("@/lib/chat/sdk-message-adapter").applySdkEvent
+    )
     sendPromptMock.mockImplementation(async (subId: string) => {
       Promise.resolve().then(() => {
-        emitTeamEvent?.({ type: "event", sessionId: subId, event: { type: "assistant" } })
+        emitTeamEvent?.({
+          type: "event",
+          sessionId: subId,
+          event: {
+            type: "assistant",
+            message: { id: "assistant-1", content: [{ type: "text", text: "partial" }] },
+          },
+        })
         emitTeamEvent?.({
           type: "session_ended",
           sessionId: subId,
@@ -1413,6 +1538,7 @@ describe("useTeamChat — send coverage", () => {
   })
 
   it("send() with skipPersistUserTurn still sets streaming status", async () => {
+    chatState.skillsBySession["team-1"] = ["next"]
     makeAutoResolveSetup()
     getSessionMock.mockResolvedValueOnce({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
     getTeamMock.mockResolvedValueOnce({
@@ -1430,6 +1556,7 @@ describe("useTeamChat — send coverage", () => {
       await result.current.send("hi", { skipPersistUserTurn: true })
     })
 
+    expect(chatState.skillsBySession["team-1"]).toEqual(["next"])
     expect(chatState.setStatus).toHaveBeenCalledWith("streaming")
     // persistMessages should not have been called for user message
     expect(persistMessagesMock).not.toHaveBeenCalled()
@@ -1595,7 +1722,6 @@ describe("useTeamChat — send coverage", () => {
     })
     listCharactersByIdsMock.mockResolvedValueOnce([supervisor])
     // No dispatches → supervisor completes after round 1
-    parseDispatchesMock.mockReturnValue([])
 
     const { result } = renderHook(() => useTeamChat())
     await flush()
@@ -1683,7 +1809,10 @@ describe("useTeamChat — store subscription callbacks", () => {
     // Trigger the settings store subscriber
     await act(async () => {
       for (const sub of settingsSubscribers) {
-        sub({ ...settingsState, settings: { alwaysAllowTools: ["bash"] } })
+        sub({
+          ...settingsState,
+          settings: { ...settingsState.settings, alwaysAllowTools: ["bash"] },
+        })
       }
     })
     // No assertion needed — just ensure no crash
@@ -2027,194 +2156,44 @@ describe("useTeamChat — event handler coverage", () => {
     expect(persistMessagesMock).not.toHaveBeenCalled()
   })
 
-  it("event type: postProcessText strips dispatch tags from new assistant messages", async () => {
-    // Exercise postProcessText: run a full supervisor 2-round sequence where
-    // round 2 emits an SDK event with a new assistant message.
-    // Round 1 produces dispatches → worker replies → round 2 runs with postProcessText.
-    const { applySdkEvent: applySdkEventMock } = jest.requireMock("@/lib/chat/sdk-message-adapter")
-    stripDispatchesMock.mockImplementation((s: string) =>
-      s.replace(/<dispatch>.*?<\/dispatch>/g, "")
-    )
-
-    let emitTeamEvent: ((evt: unknown) => void) | null = null
-    onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
-      emitTeamEvent = cb
-      return onClaudeUnsub
-    })
-
-    const supervisor = { id: "sup-pp", name: "Supervisor" }
-    const worker = { id: "wkr-pp", name: "Worker" }
-    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
-    getTeamMock.mockResolvedValue({
-      id: "t-1",
-      orchestration: "supervisor",
-      members: [{ characterId: "sup-pp" }, { characterId: "wkr-pp" }],
-      supervisorCharacterId: "sup-pp",
-    })
-    listCharactersByIdsMock.mockResolvedValue([supervisor, worker])
-
-    // Round 1: parseDispatches returns a dispatch to wkr-pp.
-    // After worker replies: dispatchedReplies is non-empty → round 2 runs.
-    let parseCallCount = 0
-    parseDispatchesMock.mockImplementation(() => {
-      parseCallCount++
-      return parseCallCount === 1 ? [{ characterId: "wkr-pp", task: "do it" }] : []
-    })
-
-    // listMessages: returns a worker reply so readLastAssistantText finds it.
-    listMessagesMock.mockResolvedValue([
-      {
-        id: "r1",
-        role: "assistant",
-        parts: [{ type: "text", text: "worker done" }],
-        metadata: { senderId: "wkr-pp" },
-      },
+  it("strips supervisor directives before display and persistence", async () => {
+    expect(await runSupervisorTurn()).toEqual(["sup", "worker", "sup"])
+    expect(chatState.messages).toEqual([
+      expect.objectContaining({ role: "user" }),
+      expect.objectContaining({
+        id: "reply-1",
+        parts: [expect.objectContaining({ text: "Checking." })],
+      }),
+      expect.objectContaining({
+        id: "reply-2",
+        parts: [expect.objectContaining({ text: "Worker finished" })],
+      }),
+      expect.objectContaining({
+        id: "reply-3",
+        parts: [expect.objectContaining({ text: "Final answer." })],
+      }),
     ])
-
-    let sendCallIdx = 0
-    sendPromptMock.mockImplementation(async (subId: string) => {
-      sendCallIdx++
-      const currentCall = sendCallIdx
-      Promise.resolve().then(async () => {
-        if (currentCall === 3) {
-          // This is round 2 of the supervisor — emit an event with a new message
-          // so postProcessText (stripDispatches) is invoked.
-          const newMsg = {
-            id: `r2-${Date.now()}`,
-            role: "assistant",
-            parts: [{ type: "text", text: "<dispatch>stale</dispatch> answer" }],
-          }
-          ;(applySdkEventMock as jest.Mock).mockReturnValueOnce({
-            messages: [newMsg],
-            turnComplete: false,
-          })
-          emitTeamEvent?.({
-            type: "event",
-            sessionId: subId,
-            event: { type: "text_delta", text: "round2" },
-          })
-          await new Promise<void>((r) => setTimeout(r, 5))
-        }
-        emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: null })
-      })
-    })
-
-    const { result } = renderHook(() => useTeamChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("test dispatch flow")
-    })
-
-    // stripDispatches was called as part of round 2's postProcessText
-    expect(stripDispatchesMock).toHaveBeenCalled()
+    expect(JSON.stringify(chatState.replaceMessages.mock.calls)).not.toMatch(
+      /<dispatch|Review the release|Do not dispatch again/
+    )
+    expect(JSON.stringify(persistMessagesMock.mock.calls)).not.toMatch(
+      /<dispatch|Review the release|Do not dispatch again/
+    )
+    expect(persistMessagesMock.mock.calls.at(-1)?.[1]).toEqual(chatState.messages)
   })
 })
 
 describe("useTeamChat — supervisor dispatch loop", () => {
-  it("supervisor dispatches to a worker member after round 1", async () => {
-    let emitTeamEvent: ((evt: unknown) => void) | null = null
-    onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
-      emitTeamEvent = cb
-      return onClaudeUnsub
-    })
-
-    const supervisor = { id: "sup", name: "Supervisor" }
-    const worker = { id: "worker1", name: "Worker1" }
-
-    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
-    getTeamMock.mockResolvedValue({
-      id: "t-1",
-      orchestration: "supervisor",
-      members: [{ characterId: "sup" }, { characterId: "worker1" }],
-      supervisorCharacterId: "sup",
-    })
-    listCharactersByIdsMock.mockResolvedValue([supervisor, worker])
-
-    // After round 1 ends, parseDispatches returns one dispatch to worker1.
-    // After round 2 (synthesis round), it returns empty → loop ends.
-    let parseCallCount = 0
-    parseDispatchesMock.mockImplementation(() => {
-      parseCallCount++
-      if (parseCallCount === 1) {
-        return [{ characterId: "worker1", task: "summarize" }]
-      }
-      return []
-    })
-
-    // Return a message for readLastAssistantText
-    listMessagesMock.mockImplementation(async () => {
-      return [
-        {
-          id: "a1",
-          role: "assistant",
-          parts: [{ type: "text", text: "dispatch reply from worker" }],
-          metadata: { senderId: "worker1" },
-        },
-      ]
-    })
-
-    // Auto-resolve all sub-sessions
-    sendPromptMock.mockImplementation(async (subId: string) => {
-      Promise.resolve().then(() => {
-        emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: null })
-      })
-    })
-
-    const { result } = renderHook(() => useTeamChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("please dispatch")
-    })
-
-    // sendPrompt called 3 times: sup round1 + worker1 dispatch + sup round2
-    expect(sendPromptMock.mock.calls.length).toBeGreaterThanOrEqual(2)
+  it("supervisor dispatches to a worker once and reads the worker's reply for synthesis", async () => {
+    expect(await runSupervisorTurn()).toEqual(["sup", "worker", "sup"])
+    expect(JSON.stringify(sendPromptMock.mock.calls[1]?.[1])).toContain("Review the release")
+    expect(JSON.stringify(sendPromptMock.mock.calls[2]?.[1])).toContain(
+      "Worker replied: Worker finished"
+    )
   })
 
-  it("supervisor dispatch: handles error on dispatched member gracefully", async () => {
-    let emitTeamEvent: ((evt: unknown) => void) | null = null
-    onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
-      emitTeamEvent = cb
-      return onClaudeUnsub
-    })
-
-    const supervisor = { id: "sup", name: "Supervisor" }
-    const worker = { id: "worker2", name: "Worker2" }
-
-    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
-    getTeamMock.mockResolvedValue({
-      id: "t-1",
-      orchestration: "supervisor",
-      members: [{ characterId: "sup" }, { characterId: "worker2" }],
-      supervisorCharacterId: "sup",
-    })
-    listCharactersByIdsMock.mockResolvedValue([supervisor, worker])
-    parseDispatchesMock.mockReturnValueOnce([{ characterId: "worker2", task: "do something" }])
-    parseDispatchesMock.mockReturnValue([])
-    listMessagesMock.mockResolvedValue([])
-
-    let subCallIdx = 0
-    sendPromptMock.mockImplementation(async (subId: string) => {
-      subCallIdx++
-      // Worker2 sub-session fails
-      if (subId.includes("worker2")) {
-        Promise.resolve().then(() => {
-          emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: "worker failed" })
-        })
-      } else {
-        Promise.resolve().then(() => {
-          emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: null })
-        })
-      }
-      void subCallIdx
-    })
-
-    const { result } = renderHook(() => useTeamChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("hi")
-    })
-
-    // worker2 error should propagate to setError
+  it("surfaces an error from the dispatched worker", async () => {
+    expect(await runSupervisorTurn({ workerError: "worker failed" })).toEqual(["sup", "worker"])
     expect(chatState.setError).toHaveBeenCalledWith(expect.stringContaining("worker failed"))
   })
 
@@ -2531,47 +2510,10 @@ describe("useTeamChat — error path branches", () => {
     spy.mockRestore()
   })
 
-  it("supervisor dispatch: stop-requested target is skipped", async () => {
-    let emitTeamEvent: ((evt: unknown) => void) | null = null
-    onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
-      emitTeamEvent = cb
-      return onClaudeUnsub
-    })
-
-    const supervisor = { id: "sup-skip", name: "Supervisor" }
-    const skipTarget = { id: "skip-tgt", name: "SkipTarget" }
-    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
-    getTeamMock.mockResolvedValue({
-      id: "t-1",
-      orchestration: "supervisor",
-      members: [{ characterId: "sup-skip" }, { characterId: "skip-tgt" }],
-      supervisorCharacterId: "sup-skip",
-    })
-    listCharactersByIdsMock.mockResolvedValue([supervisor, skipTarget])
-
-    // Round 1 produces a dispatch to skip-tgt
-    parseDispatchesMock.mockReturnValueOnce([{ characterId: "skip-tgt", task: "do" }])
-    parseDispatchesMock.mockReturnValue([])
-
-    // skip-tgt is stop-requested
-    uiState.isStopRequested.mockImplementation((_sid: string, cid: string) => cid === "skip-tgt")
-    listMessagesMock.mockResolvedValue([])
-
-    sendPromptMock.mockImplementation(async (subId: string) => {
-      Promise.resolve().then(() => {
-        emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: null })
-      })
-    })
-
-    const { result } = renderHook(() => useTeamChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("skip dispatch")
-    })
-
-    // skip-tgt's sendPrompt should NOT have been called
-    const subIds = sendPromptMock.mock.calls.map((c) => c[0])
-    expect(subIds.some((id: string) => id.includes("skip-tgt"))).toBe(false)
+  it("skips a dispatch to a stopped worker", async () => {
+    uiState.isStopRequested.mockImplementation((_sid: string, id: string) => id === "worker")
+    expect(await runSupervisorTurn()).toEqual(["sup"])
+    expect(uiState.clearStopRequest).toHaveBeenCalledWith("team-1", "worker")
   })
 })
 
@@ -2677,7 +2619,6 @@ describe("useTeamChat — content helpers", () => {
       supervisorCharacterId: "sup2",
     })
     listCharactersByIdsMock.mockResolvedValue([supervisor])
-    parseDispatchesMock.mockReturnValue([])
     listMessagesMock.mockResolvedValue([])
 
     sendPromptMock.mockImplementation(async (subId: string) => {
@@ -2859,42 +2800,8 @@ describe("useTeamChat — content helpers", () => {
     expect(persistMessagesMock).not.toHaveBeenCalled()
   })
 
-  it("supervisor dispatch: unknown characterId in dispatch is skipped", async () => {
-    let emitTeamEvent: ((evt: unknown) => void) | null = null
-    onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
-      emitTeamEvent = cb
-      return onClaudeUnsub
-    })
-
-    const supervisor = { id: "sup-unk", name: "Supervisor" }
-    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
-    getTeamMock.mockResolvedValue({
-      id: "t-1",
-      orchestration: "supervisor",
-      members: [{ characterId: "sup-unk" }],
-      supervisorCharacterId: "sup-unk",
-    })
-    listCharactersByIdsMock.mockResolvedValue([supervisor])
-    // Dispatch targets a character not in members
-    parseDispatchesMock.mockReturnValueOnce([{ characterId: "nonexistent", task: "do" }])
-    parseDispatchesMock.mockReturnValue([])
-    listMessagesMock.mockResolvedValue([])
-
-    sendPromptMock.mockImplementation(async (subId: string) => {
-      Promise.resolve().then(() => {
-        emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: null })
-      })
-    })
-
-    const { result } = renderHook(() => useTeamChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("unknown dispatch target")
-    })
-
-    // nonexistent target should not produce a sub-session call
-    const subIds = sendPromptMock.mock.calls.map((c) => c[0])
-    expect(subIds.every((id: string) => !id.includes("nonexistent"))).toBe(true)
+  it("ignores a dispatch addressed to a nonmember", async () => {
+    expect(await runSupervisorTurn({ dispatchTo: "Absent" })).toEqual(["sup"])
   })
 
   it("buildTranscript: unknown sender attributed to sender id string", async () => {
@@ -2956,53 +2863,14 @@ describe("useTeamChat — content helpers", () => {
     expect(resolveSendOptionsMock).toHaveBeenCalled()
   })
 
-  it("buildSynthesisAddendum: long reply is truncated to 600 chars", async () => {
-    // This exercises the snippet truncation path in buildSynthesisAddendum.
-    let emitTeamEvent: ((evt: unknown) => void) | null = null
-    onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
-      emitTeamEvent = cb
-      return onClaudeUnsub
-    })
-
-    const supervisor = { id: "sup-long", name: "Supervisor" }
-    const worker = { id: "wkr-long", name: "Worker" }
-    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
-    getTeamMock.mockResolvedValue({
-      id: "t-1",
-      orchestration: "supervisor",
-      members: [{ characterId: "sup-long" }, { characterId: "wkr-long" }],
-      supervisorCharacterId: "sup-long",
-    })
-    listCharactersByIdsMock.mockResolvedValue([supervisor, worker])
-
-    parseDispatchesMock.mockReturnValueOnce([{ characterId: "wkr-long", task: "summarize" }])
-    parseDispatchesMock.mockReturnValue([])
-
-    // Worker's reply is >600 chars to trigger the truncation path
-    const longReply = "x".repeat(700)
-    listMessagesMock.mockResolvedValue([
-      {
-        id: "r-long",
-        role: "assistant",
-        parts: [{ type: "text", text: longReply }],
-        metadata: { senderId: "wkr-long" },
-      },
-    ])
-
-    sendPromptMock.mockImplementation(async (subId: string) => {
-      Promise.resolve().then(() => {
-        emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: null })
-      })
-    })
-
-    const { result } = renderHook(() => useTeamChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("long reply test")
-    })
-
-    // sendPrompt should have been called multiple times (round 1 + dispatch + round 2)
-    expect(sendPromptMock.mock.calls.length).toBeGreaterThanOrEqual(2)
+  it("limits a long worker reply to 600 characters in dispatch results, outside the system prompt", async () => {
+    const workerReply = "x".repeat(700)
+    expect(await runSupervisorTurn({ workerReply })).toEqual(["sup", "worker", "sup"])
+    const [, record, options] = sendPromptMock.mock.calls[2]!
+    expect(JSON.stringify(record)).toContain(`Worker replied: ${workerReply.slice(0, 600)}…`)
+    expect((options as { systemPrompt: string }).systemPrompt).not.toContain(
+      workerReply.slice(0, 600)
+    )
   })
 
   it("useEffect cleanup: cancelled=true prevents unlisten assignment", async () => {
@@ -3115,7 +2983,6 @@ describe("useTeamChat — content helpers", () => {
     })
     listCharactersByIdsMock.mockResolvedValue([supervisor])
     // parseDispatches returns empty after round 1 → loop returns
-    parseDispatchesMock.mockReturnValue([])
 
     // listMessages returns: user message, assistant from DIFFERENT sender, then assistant from sup-rla
     listMessagesMock.mockResolvedValue([
@@ -3149,80 +3016,46 @@ describe("useTeamChat — content helpers", () => {
     expect(sendPromptMock).toHaveBeenCalled()
   })
 
-  it("postProcessText: non-text parts are passed through unchanged", async () => {
-    const { applySdkEvent: applySdkEventMock } = jest.requireMock("@/lib/chat/sdk-message-adapter")
-    stripDispatchesMock.mockImplementation((s: string) => s)
-
-    let emitTeamEvent: ((evt: unknown) => void) | null = null
-    onClaudeMessageMock.mockImplementationOnce(async (cb: (evt: unknown) => void) => {
-      emitTeamEvent = cb
-      return onClaudeUnsub
+  it("keeps tool parts when removing a directive from the final answer", async () => {
+    expect(await runSupervisorTurn({ includeTool: true })).toEqual(["sup", "worker", "sup"])
+    expect(chatState.messages.at(-1)).toMatchObject({
+      parts: [
+        { type: "tool-inspect", toolCallId: "tu1", input: { file: "report" } },
+        { type: "text", text: "Final answer." },
+      ],
     })
-
-    const supervisor = { id: "sup-pt", name: "Supervisor" }
-    const worker = { id: "wkr-pt", name: "Worker" }
-    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
-    getTeamMock.mockResolvedValue({
-      id: "t-1",
-      orchestration: "supervisor",
-      members: [{ characterId: "sup-pt" }, { characterId: "wkr-pt" }],
-      supervisorCharacterId: "sup-pt",
-    })
-    listCharactersByIdsMock.mockResolvedValue([supervisor, worker])
-    parseDispatchesMock.mockReturnValueOnce([{ characterId: "wkr-pt", task: "do" }])
-    parseDispatchesMock.mockReturnValue([])
-    listMessagesMock.mockResolvedValue([
-      {
-        id: "r-pt",
-        role: "assistant",
-        parts: [{ type: "text", text: "done" }],
-        metadata: { senderId: "wkr-pt" },
-      },
-    ])
-
-    let sendIdx = 0
-    sendPromptMock.mockImplementation(async (subId: string) => {
-      sendIdx++
-      const idx = sendIdx
-      Promise.resolve().then(async () => {
-        if (idx === 3) {
-          // round 2: emit event with a non-text part in the new message
-          const msgWithNonText = {
-            id: `pt-${Date.now()}`,
-            role: "assistant",
-            parts: [
-              { type: "tool_use", id: "tu1", name: "tool" }, // non-text part
-              { type: "text", text: "text part" },
-            ],
-          }
-          ;(applySdkEventMock as jest.Mock).mockReturnValueOnce({
-            messages: [msgWithNonText],
-            turnComplete: false,
-          })
-          emitTeamEvent?.({
-            type: "event",
-            sessionId: subId,
-            event: { type: "text_delta", text: "r2" },
-          })
-          await new Promise<void>((r) => setTimeout(r, 5))
-        }
-        emitTeamEvent?.({ type: "session_ended", sessionId: subId, error: null })
-      })
-    })
-
-    const { result } = renderHook(() => useTeamChat())
-    await flush()
-    await act(async () => {
-      await result.current.send("non-text parts test")
-    })
-
-    expect(stripDispatchesMock).toHaveBeenCalled()
   })
 })
 
 describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () => {
+  it("sends the background room's skill once and consumes it at admission", async () => {
+    chatState.openSessionIds = ["team-1", "focused"]
+    chatState.activeSessionId = "focused"
+    chatState.skillsBySession = { "team-1": ["review"], focused: ["unrelated"] }
+    makeAutoResolveSetup()
+    makeLinearTeam([{ id: "alice", name: "Alice" }])
+    const { result } = renderHook(() => useTeamChat())
+    await flush()
+    const before = subscribers.length
+    const during = jest.fn()
+    resolveSendOptionsMock.mockImplementationOnce(async () => {
+      during(chatState.skillsBySession["team-1"], subscribers.length)
+      return { model: "sonnet", systemPrompt: "sys" }
+    })
+    await act(async () => {
+      await result.current.send("review this", { sessionId: "team-1" })
+    })
+    expect(resolveSendOptionsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ephemeralSkillIds: ["review"] })
+    )
+    expect(during).toHaveBeenCalledWith([], before)
+    expect(chatState.skillsBySession.focused).toEqual(["unrelated"])
+    expect(JSON.stringify(persistMessagesMock.mock.calls)).not.toContain("ephemeralSkillIds")
+  })
+
   it("send() while the team session is streaming enqueues a steer instead of a second turn", async () => {
     chatState.statusBySession = { "team-1": "streaming" }
+    chatState.skillsBySession["team-1"] = ["review"]
     // A steer goes through the same door as a turn: only a local team room
     // may queue one (a shared room's "streaming" is the server's).
     getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
@@ -3237,8 +3070,13 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
     })
     expect(chatState.enqueueSteer).toHaveBeenCalledWith(
       "team-1",
-      expect.objectContaining({ text: "follow-up while busy", webSearchContext })
+      expect.objectContaining({
+        text: "follow-up while busy",
+        webSearchContext,
+        ephemeralSkillIds: ["review"],
+      })
     )
+    expect(chatState.skillsBySession["team-1"]).toEqual([])
     // No second orchestration loop: the session is read once, to admit the
     // steer, and no team is loaded and no member runs. The one write is the
     // optimistic bubble itself — store-only, it would not survive the restart
@@ -3289,13 +3127,17 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
 
   it("does not dispatch or persist a turn when broker admission fails", async () => {
     acquireChatLeaseMock.mockRejectedValueOnce(new Error("broker down"))
+    chatState.skillsBySession["team-1"] = ["review"]
     makeAutoResolveSetup()
     makeLinearTeam([{ id: "alice", name: "Alice" }])
     const { result } = renderHook(() => useTeamChat())
     await flush()
+    const before = subscribers.length
     await act(async () => {
       await expect(result.current.send("hello")).rejects.toThrow("broker down")
     })
+    expect(subscribers).toHaveLength(before)
+    expect(chatState.skillsBySession["team-1"]).toEqual(["review"])
     expect(sendPromptMock).not.toHaveBeenCalled()
     expect(persistMessagesMock).not.toHaveBeenCalled()
     expect(chatState.setSessionDiagnostic).toHaveBeenCalled()
@@ -3317,14 +3159,14 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
     const { result } = renderHook(() => useTeamChat())
     await flush()
     let sendDone: Promise<boolean> | undefined
-    await act(async () => {
+    act(() => {
       sendDone = result.current.send("long turn")
-      await new Promise<void>((r) => setTimeout(r, 10))
     })
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalled())
     expect(onCancel).toBeInstanceOf(Function)
+    act(() => onCancel?.())
+    await waitFor(() => expect(interruptSessionMock).toHaveBeenCalled())
     await act(async () => {
-      onCancel?.()
-      await new Promise<void>((r) => setTimeout(r, 10))
       emitTeamEvent?.({
         type: "session_ended",
         sessionId: interruptSessionMock.mock.calls[0]?.[0],
@@ -3355,12 +3197,11 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
     await flush()
     await act(async () => {
       await result.current.send("first turn")
-      await new Promise<void>((r) => setTimeout(r, 10))
     })
 
-    expect(chatState.removeSteerEntry).toHaveBeenCalledWith("team-1", "s1")
+    await waitFor(() => expect(chatState.removeSteerEntry).toHaveBeenCalledWith("team-1", "s1"))
     // The replay issued a second full send (session re-loaded).
-    expect(getSessionMock.mock.calls.length).toBeGreaterThanOrEqual(2)
+    await waitFor(() => expect(getSessionMock.mock.calls.length).toBeGreaterThanOrEqual(2))
   })
 
   it("stop(sessionId) only interrupts that team session's turn", async () => {
@@ -3376,10 +3217,10 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
     const { result } = renderHook(() => useTeamChat())
     await flush()
     let sendDone: Promise<boolean> | undefined
-    await act(async () => {
+    act(() => {
       sendDone = result.current.send("hang")
-      await new Promise<void>((r) => setTimeout(r, 10))
     })
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalled())
 
     // A stop targeted at a DIFFERENT team session must not interrupt team-1.
     await act(async () => {
@@ -3426,10 +3267,10 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
     const { result } = renderHook(() => useTeamChat())
     await flush()
     let sendDone: Promise<boolean> | undefined
-    await act(async () => {
+    act(() => {
       sendDone = result.current.send("long turn")
-      await new Promise<void>((r) => setTimeout(r, 10))
     })
+    await waitFor(() => expect(sendPromptMock).toHaveBeenCalled())
 
     chatState.steerQueue = [{ id: "s1", text: "steer now" }]
     await act(async () => {
@@ -3440,7 +3281,6 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
         error: null,
       })
       await sendDone
-      await new Promise<void>((r) => setTimeout(r, 10))
     })
 
     expect(interruptSessionMock).toHaveBeenCalled()
@@ -3463,12 +3303,9 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
 
     const { result } = renderHook(() => useTeamChat())
     await flush()
-    await act(async () => {
-      result.current.flushSteer("team-1")
-      await new Promise<void>((r) => setTimeout(r, 10))
-    })
+    act(() => result.current.flushSteer("team-1"))
+    await waitFor(() => expect(getSessionMock).toHaveBeenCalled())
     expect(chatState.removeSteerEntry).toHaveBeenCalledWith("team-1", "s1")
-    expect(getSessionMock).toHaveBeenCalled()
   })
 
   it("offers to send what Stop put back in order, and starts with the first", async () => {
@@ -3552,10 +3389,75 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
 })
 
 describe("remote room mutation rejection", () => {
+  it.each(["pending", "stopped"] as const)(
+    "keeps another send streaming when a %s request is refused late",
+    async (previous) => {
+      selectPairedRoomHost()
+      const pairing = jest.requireMock("@/lib/platform/web-companion")
+        .hasWebCompanionTarget as jest.Mock
+      pairing.mockReturnValue(true)
+      const { sendRoomTurn, stopRoomTurn } = jest.requireMock("@/lib/companion/room-send-client")
+      let refuse!: () => void
+      const first = new Promise<{ accepted: false }>((resolve) => {
+        refuse = () => resolve({ accepted: false })
+      })
+      sendRoomTurn.mockReturnValueOnce(first).mockResolvedValueOnce({ accepted: true })
+      stopRoomTurn.mockResolvedValueOnce(undefined)
+      const { result, unmount } = renderHook(() => useTeamChat())
+      try {
+        await act(async () => {
+          const pending = result.current.regenerate("team-1")
+          if (previous === "stopped") await result.current.stop("team-1")
+          await expect(result.current.send("newer", { sessionId: "team-1" })).resolves.toBe(true)
+          refuse()
+          await pending
+        })
+        expect(isCompanionRoomActive("team-1")).toBe(true)
+        expect(chatState.statusBySession["team-1"]).toBe("streaming")
+        expect(chatState.setSessionDiagnostic).not.toHaveBeenCalled()
+      } finally {
+        unmount()
+        pairing.mockReturnValue(false)
+      }
+    }
+  )
+
+  it.each(
+    ["send", "regenerate", "editAndResend"].flatMap((action) => [
+      { action, reply: { accepted: true, replyExpected: false } },
+      { action, reply: { accepted: true, settlementId: "receipt", settlementUnavailable: true } },
+    ])
+  )(
+    "releases $action after an admission without an observable outcome $reply",
+    async ({ action, reply }) => {
+      selectPairedRoomHost()
+      const pairing = jest.requireMock("@/lib/platform/web-companion")
+        .hasWebCompanionTarget as jest.Mock
+      pairing.mockReturnValue(true)
+      const { sendRoomTurn } = jest.requireMock("@/lib/companion/room-send-client")
+      sendRoomTurn.mockResolvedValueOnce(reply)
+      const { result, unmount } = renderHook(() => useTeamChat())
+      try {
+        await act(async () => {
+          if (action === "send") {
+            await expect(result.current.send("notes", { sessionId: "team-1" })).resolves.toBe(true)
+          } else if (action === "regenerate") await result.current.regenerate("team-1")
+          else await result.current.editAndResend("u-1", "notes", "team-1")
+        })
+        expect(isCompanionRoomActive("team-1")).toBe(false)
+        expect(chatState.statusBySession["team-1"]).toBe("idle")
+        expect(chatState.setSessionDiagnostic).not.toHaveBeenCalled()
+      } finally {
+        unmount()
+        pairing.mockReturnValue(false)
+      }
+    }
+  )
+
   it.each(["regenerate", "editAndResend"] as const)(
     "clears busy state when %s is refused",
     async (action) => {
-      isTauriMock.mockReturnValue(false)
+      selectPairedRoomHost()
       const pairing = jest.requireMock("@/lib/platform/web-companion")
         .hasWebCompanionTarget as jest.Mock
       pairing.mockReturnValue(true)
@@ -3568,8 +3470,14 @@ describe("remote room mutation rejection", () => {
           if (action === "regenerate") await result.current.regenerate()
           else await result.current.editAndResend("u-1", "edit")
         })
-        expect(chatState.setSessionStatus).toHaveBeenCalledWith("team-1", "idle")
-        expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith("team-1", expect.anything())
+        expect(chatState.setSessionStatus).toHaveBeenCalledWith("team-1", "idle", {
+          preserveTurnOutcome: true,
+        })
+        expect(isCompanionRoomActive("team-1")).toBe(false)
+        expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith("team-1", expect.anything(), {
+          preserveTurnOutcome: true,
+        })
+        expect(chatState.statusBySession["team-1"]).toBe("error")
         unmount()
       } finally {
         pairing.mockReturnValue(false)
@@ -3585,7 +3493,7 @@ describe("remote room mutation rejection", () => {
   it.each(["send", "regenerate", "editAndResend"] as const)(
     "shows the host's shared-room refusal of a %s as its own diagnostic",
     async (action) => {
-      isTauriMock.mockReturnValue(false)
+      selectPairedRoomHost()
       const pairing = jest.requireMock("@/lib/platform/web-companion")
         .hasWebCompanionTarget as jest.Mock
       pairing.mockReturnValue(true)
@@ -3599,10 +3507,14 @@ describe("remote room mutation rejection", () => {
           else if (action === "regenerate") await result.current.regenerate("team-1")
           else await result.current.editAndResend("u-1", "edit", "team-1")
         })
-        expect(chatState.setSessionStatus).toHaveBeenCalledWith("team-1", "idle")
+        expect(chatState.setSessionStatus).toHaveBeenCalledWith("team-1", "idle", {
+          preserveTurnOutcome: true,
+        })
+        expect(isCompanionRoomActive("team-1")).toBe(false)
         expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith(
           "team-1",
-          expect.objectContaining({ code: "roomRunsOnServer" })
+          expect.objectContaining({ code: "roomRunsOnServer" }),
+          { preserveTurnOutcome: true }
         )
         unmount()
       } finally {
@@ -3614,7 +3526,7 @@ describe("remote room mutation rejection", () => {
   it.each(["regenerate", "editAndResend"] as const)(
     "names the files the host could not resend with a %s",
     async (action) => {
-      isTauriMock.mockReturnValue(false)
+      selectPairedRoomHost()
       const pairing = jest.requireMock("@/lib/platform/web-companion")
         .hasWebCompanionTarget as jest.Mock
       pairing.mockReturnValue(true)
@@ -3647,7 +3559,7 @@ describe("companion stop", () => {
    * and pending member stops included (ADR-0252 P2).
    */
   it("releases the room here the way a local stop does, then asks the host to stop", async () => {
-    isTauriMock.mockReturnValue(false)
+    selectPairedRoomHost()
     const pairing = jest.requireMock("@/lib/platform/web-companion")
       .hasWebCompanionTarget as jest.Mock
     pairing.mockReturnValue(true)
@@ -3661,7 +3573,7 @@ describe("companion stop", () => {
       })
       expect(chatState.clearSteerQueue).toHaveBeenCalledWith("team-1")
       expect(chatState.setSessionStatus).toHaveBeenCalledWith("team-1", "idle", {
-        turnOutcome: "interrupted",
+        preserveTurnOutcome: true,
       })
       expect(uiState.clearMemberStatusFor).toHaveBeenCalledWith("team-1")
       expect(uiState.clearStopRequestsFor).toHaveBeenCalledWith("team-1")
@@ -3678,7 +3590,7 @@ describe("companion steer admission", () => {
     // The queue copy is the only carrier when the HOST rebuilds the row —
     // without it the remote drain persists a user message with no
     // `metadata.mentions` and the citation never reaches the backlink index.
-    isTauriMock.mockReturnValue(false)
+    selectPairedRoomHost()
     const pairing = jest.requireMock("@/lib/platform/web-companion")
       .hasWebCompanionTarget as jest.Mock
     pairing.mockReturnValue(true)
@@ -3708,18 +3620,24 @@ describe("companion steer admission", () => {
     }
   })
 
-  it("forwards a drained entry's picked members to room_send", async () => {
+  it("forwards drained members and skills without consuming the next draft's picks", async () => {
     // The Host addresses the drained turn from the RPC fields alone: without
     // the pick, a follow-up to one member of a `mention_only` room reaches no one.
-    isTauriMock.mockReturnValue(false)
+    selectPairedRoomHost()
     const pairing = jest.requireMock("@/lib/platform/web-companion")
       .hasWebCompanionTarget as jest.Mock
     pairing.mockReturnValue(true)
     const sendRoomTurn = jest.requireMock("@/lib/companion/room-send-client")
       .sendRoomTurn as jest.Mock
     sendRoomTurn.mockResolvedValue({ accepted: true })
+    chatState.skillsBySession["team-1"] = ["next"]
     chatState.steerQueue = [
-      { id: "queued-entry", text: "follow-up", targetMemberIds: ["m-reviewer"] },
+      {
+        id: "queued-entry",
+        text: "follow-up",
+        targetMemberIds: ["m-reviewer"],
+        ephemeralSkillIds: ["queued"],
+      },
     ]
     try {
       const { result, unmount } = renderHook(() => useTeamChat())
@@ -3728,9 +3646,14 @@ describe("companion steer admission", () => {
       })
       await waitFor(() =>
         expect(sendRoomTurn).toHaveBeenCalledWith(
-          expect.objectContaining({ sessionId: "team-1", targetMemberIds: ["m-reviewer"] })
+          expect.objectContaining({
+            sessionId: "team-1",
+            targetMemberIds: ["m-reviewer"],
+            ephemeralSkillIds: ["queued"],
+          })
         )
       )
+      expect(chatState.skillsBySession["team-1"]).toEqual(["next"])
       unmount()
     } finally {
       pairing.mockReturnValue(false)
@@ -3741,7 +3664,7 @@ describe("companion steer admission", () => {
   it.each(["accepted", "refused", "rejected"] as const)(
     "marks the queued message only after Host admission: %s",
     async (outcome) => {
-      isTauriMock.mockReturnValue(false)
+      selectPairedRoomHost()
       const pairing = jest.requireMock("@/lib/platform/web-companion")
         .hasWebCompanionTarget as jest.Mock
       pairing.mockReturnValue(true)
@@ -3830,13 +3753,17 @@ describe("useTeamChat — send outcome", () => {
 
   it("resolves false when the host runner refuses the turn before admission", async () => {
     getSessionMock.mockResolvedValueOnce({ id: "team-1", kind: "direct" })
+    chatState.skillsBySession["team-1"] = ["review"]
     const { result } = renderHook(() => useTeamChat())
     await flush()
+    const before = subscribers.length
     let outcome: boolean | undefined
     await act(async () => {
       outcome = await result.current.send("hi")
     })
     expect(outcome).toBe(false)
+    expect(chatState.skillsBySession["team-1"]).toEqual(["review"])
+    expect(subscribers).toHaveLength(before)
     expect(persistMessagesMock).not.toHaveBeenCalled()
   })
 
@@ -3904,7 +3831,7 @@ describe("useTeamChat — send outcome", () => {
 
   describe("on a companion", () => {
     function companion() {
-      isTauriMock.mockReturnValue(false)
+      selectPairedRoomHost()
       const pairing = jest.requireMock("@/lib/platform/web-companion")
         .hasWebCompanionTarget as jest.Mock
       pairing.mockReturnValue(true)
@@ -3933,13 +3860,18 @@ describe("useTeamChat — send outcome", () => {
       async (_label, arrange) => {
         const env = companion()
         arrange(env.sendRoomTurn)
+        chatState.skillsBySession["team-1"] = ["review"]
         try {
           const { result, unmount } = renderHook(() => useTeamChat())
+          const before = subscribers.length
           let outcome: boolean | undefined
           await act(async () => {
             outcome = await result.current.send("retry me", { sessionId: "team-1" })
           })
           expect(outcome).toBe(false)
+          expect(isCompanionRoomActive("team-1")).toBe(false)
+          expect(chatState.skillsBySession["team-1"]).toEqual(["review"])
+          expect(subscribers).toHaveLength(before)
           // It was shown while the host was asked, then taken back: a retry
           // from the restored draft must not leave a second bubble.
           expect(chatState.replaceSessionMessages).toHaveBeenCalledWith("team-1", [
@@ -3947,13 +3879,99 @@ describe("useTeamChat — send outcome", () => {
             expect.objectContaining({ id: "u1" }),
           ])
           expect(chatState.messages).toEqual([env.earlier])
-          expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith("team-1", expect.anything())
+          expect(chatState.setSessionDiagnostic).toHaveBeenCalledWith("team-1", expect.anything(), {
+            preserveTurnOutcome: true,
+          })
           unmount()
         } finally {
           env.restore()
         }
       }
     )
+
+    it("consumes only the picks held through host admission, including across focus changes", async () => {
+      const env = companion()
+      chatState.openSessionIds = ["team-1", "focused"]
+      chatState.skillsBySession = { "team-1": ["review", "again"], focused: ["unrelated"] }
+      let accept!: (reply: { accepted: boolean }) => void
+      env.sendRoomTurn.mockReturnValueOnce(
+        new Promise((resolve) => {
+          accept = resolve
+        })
+      )
+      try {
+        const { result } = renderHook(() => useTeamChat())
+        const before = subscribers.length
+        await act(async () => {
+          const pending = result.current.send("one turn")
+          expect(chatState.skillsBySession["team-1"]).toEqual(["review", "again"])
+          chatState.activeSessionId = "focused"
+          chatState.setEphemeralSkillIds(["review"], "team-1")
+          chatState.setEphemeralSkillIds(["review", "new", "again"], "team-1")
+          accept({ accepted: true })
+          await pending
+        })
+        expect(env.sendRoomTurn).toHaveBeenLastCalledWith(
+          expect.objectContaining({ sessionId: "team-1", ephemeralSkillIds: ["review", "again"] })
+        )
+        expect(chatState.skillsBySession).toEqual({
+          "team-1": ["new", "again"],
+          focused: ["unrelated"],
+        })
+        expect(subscribers).toHaveLength(before)
+        expect(JSON.stringify(chatState.messages)).not.toContain("ephemeralSkillIds")
+      } finally {
+        env.restore()
+      }
+    })
+
+    it("reserves the next draft's skills for a fresh send after a regenerate and edit", async () => {
+      const env = companion()
+      env.sendRoomTurn.mockResolvedValue({ accepted: true })
+      chatState.skillsBySession["team-1"] = ["next"]
+      try {
+        const { result } = renderHook(() => useTeamChat())
+        await act(async () => {
+          await result.current.regenerate()
+          await result.current.editAndResend("earlier", "updated")
+          await result.current.send("new turn")
+          await result.current.send("another turn")
+        })
+        const requests = env.sendRoomTurn.mock.calls
+          .slice(-4)
+          .map(([request]) => request.ephemeralSkillIds)
+        expect(requests).toEqual([undefined, undefined, ["next"], undefined])
+        expect(chatState.skillsBySession["team-1"]).toEqual([])
+      } finally {
+        env.restore()
+      }
+    })
+
+    it("checks the current room operation again before an optimistic paired send", async () => {
+      const env = companion()
+      const before = getRuntimeSnapshot()
+      env.sendRoomTurn.mockClear()
+      env.sendRoomTurn.mockResolvedValue({ accepted: true })
+      try {
+        const { result } = renderHook(() => useTeamChat())
+        setRuntimeSnapshot({
+          target: { kind: "companion", id: "pair", platform: "web", hostKind: "desktop" },
+          vaultState: "unlocked",
+          connectionState: "online",
+          host: { compatible: true, operations: ["agent_send"], grants: ["agent.run"] },
+        })
+        await act(async () => {
+          await expect(result.current.send("do not drop")).resolves.toBe(false)
+          await result.current.regenerate()
+          await result.current.editAndResend("u1", "changed")
+        })
+        expect(env.sendRoomTurn).not.toHaveBeenCalled()
+        expect(chatState.replaceSessionMessages).not.toHaveBeenCalled()
+      } finally {
+        setRuntimeSnapshot(before)
+        env.restore()
+      }
+    })
 
     it("resolves true and keeps the optimistic bubble once the host took the turn", async () => {
       const env = companion()

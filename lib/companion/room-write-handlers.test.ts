@@ -1,4 +1,8 @@
 const getHostRoomRunnerMock = jest.fn()
+const publishHostEvent = jest.fn()
+jest.mock("./host-event-publisher", () => ({
+  publishHostEvent: (...args: unknown[]) => publishHostEvent(...args),
+}))
 jest.mock("@/lib/chat/room/runner-host", () => ({
   getHostRoomRunner: () => getHostRoomRunnerMock(),
 }))
@@ -33,7 +37,7 @@ function fakeRunner() {
       opts.onAccepted?.()
       return pending
     }),
-    regenerate: jest.fn((_session: string, onAccepted?: () => void) => {
+    regenerate: jest.fn((...[, onAccepted]: Parameters<RoomRunner["regenerate"]>) => {
       onAccepted?.()
       return pending
     }),
@@ -56,6 +60,7 @@ const deps = (runner: RoomRunner) => ({
 })
 
 beforeEach(() => {
+  publishHostEvent.mockClear()
   getHostRoomRunnerMock.mockReset()
   readHostPersonMock.mockReset()
   getPairedDeviceMock.mockReset()
@@ -131,6 +136,7 @@ describe("roomSend", () => {
       sessionId: "room-1",
       onAccepted: expect.any(Function),
       onRefused: expect.any(Function),
+      onSettled: expect.any(Function),
       attachmentManifest: [{ id: "att-1" }],
       webSearchContext: { query: "q" },
       author: { kind: "human", id: "usr_host", displayName: "Pixel 9", source: "device:dev-1" },
@@ -260,6 +266,7 @@ describe("roomSend", () => {
       "room-1",
       expect.any(Function),
       expect.any(Function),
+      expect.any(Function),
       expect.any(Function)
     )
     expect(calls.send).not.toHaveBeenCalled()
@@ -274,6 +281,7 @@ describe("roomSend", () => {
       "fixed",
       expect.objectContaining({
         onAccepted: expect.any(Function),
+        onSettled: expect.any(Function),
         author: expect.objectContaining({ source: "device:dev-1" }),
       })
     )
@@ -339,6 +347,89 @@ describe("roomSend", () => {
       })
     )
     release()
+  })
+
+  it.each([
+    { content: "private message" },
+    { content: "private edit", editMessageId: "u-1" },
+    { regenerate: true },
+  ])(
+    "reports a resolved turn's preparation error for %j without sending its diagnostic",
+    async (request) => {
+      const fixture = fakeRunner()
+      const prepare = async ({
+        onAccepted,
+        onSettled,
+      }: Pick<RoomSendOptions, "onAccepted" | "onSettled">) => {
+        onAccepted?.({ replyExpected: true })
+        onSettled?.(true)
+      }
+      fixture.calls.send.mockImplementationOnce((_content, opts) => prepare(opts))
+      fixture.calls.editAndResend.mockImplementationOnce((_room, _message, _content, opts) =>
+        prepare(opts)
+      )
+      fixture.calls.regenerate.mockImplementationOnce(
+        (_room, onAccepted, _files, _refused, onSettled) => prepare({ onAccepted, onSettled })
+      )
+      const result = await roomSend(
+        { ...request, sessionId: "room-1", callerDeviceId: "dev-1" },
+        deps(fixture.runner)
+      )
+      expect(result.settlementId).toEqual(expect.any(String))
+      expect(publishHostEvent).toHaveBeenCalledTimes(1)
+      expect(publishHostEvent).toHaveBeenCalledWith("room://turn-settled", {
+        settlementId: result.settlementId,
+        failed: true,
+      })
+      fixture.release()
+    }
+  )
+
+  it.each([true, false])(
+    "settles a detached admission by opaque id alone (failed=%s)",
+    async (failed) => {
+      const fixture = fakeRunner()
+      let finish!: () => void
+      const completion = new Promise<void>((resolve, reject) => {
+        finish = failed ? () => reject(new Error("local details")) : resolve
+      })
+      fixture.calls.send.mockImplementationOnce((_content, opts) => {
+        opts.onAccepted?.({ replyExpected: true })
+        return completion
+      })
+      const log = jest.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        const result = await roomSend(
+          { sessionId: "room-1", callerDeviceId: "dev-1", content: "private message" },
+          deps(fixture.runner)
+        )
+        expect(result).toEqual({ accepted: true, settlementId: expect.any(String) })
+        expect(publishHostEvent).not.toHaveBeenCalled()
+        finish()
+        await Promise.allSettled([completion])
+        expect(publishHostEvent.mock.calls).toEqual([
+          ["room://turn-settled", { settlementId: result.settlementId, failed }],
+        ])
+      } finally {
+        finish()
+        fixture.release()
+        log.mockRestore()
+      }
+    }
+  )
+
+  it("distinguishes an admitted silent turn from a refused turn", async () => {
+    const fixture = fakeRunner()
+    fixture.calls.send.mockImplementationOnce(async (_content, opts) => {
+      opts.onAccepted?.({ replyExpected: false })
+    })
+    await expect(
+      roomSend(
+        { sessionId: "room-1", callerDeviceId: "dev-1", content: "notes" },
+        deps(fixture.runner)
+      )
+    ).resolves.toEqual({ accepted: true, replyExpected: false })
+    fixture.release()
   })
 
   it("waits for actual admission and reports early refusals", async () => {
@@ -495,6 +586,46 @@ describe("room_send reference metadata", () => {
     )
     release()
   })
+})
+
+describe("room_send one-turn skills", () => {
+  const turn = { sessionId: "room-1", callerDeviceId: "dev-1", content: "go" }
+
+  it.each([{ regenerate: true }, { editMessageId: "u-1" }])(
+    "validates even unused picks on %j",
+    async (operation) => {
+      const { runner, release } = fakeRunner()
+      await expect(
+        roomSend({ ...turn, ...operation, ephemeralSkillIds: [" "] }, deps(runner))
+      ).rejects.toThrow(/room_send\.ephemeralSkillIds/)
+      release()
+    }
+  )
+
+  it("forwards the ordered picks only when present", async () => {
+    const { runner, calls, release } = fakeRunner()
+    const ephemeralSkillIds = ["review", "translate"]
+    await roomSend({ ...turn, ephemeralSkillIds }, deps(runner))
+    expect(calls.send).toHaveBeenCalledWith("go", expect.objectContaining({ ephemeralSkillIds }))
+    await roomSend({ ...turn, ephemeralSkillIds: [] }, deps(runner))
+    expect(calls.send).toHaveBeenLastCalledWith(
+      "go",
+      expect.not.objectContaining({ ephemeralSkillIds: expect.anything() })
+    )
+    release()
+  })
+
+  it.each([["review"], [null], [[""]], [["   "]], [["review", 2]], [[{ name: "review" }]]])(
+    "refuses malformed picks %j before dispatch",
+    async (ephemeralSkillIds) => {
+      const { runner, calls, release } = fakeRunner()
+      await expect(roomSend({ ...turn, ephemeralSkillIds }, deps(runner))).rejects.toThrow(
+        /room_send\.ephemeralSkillIds/
+      )
+      expect(calls.send).not.toHaveBeenCalled()
+      release()
+    }
+  )
 })
 
 describe("roomStop", () => {

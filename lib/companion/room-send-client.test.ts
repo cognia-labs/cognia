@@ -1,6 +1,21 @@
 const callMock = jest.fn<Promise<unknown>, [string, unknown]>()
+const subscribeMock = jest.fn()
+const whenSubscribed = jest.fn()
+const sameHost = jest.fn()
+const hasSubscribedChannels = jest.fn()
+jest.mock("@/lib/platform/capabilities", () => ({ detectHostProfile: () => "mobile-companion" }))
+jest.mock("@/lib/execution/dispatch-transport", () => ({
+  captureDispatchTransport: () => ({
+    target: { call: callMock, whenSubscribed, hasSubscribedChannels },
+    sameHost,
+  }),
+}))
 jest.mock("@/lib/tauri", () => ({
-  transport: { call: (...args: [string, unknown]) => callMock(...args) },
+  transport: {
+    call: (...args: [string, unknown]) => callMock(...args),
+    subscribe: (...args: unknown[]) => subscribeMock(...args),
+    whenSubscribed: (...args: unknown[]) => whenSubscribed(...args),
+  },
 }))
 
 import {
@@ -8,15 +23,120 @@ import {
   ROOM_STOP_COMMAND,
   roomSendRefusalMessage,
   roomSendRefusalOf,
+  onRoomTurnSettled,
   sendRoomTurn,
   stopRoomTurn,
 } from "./room-send-client"
 
 beforeEach(() => {
   callMock.mockReset()
+  whenSubscribed.mockReset()
+  sameHost.mockReset().mockReturnValue(true)
+  hasSubscribedChannels.mockReset().mockReturnValue(true)
 })
 
 describe("sendRoomTurn", () => {
+  it("waits for reply and settlement subscriptions before issuing a fast turn", async () => {
+    hasSubscribedChannels.mockReturnValueOnce(false)
+    let acknowledge!: () => void
+    whenSubscribed.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        acknowledge = resolve
+      })
+    )
+    callMock.mockResolvedValueOnce({ accepted: true, settlementId: "receipt" })
+    const result = sendRoomTurn({ sessionId: "room-1", content: "review" })
+    expect(whenSubscribed).toHaveBeenCalledWith(["claude://message", "room://turn-settled"], 5000)
+    expect(callMock).not.toHaveBeenCalled()
+    acknowledge()
+    await expect(result).resolves.toEqual({ accepted: true, settlementId: "receipt" })
+    expect(callMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { content: "review" },
+    { content: "edited", editMessageId: "m1" },
+    { regenerate: true },
+  ])("never sends %j after Stop cancels its readiness wait", async (request) => {
+    let release!: () => void
+    whenSubscribed.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve
+      })
+    )
+    hasSubscribedChannels.mockReturnValueOnce(false)
+    callMock.mockResolvedValue({ accepted: true })
+    const waiting = sendRoomTurn({ ...request, sessionId: "room-1" })
+    await stopRoomTurn("room-1")
+    const replacement = sendRoomTurn({ sessionId: "room-1", content: "new" })
+    release()
+    await expect(waiting).resolves.toEqual({ accepted: false })
+    await expect(replacement).resolves.toEqual({ accepted: true })
+    expect(callMock.mock.calls).toEqual([
+      [ROOM_STOP_COMMAND, { sessionId: "room-1" }],
+      [ROOM_SEND_COMMAND, { sessionId: "room-1", content: "new" }],
+    ])
+  })
+
+  it("does not cancel a pending send on a member stop or a different room's stop", async () => {
+    hasSubscribedChannels.mockReturnValueOnce(false)
+    callMock.mockResolvedValue({ accepted: true })
+    const waiting = sendRoomTurn({ sessionId: "room-1", content: "go" })
+    await Promise.all([stopRoomTurn("room-1", "ava"), stopRoomTurn("room-2")])
+    await expect(waiting).resolves.toEqual({ accepted: true })
+  })
+
+  it("does not dispatch to a replacement Host after waiting", async () => {
+    hasSubscribedChannels.mockReturnValueOnce(false)
+    sameHost.mockReturnValue(false)
+    await expect(sendRoomTurn({ sessionId: "room-1", content: "go" })).resolves.toEqual({
+      accepted: false,
+    })
+    expect(callMock).not.toHaveBeenCalled()
+  })
+
+  it("declines an RPC without a live member event subscription", async () => {
+    hasSubscribedChannels.mockReturnValue(false)
+    await expect(sendRoomTurn({ sessionId: "room-1", content: "go" })).resolves.toEqual({
+      accepted: false,
+    })
+    expect(callMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ accepted: true }, { accepted: true }],
+    [
+      { accepted: true, settlementId: "receipt" },
+      { accepted: true, settlementId: "receipt", settlementUnavailable: true },
+    ],
+  ])(
+    "preserves admission when only member messages are subscribed for %j",
+    async (reply, expected) => {
+      hasSubscribedChannels.mockImplementation((channels: string[]) =>
+        channels.every((channel) => channel === "claude://message")
+      )
+      callMock.mockResolvedValueOnce(reply)
+      await expect(sendRoomTurn({ sessionId: "room-1", content: "go" })).resolves.toEqual(expected)
+      expect(callMock).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("subscribes to typed settlement frames and releases the listener", () => {
+    const release = jest.fn()
+    subscribeMock.mockReturnValue(release)
+    const receive = jest.fn()
+    const unsubscribe = onRoomTurnSettled(receive)
+    expect(subscribeMock).toHaveBeenCalledWith("room://turn-settled", expect.any(Function))
+    const frame = subscribeMock.mock.calls[0][1]
+    frame(null)
+    frame({ settlementId: "", failed: true })
+    frame({ settlementId: "receipt", failed: "true" })
+    frame({ settlementId: "receipt", failed: true })
+    expect(receive.mock.calls).toEqual([[{ settlementId: "receipt", failed: true }]])
+    unsubscribe()
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
   it("forwards optional template provenance to the host", async () => {
     const templateRun = {
       templateId: "review",
@@ -38,12 +158,14 @@ describe("sendRoomTurn", () => {
     const result = await sendRoomTurn({
       sessionId: "room-1",
       content: "hello",
+      ephemeralSkillIds: ["review", "translate"] as const,
       webSearchContext: { query: "q" } as never,
     })
     expect(result).toEqual({ accepted: true })
     expect(callMock).toHaveBeenCalledWith(ROOM_SEND_COMMAND, {
       sessionId: "room-1",
       content: "hello",
+      ephemeralSkillIds: ["review", "translate"],
       webSearchContext: { query: "q" },
     })
     expect(ROOM_SEND_COMMAND).toBe("room_send")

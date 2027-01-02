@@ -30,7 +30,12 @@ import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { getHostRoomRunner } from "@/lib/chat/room/runner-host"
 import type { RoomRunner, RoomSendOptions } from "@/lib/chat/room/runner"
 import type { RoomTurnRefusal } from "@/lib/chat/room/types"
-import { roomSendRefusalMessage, type RoomSendResponse } from "./room-send-client"
+import { publishHostEvent } from "./host-event-publisher"
+import {
+  ROOM_TURN_SETTLED_CHANNEL,
+  roomSendRefusalMessage,
+  type RoomSendResponse,
+} from "./room-send-client"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { readHostPerson } from "@/lib/identity/host-person"
 import { getPairedDevice } from "@/lib/db/paired-devices"
@@ -108,31 +113,48 @@ export async function resolveRoomAuthor(
  */
 function awaitRoomAdmission(
   start: (
-    onAccepted: () => void,
+    onAccepted: NonNullable<RoomSendOptions["onAccepted"]>,
     onNotResent: (filenames: readonly string[]) => void,
-    onRefused: (reason: RoomTurnRefusal) => void
+    onRefused: (reason: RoomTurnRefusal) => void,
+    onSettled: (failed: boolean) => void
   ) => Promise<void>
 ): Promise<RoomSendResponse> {
   return new Promise((resolve, reject) => {
     let accepted = false
+    let failed = false
+    let settlementId: string | undefined
     let notResent: string[] = []
     const completion = start(
-      () => {
+      (admission) => {
+        if (admission?.replyExpected) settlementId = crypto.randomUUID()
         accepted = true
-        resolve({ accepted: true, ...(notResent.length > 0 ? { notResent } : {}) })
+        resolve({
+          accepted: true,
+          ...(settlementId ? { settlementId } : {}),
+          ...(admission?.replyExpected === false ? { replyExpected: false } : {}),
+          ...(notResent.length > 0 ? { notResent } : {}),
+        })
       },
       (filenames) => {
         notResent = [...filenames]
       },
       // The bridge carries a failure's message alone, so the refusal travels
       // as one the companion can read back (`roomSendRefusalOf`).
-      (reason) => reject(new Error(roomSendRefusalMessage(reason)))
+      (reason) => reject(new Error(roomSendRefusalMessage(reason))),
+      (turnFailed) => {
+        failed = turnFailed
+      }
     )
     void completion.then(
-      () => resolve({ accepted: false }),
+      () => {
+        if (!accepted) resolve({ accepted: false })
+        if (settlementId) void publishHostEvent(ROOM_TURN_SETTLED_CHANNEL, { settlementId, failed })
+      },
       (error) => {
         if (accepted) console.error("room turn failed after admission", error)
         else reject(error)
+        if (settlementId)
+          void publishHostEvent(ROOM_TURN_SETTLED_CHANNEL, { settlementId, failed: true })
       }
     )
   })
@@ -144,12 +166,13 @@ export async function roomSend(
 ): Promise<RoomSendResponse> {
   const sessionId = requireString(payload, "sessionId", "room_send")
   const callerDeviceId = requireString(payload, "callerDeviceId", "room_send")
+  const ephemeralSkillIds = readSkillIds(payload.ephemeralSkillIds)
   const runner = (deps.runner ?? defaultDeps.runner)()
   const author = await resolveRoomAuthor(callerDeviceId, deps)
 
   if (payload.regenerate === true) {
-    return awaitRoomAdmission((onAccepted, onNotResent, onRefused) =>
-      runner.regenerate(sessionId, onAccepted, onNotResent, onRefused)
+    return awaitRoomAdmission((onAccepted, onNotResent, onRefused, onSettled) =>
+      runner.regenerate(sessionId, onAccepted, onNotResent, onRefused, onSettled)
     )
   }
 
@@ -160,12 +183,13 @@ export async function roomSend(
     throw new Error("room_send.editMessageId must be a string when present")
   }
   if (typeof editMessageId === "string") {
-    return awaitRoomAdmission((onAccepted, onNotResent, onRefused) =>
+    return awaitRoomAdmission((onAccepted, onNotResent, onRefused, onSettled) =>
       runner.editAndResend(sessionId, editMessageId, content, {
         author,
         onAccepted,
         onNotResent,
         onRefused,
+        onSettled,
       })
     )
   }
@@ -209,10 +233,11 @@ export async function roomSend(
     )
   }
 
-  return awaitRoomAdmission((onAccepted, _onNotResent, onRefused) =>
+  return awaitRoomAdmission((onAccepted, _onNotResent, onRefused, onSettled) =>
     runner.send(content, {
       onAccepted,
       onRefused,
+      onSettled,
       sessionId,
       attachmentManifest,
       webSearchContext,
@@ -220,6 +245,7 @@ export async function roomSend(
       ...(templateRun ? { templateRun } : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(targetMemberIds ? { targetMemberIds } : {}),
+      ...(ephemeralSkillIds ? { ephemeralSkillIds } : {}),
       ...(citations ? { citations } : {}),
       ...(promptPreamble ? { promptPreamble } : {}),
     })
@@ -251,6 +277,14 @@ function readTargetMemberIds(value: unknown): string[] | undefined {
     throw new Error("room_send.targetMemberIds must be a list of member ids when present")
   }
   return value.length > 0 ? (value as string[]) : undefined
+}
+
+function readSkillIds(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || !value.every((id) => typeof id === "string" && id.trim())) {
+    throw new Error("room_send.ephemeralSkillIds must be a list of nonempty skill ids when present")
+  }
+  return value.length > 0 ? value : undefined
 }
 
 /**

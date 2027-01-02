@@ -15,7 +15,6 @@ jest.mock("next-intl", () => ({
   useTranslations: (scope: string) => (key: string) => `${scope}.${key}`,
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
-jest.mock("@/components/shell/use-shell-nav", () => ({ useShellNav: () => ({}) }))
 jest.mock("@/hooks/chat/use-session-link", () => ({ useSessionLink: jest.fn() }))
 jest.mock("@/hooks/chat/use-message-permalink", () => ({ useMessagePermalink: jest.fn() }))
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-run-client", () => ({

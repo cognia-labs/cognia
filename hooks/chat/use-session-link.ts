@@ -32,13 +32,12 @@ import {
   resolveSessionLinkTarget,
   type SessionLinkLookup,
 } from "@/lib/chat/message-permalink"
-import { followSessionWorkspace } from "@/lib/chat/focus-session"
+import { focusSession } from "@/lib/chat/focus-session"
 import { getSession } from "@/lib/db/sessions"
 import { parseFilesViewParams, type ParsedFilesView } from "@/lib/filespace/link-params"
 import type { OpenFileSpacePathArgs } from "@/lib/filespace/open"
 import type { OpenFileSpacePathResult } from "@/types/filespace"
 import { useChatStore } from "@/stores/chat"
-import { useUIStore } from "@/stores/ui"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
 
 /** The session a session-only link names, or null (no link, or a permalink). */
@@ -56,8 +55,6 @@ export interface UseSessionLinkOptions {
   onConsumed: () => void
   /** Called after `onConsumed` when the conversation does not exist here. */
   onUnresolved: () => void
-  /** Called after a conversation was focused, to bring the chat on screen. */
-  onOpened?: () => void
   /** Called when a files link's conversation opened but its file did not. */
   onFilesUnresolved?: (result: Exclude<OpenFileSpacePathResult, "opened">) => void
   /** Injected for tests. */
@@ -75,7 +72,6 @@ export function useSessionLink({
   params,
   onConsumed,
   onUnresolved,
-  onOpened,
   onFilesUnresolved,
   lookup = getSession,
   openFiles = defaultOpenFiles,
@@ -86,10 +82,10 @@ export function useSessionLink({
   const filesPath = filesView?.path
   const filesLine = filesView?.line
   const wantsFiles = filesView !== null
-  const callbacks = useRef({ onConsumed, onUnresolved, onOpened, onFilesUnresolved, openFiles })
+  const callbacks = useRef({ onConsumed, onUnresolved, onFilesUnresolved, openFiles })
   useEffect(() => {
-    callbacks.current = { onConsumed, onUnresolved, onOpened, onFilesUnresolved, openFiles }
-  }, [onConsumed, onUnresolved, onOpened, onFilesUnresolved, openFiles])
+    callbacks.current = { onConsumed, onUnresolved, onFilesUnresolved, openFiles }
+  }, [onConsumed, onUnresolved, onFilesUnresolved, openFiles])
 
   useEffect(() => {
     if (!sessionId) return
@@ -112,21 +108,20 @@ export function useSessionLink({
           if (asideId && useChatStore.getState().activeSessionId !== initialActive) return
           // Its workspace cannot be opened: the reason has been told, and it is
           // not "this link leads nowhere".
-          if (!followSessionWorkspace(session)) {
+          const focused = focusSession(session, focusId, (id) => {
+            const chat = useChatStore.getState()
+            if (chat.activeSessionId !== id) chat.setActiveSession(id)
+          })
+          if (!focused) {
             callbacks.current.onConsumed()
             return
           }
-          if (useChatStore.getState().activeSessionId !== focusId) {
-            useChatStore.getState().setActiveSession(focusId)
-          }
-          useUIStore.getState().requestConversationReveal(focusId)
           if (asideId && !(await revealSideChat(focusId, asideId, undefined, controller.signal))) {
             if (!cancelled) unresolved()
             return
           }
           if (cancelled) return
           callbacks.current.onConsumed()
-          callbacks.current.onOpened?.()
           if (!wantsFiles) return
           const view: ParsedFilesView = {
             ...(filesPath ? { path: filesPath } : {}),

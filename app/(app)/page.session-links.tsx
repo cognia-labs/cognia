@@ -5,7 +5,6 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { useShellNav } from "@/components/shell/use-shell-nav"
 import { useMessagePermalink } from "@/hooks/chat/use-message-permalink"
 import { useSessionLink } from "@/hooks/chat/use-session-link"
 import { PERMALINK_SESSION_PARAM } from "@/lib/chat/message-permalink"
@@ -48,7 +47,6 @@ export function SessionLinkConsumer() {
   const router = useRouter()
   const pathname = usePathname() ?? "/"
   const params = useSearchParams()
-  const { switchToDm } = useShellNav()
   const onConsumed = useCallback(() => {
     const rest = new URLSearchParams(params?.toString() ?? "")
     const targetSession = rest.get(PERMALINK_SESSION_PARAM)?.trim()
@@ -75,6 +73,6 @@ export function SessionLinkConsumer() {
     (result: OpenFileSpaceFailure) => toast.error(tFiles(OPEN_FAILURE_MESSAGE_KEY[result])),
     [tFiles]
   )
-  useSessionLink({ params, onConsumed, onUnresolved, onOpened: switchToDm, onFilesUnresolved })
+  useSessionLink({ params, onConsumed, onUnresolved, onFilesUnresolved })
   return null
 }

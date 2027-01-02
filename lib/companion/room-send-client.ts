@@ -13,6 +13,8 @@
 
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import { transport } from "@/lib/tauri"
+import { captureDispatchTransport } from "@/lib/execution/dispatch-transport"
+import { detectHostProfile } from "@/lib/platform/capabilities"
 import type { MessageReplyTo, SendContent, SendOptions } from "@cognia/agent-config-types"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import type { ContextRef } from "@/lib/chat/mentions/types"
@@ -21,6 +23,28 @@ import type { RoomTurnRefusal } from "@/lib/chat/room/types"
 
 export const ROOM_SEND_COMMAND = "room_send"
 export const ROOM_STOP_COMMAND = "room_stop"
+export const ROOM_TURN_SETTLED_CHANNEL = "room://turn-settled"
+const replyChannels = ["claude://message", ROOM_TURN_SETTLED_CHANNEL]
+const preparing = new Set<{ sessionId: string; cancel: () => void }>()
+
+export interface RoomTurnSettlement {
+  settlementId: string
+  failed: boolean
+}
+
+export function onRoomTurnSettled(receive: (frame: RoomTurnSettlement) => void) {
+  return transport.subscribe<RoomTurnSettlement>(ROOM_TURN_SETTLED_CHANNEL, (frame) => {
+    if (
+      frame &&
+      typeof frame.settlementId === "string" &&
+      frame.settlementId.length > 0 &&
+      frame.settlementId.length <= 64 &&
+      typeof frame.failed === "boolean"
+    ) {
+      receive({ settlementId: frame.settlementId, failed: frame.failed })
+    }
+  })
+}
 
 export interface RoomSendRequest {
   sessionId: string
@@ -38,6 +62,7 @@ export interface RoomSendRequest {
   replyTo?: MessageReplyTo
   /** The members the composer picked to answer (ADR-0177), in pick order. */
   targetMemberIds?: string[]
+  ephemeralSkillIds?: readonly string[]
   /**
    * The records this turn cites (ADR-0157): the sent context chips plus the
    * typed `@…` tokens. The envelope inside `content` carries the snapshot to
@@ -52,6 +77,9 @@ export interface RoomSendRequest {
 
 export interface RoomSendResponse {
   accepted: boolean
+  /** False when the Host stored the turn without starting a member. */
+  replyExpected?: boolean
+  settlementId?: string
   /**
    * For a regenerate or an edit: files the host could not send again with the
    * turn (a natively sent video, an image whose bytes are gone), by filename.
@@ -86,11 +114,42 @@ export function roomSendRefusalOf(err: unknown): RoomTurnRefusal | null {
   return ROOM_TURN_REFUSALS.find((known) => known === reason) ?? null
 }
 
-export async function sendRoomTurn(request: RoomSendRequest): Promise<RoomSendResponse> {
-  const result = await transport.call<RoomSendResponse | null>(ROOM_SEND_COMMAND, {
+export type RoomSendResult = RoomSendResponse & { settlementUnavailable?: true }
+
+export async function sendRoomTurn(request: RoomSendRequest): Promise<RoomSendResult> {
+  const { target, sameHost } = captureDispatchTransport(detectHostProfile())
+  if (target.whenSubscribed && !target.hasSubscribedChannels?.(replyChannels)) {
+    let cancel!: () => void
+    const stopped = new Promise<void>((resolve) => {
+      cancel = resolve
+    })
+    const attempt = { sessionId: request.sessionId, cancel }
+    preparing.add(attempt)
+    try {
+      await Promise.race([target.whenSubscribed(replyChannels, 5000), stopped])
+      if (
+        !preparing.has(attempt) ||
+        !sameHost() ||
+        target.hasSubscribedChannels?.(["claude://message"]) === false
+      ) {
+        return { accepted: false }
+      }
+    } finally {
+      preparing.delete(attempt)
+    }
+  }
+  const subscribed = target.hasSubscribedChannels?.(replyChannels)
+  const result = await target.call<RoomSendResponse | null>(ROOM_SEND_COMMAND, {
     ...request,
     ...(request.attachmentManifest ? { attachmentManifest: [...request.attachmentManifest] } : {}),
   })
+  if (
+    result?.accepted &&
+    result.settlementId &&
+    (subscribed === false || target.hasSubscribedChannels?.(replyChannels) === false)
+  ) {
+    return { ...result, settlementUnavailable: true }
+  }
   return result ?? { accepted: false }
 }
 
@@ -99,6 +158,13 @@ export async function sendRoomTurn(request: RoomSendRequest): Promise<RoomSendRe
  * while the rest of the round goes on.
  */
 export async function stopRoomTurn(sessionId: string, characterId?: string): Promise<void> {
+  if (!characterId) {
+    for (const attempt of preparing) {
+      if (attempt.sessionId !== sessionId) continue
+      preparing.delete(attempt)
+      attempt.cancel()
+    }
+  }
   await transport.call<null>(ROOM_STOP_COMMAND, {
     sessionId,
     ...(characterId ? { characterId } : {}),

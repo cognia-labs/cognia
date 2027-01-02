@@ -20,7 +20,7 @@ import { withScopedAsides } from "./session-exposure"
 
 export type SessionLinkMetadata = Pick<
   ChatSession,
-  "projectId" | "kind" | "visibility" | "surfaceBinding" | "platformBinding"
+  "projectId" | "kind" | "teamId" | "visibility" | "surfaceBinding" | "platformBinding"
 >
 export type SessionLinkLookup = (id: string) => Promise<SessionLinkMetadata | undefined>
 

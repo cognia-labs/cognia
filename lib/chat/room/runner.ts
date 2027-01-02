@@ -186,7 +186,8 @@ export interface RoomSendOptions {
   sessionId: string
   continuationOf?: string
   /** Internal admission notification; never supplied by a remote payload. */
-  onAccepted?: () => void
+  onAccepted?: (admission?: { replyExpected: boolean }) => void
+  onSettled?: (failed: boolean) => void
   /** Internal refusal notification, the counterpart of `onAccepted`. */
   onRefused?: (reason: RoomTurnRefusal) => void
   /** Attachment provenance for the optimistic user message. */
@@ -233,6 +234,7 @@ export interface RoomSendOptions {
    * an explicit `@` does. This is how a `manual` team gets its reply.
    */
   targetMemberIds?: readonly string[]
+  ephemeralSkillIds?: readonly string[]
   /** What the context envelope carries (`lib/chat/prompt-preamble.ts`). */
   promptPreamble?: PromptPreambleSummary
   /** The records this turn cites, from the composer's sent chips. */
@@ -254,7 +256,10 @@ export interface RoomSendOptions {
 }
 
 /** Options for `editAndResend`: a send's, plus where to report files left out. */
-export type RoomEditOptions = Omit<RoomSendOptions, "sessionId" | "branchTag"> & {
+export type RoomEditOptions = Omit<
+  RoomSendOptions,
+  "sessionId" | "branchTag" | "ephemeralSkillIds"
+> & {
   /** The filenames the edited row cannot send again, before the turn is accepted. */
   onNotResent?: (filenames: readonly string[]) => void
 }
@@ -267,6 +272,7 @@ type ResolverMap = Map<string, SubResolver>
 
 interface SubResolverCtx {
   senderId: string
+  replyId?: string
   projectId?: string
   startedAt: number
   extraMetadata?: Record<string, unknown>
@@ -308,6 +314,7 @@ interface RunCommonArgs {
   turnEmbedding?: number[]
   turnMemoryDeps?: ApplyMemoryContextDeps
   turnUserMessage?: string
+  ephemeralSkillIds?: readonly string[]
   turnRows: TurnRows
 }
 
@@ -335,6 +342,7 @@ interface RunMemberArgs {
   turnEmbedding?: number[]
   turnMemoryDeps?: ApplyMemoryContextDeps
   turnUserMessage?: string
+  ephemeralSkillIds?: readonly string[]
   /**
    * Set only when `sendContent` is the turn itself: those rows leave the room
    * record. A supervisor's trigger is not the turn, so it reads the question
@@ -354,11 +362,39 @@ const isInterruption = (err: unknown): boolean =>
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+function visibleSupervisorText(text: string): string {
+  const visible = stripDispatches(text)
+  const open = visible.search(/<dispatch\b/i)
+  if (open >= 0) return visible.slice(0, open).trimEnd()
+  const start = visible.lastIndexOf("<")
+  return start >= 0 && "<dispatch".startsWith(visible.slice(start).toLowerCase())
+    ? visible.slice(0, start).trimEnd()
+    : visible
+}
+
+function visibleSupervisorParts(parts: UIMessage["parts"]): UIMessage["parts"] {
+  const raw = textFromParts(parts)
+  if (!raw.includes("<")) return parts
+  const visible = visibleSupervisorText(raw)
+  if (visible === raw) return parts
+  let rawEnd = 0
+  let visibleEnd = 0
+  return parts.map((part) => {
+    if (part.type !== "text") return part
+    rawEnd += part.text.length
+    const next =
+      rawEnd === raw.length ? visible.length : visibleSupervisorText(raw.slice(0, rawEnd)).length
+    const text = visible.slice(visibleEnd, next)
+    visibleEnd = next
+    return { ...part, text }
+  })
+}
+
 export class RoomRunner {
   private readonly resolvers: ResolverMap = new Map()
   private readonly eventQueues = new Map<string, Promise<void>>()
   private readonly interrupted = new Set<string>()
-  private readonly activeTurns = new Set<string>()
+  private readonly activeTurns = new Map<string, { settledCleanly: boolean }>()
   private readonly acquiredTurns = new Set<string>()
   private readonly drainAfterTurn = new Set<string>()
   /** Member sub-sessions the user stopped on their own, without stopping the room. */
@@ -401,6 +437,7 @@ export class RoomRunner {
   private readonly turnSettledListeners = new Set<(roomId: string) => void>()
   /** Transcript writes from outside a turn, serialized per room (`patchMessage`). */
   private readonly transcriptWrites = new Map<string, Promise<unknown>>()
+  private readonly supervisorReplies = new Map<string, Map<string, UIMessage["parts"]> | null>()
   private disposed = false
 
   constructor(
@@ -433,6 +470,7 @@ export class RoomRunner {
     this.coalescing.flushAllPersist()
     this.coalescing.clear()
     this.streams.clear()
+    this.supervisorReplies.clear()
   }
 
   // ---- Event intake ------------------------------------------------------
@@ -482,10 +520,12 @@ export class RoomRunner {
     ) {
       throw Object.assign(new Error("ROOM_BUSY"), { code: "ROOM_BUSY" })
     }
-    this.activeTurns.add(sessionId)
+    const owner = { settledCleanly: false }
+    this.activeTurns.set(sessionId, owner)
     this.interrupted.delete(sessionId)
     try {
       await run()
+      owner.settledCleanly = this.drainAfterTurn.has(sessionId) && !this.interrupted.has(sessionId)
     } finally {
       if (this.acquiredTurns.delete(sessionId)) this.deps.execution.releaseChatLease(sessionId)
       this.pendingBranchTags.delete(sessionId)
@@ -624,7 +664,7 @@ export class RoomRunner {
     return null
   }
 
-  /** `admitted`: the session a regenerate or an edit already let through the door. */
+  /** `admitted` holds the local room already checked for this send, regenerate or edit. */
   private async sendTurn(
     content: SendContent,
     opts: RoomSendOptions,
@@ -638,10 +678,12 @@ export class RoomRunner {
       return
     }
 
-    // Read before the admission read below: whether this turn steers is
-    // decided by the room's state when the turn arrived, not by what this
-    // turn's own start writes meanwhile.
+    const owner = this.activeTurns.get(sessionId)
     const arrivedWhile = sinks.status.get(sessionId)
+    const ephemeralSkillIds =
+      !opts.branchTag && !opts.automatedTurn && opts.ephemeralSkillIds?.length
+        ? [...opts.ephemeralSkillIds]
+        : undefined
     const session = admitted ?? (await this.admitLocalRoom(sessionId, opts.onRefused))
     if (!session?.teamId) return
 
@@ -650,7 +692,7 @@ export class RoomRunner {
     if (automated) {
       const held = await this.readMessages(sessionId)
       if (held.some((message) => message.id === automated.messageId)) {
-        opts.onAccepted?.()
+        opts.onAccepted?.({ replyExpected: false })
         return
       }
     }
@@ -666,6 +708,15 @@ export class RoomRunner {
         const text = steerTextOf(content, attachmentCount)
         const blocks = steerBlocksOf(content, attachmentCount)
         if (!text && blocks.length === 0) return
+        if (this.disposed || this.interrupted.has(sessionId)) return
+        const status = sinks.status.get(sessionId)
+        if (owner !== this.activeTurns.get(sessionId)) {
+          if (!owner?.settledCleanly || status !== "idle" || !this.isIdle(sessionId)) return
+          return this.reserveTurn(sessionId, () =>
+            this.sendTurn(content, { ...opts, ephemeralSkillIds }, session)
+          )
+        }
+        if (status !== "streaming" && status !== "awaiting_approval") return
         const entryId = crypto.randomUUID()
         // A room's turn takes no live input: a message asked to steer it waits
         // as the next turn like a queued one, and its bubble says why.
@@ -708,13 +759,14 @@ export class RoomRunner {
           // The members it was addressed to go with it, or a follow-up to one
           // member of a `mention_only` or manual room reaches nobody.
           ...(opts.targetMemberIds?.length ? { targetMemberIds: [...opts.targetMemberIds] } : {}),
+          ...(ephemeralSkillIds ? { ephemeralSkillIds } : {}),
           // The queue copy is what a replay forwards when this device is not
           // the writer — e.g. a companion's drained `room_send`, whose host
           // row is built from the RPC fields alone.
           ...(steerRefs.mentions ? { citations: steerRefs.mentions } : {}),
           ...(steerRefs.promptPreamble ? { promptPreamble: steerRefs.promptPreamble } : {}),
         })
-        opts.onAccepted?.()
+        opts.onAccepted?.({ replyExpected: false })
         return
       }
     }
@@ -890,16 +942,47 @@ export class RoomRunner {
     sinks.status.setError(sessionId, null)
     sinks.status.set(sessionId, "streaming")
     if (automated) this.automatedTurns.set(sessionId, automated.personalRunIds ?? [])
-    opts.onAccepted?.()
-
-    const turnId = deps.newTurnId()
-
     // 2. Branch on orchestration. Supervisor has its own multi-round loop.
     try {
       if (automatedHistory) {
         content = automatedHistory.messages[0].content
         userText = stripPromptPreamble(steerTextOf(content, 0))
       }
+      const routeOptions = {
+        mutedMemberIds: roomSettings.mutedMemberIds,
+        explicitTargetIds: opts.targetMemberIds,
+        replyMode: roomSettings.replyMode,
+      }
+      let targets: Character[]
+      let supervisor: Character | undefined
+      let replyExpected = false
+      try {
+        targets = routeTurn(team, members, userText, undefined, routeOptions)
+        if (holdReasonFor(team, targets, routeOptions)) {
+          sinks.status.set(sessionId, "idle")
+          return
+        }
+        if (targets.length === 0) {
+          if (team.orchestration !== "supervisor") {
+            sinks.status.set(sessionId, "idle")
+            return
+          }
+          supervisor = members.find((member) => member.id === team.supervisorCharacterId)
+          if (!supervisor) {
+            const code = team.supervisorCharacterId ? "supervisorNotMember" : "supervisorMissing"
+            sinks.diagnostic(
+              sessionId,
+              createDiagnostic(code, { source: "agent-team", meta: { sessionId } })
+            )
+            return
+          }
+        }
+        replyExpected = true
+      } finally {
+        // The user row is already durable even if routing throws.
+        opts.onAccepted?.({ replyExpected })
+      }
+      const turnId = deps.newTurnId()
       if (userText.trim()) {
         turnTwinDeps = await deps.ai.tryBuildRetrievalVectorDeps()
         if (turnTwinDeps) {
@@ -927,7 +1010,6 @@ export class RoomRunner {
       if (this.interrupted.has(sessionId)) return
       const muted = new Set(roomSettings.mutedMemberIds)
       const picked = (opts.targetMemberIds ?? []).length > 0
-      let primaryCharacterId: string | undefined
       if (
         team.orchestration === "mention_round_robin" &&
         roomSettings.replyMode === "auto" &&
@@ -950,15 +1032,8 @@ export class RoomRunner {
           memberByCharId,
           sticky: stickyResponderOf(history, candidates),
         })
-        primaryCharacterId = primary?.id
+        if (primary) targets = routeTurn(team, members, userText, primary.id, routeOptions)
       }
-      const routeOptions = {
-        mutedMemberIds: roomSettings.mutedMemberIds,
-        explicitTargetIds: opts.targetMemberIds,
-        replyMode: roomSettings.replyMode,
-      }
-      const targets = routeTurn(team, members, userText, primaryCharacterId, routeOptions)
-      const held = holdReasonFor(team, targets, routeOptions)
       const common: RunCommonArgs = {
         session,
         sessionId,
@@ -971,22 +1046,13 @@ export class RoomRunner {
         turnEmbedding,
         turnMemoryDeps,
         turnUserMessage: userText,
+        ephemeralSkillIds,
         turnRows,
       }
 
-      if (held) {
-        // The room chose silence: asleep, unmentioned in mention_only, or a
-        // manual team with no pick. The turn is stored, the composer says why.
-        sinks.status.set(sessionId, "idle")
-        return
-      }
-      if (team.orchestration === "supervisor" && targets.length === 0) {
-        await this.runSupervisorTurn(common)
+      if (supervisor) {
+        await this.runSupervisorTurn(common, supervisor)
       } else {
-        if (targets.length === 0) {
-          sinks.status.set(sessionId, "idle")
-          return
-        }
         const stopRequests = new Set<string>()
         await this.runLinearTurn({ ...common, content, targets, stopRequests })
         await this.runAutoRounds({ ...common, content, firstRoundTargets: targets, stopRequests })
@@ -1075,6 +1141,7 @@ export class RoomRunner {
       if ((!hadError && !wasInterrupted) || sinks.steer.armed.has(sessionId)) {
         this.drainAfterTurn.add(sessionId)
       }
+      opts.onSettled?.(hadError || wasInterrupted)
     }
   }
 
@@ -1145,20 +1212,22 @@ export class RoomRunner {
    */
   async regenerate(
     sessionId: string,
-    onAccepted?: () => void,
+    onAccepted?: RoomSendOptions["onAccepted"],
     onNotResent?: (filenames: readonly string[]) => void,
-    onRefused?: (reason: RoomTurnRefusal) => void
+    onRefused?: (reason: RoomTurnRefusal) => void,
+    onSettled?: RoomSendOptions["onSettled"]
   ): Promise<void> {
     return this.reserveTurn(sessionId, () =>
-      this.regenerateTurn(sessionId, onAccepted, onNotResent, onRefused)
+      this.regenerateTurn(sessionId, onAccepted, onNotResent, onRefused, onSettled)
     )
   }
 
   private async regenerateTurn(
     sessionId: string,
-    onAccepted?: () => void,
+    onAccepted?: RoomSendOptions["onAccepted"],
     onNotResent?: (filenames: readonly string[]) => void,
-    onRefused?: (reason: RoomTurnRefusal) => void
+    onRefused?: (reason: RoomTurnRefusal) => void,
+    onSettled?: RoomSendOptions["onSettled"]
   ): Promise<void> {
     const admitted = await this.admitLocalRoom(sessionId, onRefused)
     if (!admitted) return
@@ -1216,6 +1285,7 @@ export class RoomRunner {
         ...(manifest?.length ? { attachmentManifest: manifest } : {}),
         ...(targetMemberIds.length > 0 ? { targetMemberIds } : {}),
         onAccepted,
+        onSettled,
       },
       admitted
     )
@@ -1376,6 +1446,7 @@ export class RoomRunner {
             ...(references?.targetMemberIds?.length
               ? { targetMemberIds: references.targetMemberIds }
               : {}),
+            ephemeralSkillIds: references?.ephemeralSkillIds,
             onAccepted: () => {
               accepted = true
               resolve(true)
@@ -1462,6 +1533,7 @@ export class RoomRunner {
         turnEmbedding: args.turnEmbedding,
         turnMemoryDeps: args.turnMemoryDeps,
         turnUserMessage: args.turnUserMessage,
+        ephemeralSkillIds: args.ephemeralSkillIds,
       })
       sinks.members.setStatus(sessionId, character.id, "idle")
     } catch (err) {
@@ -1582,25 +1654,9 @@ export class RoomRunner {
     )
   }
 
-  private async runSupervisorTurn(args: RunCommonArgs): Promise<void> {
+  private async runSupervisorTurn(args: RunCommonArgs, supervisor: Character): Promise<void> {
     const { session, sessionId, team, members, memberByCharId, turnId } = args
     const { sinks } = this
-
-    if (!team.supervisorCharacterId) {
-      sinks.diagnostic(
-        sessionId,
-        createDiagnostic("supervisorMissing", { source: "agent-team", meta: { sessionId } })
-      )
-      return
-    }
-    const supervisor = members.find((m) => m.id === team.supervisorCharacterId)
-    if (!supervisor) {
-      sinks.diagnostic(
-        sessionId,
-        createDiagnostic("supervisorNotMember", { source: "agent-team", meta: { sessionId } })
-      )
-      return
-    }
 
     const dispatchedReplies: { name: string; reply: string }[] = []
     const responseCap = resolveTeamResponseCap(team.maxResponses)
@@ -1611,6 +1667,9 @@ export class RoomRunner {
       if (this.interrupted.has(sessionId) || responseCount >= responseCap) return
 
       const sub = subSessionId(sessionId, supervisor.id, `${turnId}r${round}`)
+      const replies = new Map<string, UIMessage["parts"]>()
+      let supervisorReplyId: string | undefined
+      this.supervisorReplies.set(sub, replies)
       sinks.members.setStatus(sessionId, supervisor.id, "thinking")
 
       try {
@@ -1622,7 +1681,7 @@ export class RoomRunner {
           .join("\n\n")
         const trigger = round === 1 ? "Respond to the user." : "Synthesize the final reply."
 
-        await this.runMemberSubSession({
+        supervisorReplyId = await this.runMemberSubSession({
           session,
           sessionId,
           team,
@@ -1634,12 +1693,11 @@ export class RoomRunner {
           promptAddendum,
           recordAppendix: dispatchResults,
           messageMetadata: { supervisorRound: round },
-          // Strip dispatch tags from EVERY supervisor round's visible reply.
-          postProcessText: (text) => stripDispatches(text),
           turnTwinDeps: args.turnTwinDeps,
           turnEmbedding: args.turnEmbedding,
           turnMemoryDeps: args.turnMemoryDeps,
           turnUserMessage: args.turnUserMessage,
+          ephemeralSkillIds: args.ephemeralSkillIds,
         })
         responseCount += 1
         sinks.members.setStatus(sessionId, supervisor.id, "idle")
@@ -1653,11 +1711,18 @@ export class RoomRunner {
           })
         )
         return
+      } finally {
+        this.supervisorReplies.delete(sub)
       }
 
-      if (round >= MAX_SUPERVISOR_ROUNDS) break
+      if (round >= MAX_SUPERVISOR_ROUNDS || !supervisorReplyId) break
+      const parts = replies.get(supervisorReplyId)
+      if (!parts) break
 
-      const supervisorText = await this.readLastAssistantText(sessionId, supervisor.id)
+      const supervisorText = await this.readLastAssistantText(sessionId, supervisor.id, {
+        id: supervisorReplyId,
+        parts,
+      })
       const dispatches = parseDispatches(supervisorText, members)
       if (dispatches.length === 0) return
 
@@ -1680,7 +1745,7 @@ export class RoomRunner {
         const dSub = subSessionId(sessionId, target.id, `${turnId}d${round}`)
         sinks.members.setStatus(sessionId, target.id, "thinking")
         try {
-          await this.runMemberSubSession({
+          const replyId = await this.runMemberSubSession({
             session,
             sessionId,
             team,
@@ -1693,10 +1758,12 @@ export class RoomRunner {
             turnEmbedding: args.turnEmbedding,
             turnMemoryDeps: args.turnMemoryDeps,
             turnUserMessage: args.turnUserMessage,
+            ephemeralSkillIds: args.ephemeralSkillIds,
           })
           responseCount += 1
           sinks.members.setStatus(sessionId, target.id, "idle")
-          const reply = await this.readLastAssistantText(sessionId, target.id)
+          if (!replyId) continue
+          const reply = await this.readLastAssistantText(sessionId, target.id, { id: replyId })
           if (reply.trim()) dispatchedReplies.push({ name: target.name, reply })
         } catch (err) {
           sinks.members.setStatus(sessionId, target.id, "errored")
@@ -1713,7 +1780,7 @@ export class RoomRunner {
     }
   }
 
-  private async runMemberSubSession(args: RunMemberArgs): Promise<void> {
+  private async runMemberSubSession(args: RunMemberArgs): Promise<string | undefined> {
     const {
       session,
       sessionId,
@@ -1772,6 +1839,7 @@ export class RoomRunner {
         session: contextSession as never,
         character,
         appSettings: sinks.settings.read(),
+        ephemeralSkillIds: args.ephemeralSkillIds?.slice(),
         memberOverride: memberByCharId.get(character.id),
         referencedPaths,
         twinDeps: turnTwinDeps,
@@ -1855,6 +1923,7 @@ export class RoomRunner {
       const send = async () => {
         ctx.options = opts
         ctx.usage = undefined
+        ctx.replyId = undefined
         const done = new Promise<void>((resolve, reject) => {
           this.resolvers.set(sub, { resolve, reject })
         })
@@ -1939,6 +2008,7 @@ export class RoomRunner {
         throw sendError ?? error
       }
       executionFailed = false
+      return ctx.replyId
     } finally {
       try {
         if (executionRunId) await deps.execution.finishMemberRun?.(executionRunId, executionFailed)
@@ -1976,6 +2046,7 @@ export class RoomRunner {
     switch (evt.type) {
       case "session_ended": {
         this.publishActivity(teamSessionId, characterId, evt.sessionId, null)
+        if (!this.subCtx.has(evt.sessionId)) this.supervisorReplies.delete(evt.sessionId)
         sinks.approvals.onEnded?.(evt.sessionId)
         const r = this.resolvers.get(evt.sessionId)
         if (r) {
@@ -2088,7 +2159,22 @@ export class RoomRunner {
               : await deps.db.listMessages(teamSessionId)
           )
         }
-        const { view: teamMsgs, baseLength } = this.streams.viewOf(teamSessionId, sub)
+        if (!ctx && !this.supervisorReplies.has(sub) && /::[^:]+r[12]$/.test(sub)) {
+          const session = await deps.db.getSession(teamSessionId)
+          const team = session?.teamId ? await deps.db.getTeam(session.teamId) : undefined
+          const supervisor =
+            !team ||
+            (team.orchestration === "supervisor" && team.supervisorCharacterId === characterId)
+          this.supervisorReplies.set(sub, supervisor ? new Map() : null)
+        }
+        const { view, baseLength } = this.streams.viewOf(teamSessionId, sub)
+        const replies = this.supervisorReplies.get(sub)
+        const teamMsgs = replies?.size
+          ? view.map((message, index) => {
+              const parts = index >= baseLength && replies.get(message.id)
+              return parts ? { ...message, parts } : message
+            })
+          : view
         const existingIds = new Set(teamMsgs.map((m) => m.id))
         const { messages: nextMessages, result: sdkResult } = applySdkEvent(teamMsgs, evt.event)
 
@@ -2171,10 +2257,19 @@ export class RoomRunner {
           return withMetadata(m, extra)
         })
 
-        if (ctx?.postProcessText) {
-          tagged = tagged.map((m) => {
-            if (existingIds.has(m.id)) return m
-            if (m.role !== "assistant") return m
+        if (replies || ctx?.postProcessText) {
+          tagged = tagged.map((m, index) => {
+            if (m.role !== "assistant" || index < baseLength) return m
+            if (replies) {
+              const parts = visibleSupervisorParts(m.parts)
+              if (parts === m.parts) {
+                replies.delete(m.id)
+                return m
+              }
+              replies.set(m.id, m.parts)
+              return { ...m, parts }
+            }
+            if (existingIds.has(m.id) || !ctx?.postProcessText) return m
             const newParts = m.parts.map((p) => {
               const t = (p as { type?: string }).type
               if (t !== "text") return p
@@ -2198,6 +2293,7 @@ export class RoomRunner {
 
         const coalesce = this.coalescing.get(sub)
         if (sdkResult) {
+          if (!ctx) this.supervisorReplies.delete(sub)
           // Member turn boundary: drop pending coalesced work and write the
           // final list synchronously. Fold the member's recalled sources onto
           // its reply first.
@@ -2264,6 +2360,9 @@ export class RoomRunner {
           this.streams.fold(teamSessionId, sub, tagged)
           const persisted = this.streams.compose(teamSessionId)
           await deps.db.persistMessages(teamSessionId, persisted, { deleteIds: [...duplicateIds] })
+          if (ctx) {
+            ctx.replyId = tagged.slice(baseLength).findLast((m) => m.role === "assistant")?.id
+          }
           if (isOpen) sinks.messages.commit(teamSessionId, persisted)
           this.coalescing.release(sub)
         } else {
@@ -2295,11 +2394,19 @@ export class RoomRunner {
   }
 
   /** Most recent assistant message authored by `characterId` (from Dexie, so background rooms work). */
-  private async readLastAssistantText(roomId: string, characterId: string): Promise<string> {
+  private async readLastAssistantText(
+    roomId: string,
+    characterId: string,
+    reply?: { id: string; parts?: UIMessage["parts"] }
+  ): Promise<string> {
     const all = await this.deps.db.listMessages(roomId)
     const history = await this.deps.ai.preparePersonalHistory(
       undefined,
-      all.map((message) => ({ ...message, sessionId: roomId }))
+      all.map((message) => ({
+        ...message,
+        sessionId: roomId,
+        parts: reply?.id === message.id && reply.parts ? reply.parts : message.parts,
+      }))
     )
     for (let i = all.length - 1; i >= 0; i--) {
       const m = all[i]
@@ -2307,6 +2414,7 @@ export class RoomRunner {
       const meta = (m as { metadata?: Record<string, unknown> }).metadata
       const senderId = typeof meta?.senderId === "string" ? meta.senderId : undefined
       if (senderId !== characterId) continue
+      if (reply && m.id !== reply.id) continue
       return textFromParts(history.messages[i].parts)
     }
     return ""

@@ -2,6 +2,7 @@
 
 import { renderHook, waitFor } from "@testing-library/react"
 
+import type { SessionLinkLookup } from "@/lib/chat/message-permalink"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useUIStore } from "@/stores/ui"
@@ -33,6 +34,7 @@ describe("useSessionLink", () => {
   let setActiveProject: jest.SpyInstance
 
   beforeEach(() => {
+    useUIStore.setState({ selectedGuild: { kind: "dm" }, pendingConversationReveal: null })
     mockReveal.mockClear()
     setActiveSession = jest
       .spyOn(useChatStore.getState(), "setActiveSession")
@@ -44,16 +46,14 @@ describe("useSessionLink", () => {
 
   afterEach(() => jest.restoreAllMocks())
 
-  function run(
-    search: string,
-    lookup: (id: string) => Promise<{ projectId?: string } | undefined>
-  ) {
-    const callbacks = { onConsumed: jest.fn(), onUnresolved: jest.fn(), onOpened: jest.fn() }
+  function run(search: string, lookup: SessionLinkLookup) {
+    const callbacks = { onConsumed: jest.fn(), onUnresolved: jest.fn() }
     renderHook(() => useSessionLink({ params: new URLSearchParams(search), lookup, ...callbacks }))
     return callbacks
   }
 
   it("opens the conversation in its own workspace, then consumes the link", async () => {
+    useUIStore.getState().setSelectedGuild({ kind: "team", teamId: "previous-team" })
     const lookup = jest.fn(async () => ({ projectId: "proj-9" }))
     const callbacks = run("session=s1", lookup)
     await waitFor(() => expect(callbacks.onConsumed).toHaveBeenCalledTimes(1))
@@ -61,8 +61,20 @@ describe("useSessionLink", () => {
     expect(setActiveProject).toHaveBeenCalledWith("proj-9")
     expect(setActiveSession).toHaveBeenCalledWith("s1")
     expect(useUIStore.getState().pendingConversationReveal).toBe("s1")
-    expect(callbacks.onOpened).toHaveBeenCalledTimes(1)
+    expect(useUIStore.getState().selectedGuild).toEqual({ kind: "dm" })
     expect(callbacks.onUnresolved).not.toHaveBeenCalled()
+  })
+
+  it("opens a group link in its own team instead of clearing it on reconciliation", async () => {
+    const callbacks = run("session=group", async () => ({
+      projectId: "proj-9",
+      kind: "team",
+      teamId: "reviewers",
+    }))
+    await waitFor(() => expect(callbacks.onConsumed).toHaveBeenCalledTimes(1))
+    expect(setActiveSession).toHaveBeenCalledWith("group")
+    expect(useUIStore.getState().pendingConversationReveal).toBe("group")
+    expect(useUIStore.getState().selectedGuild).toEqual({ kind: "team", teamId: "reviewers" })
   })
 
   it("takes the link up but focuses nothing when the workspace is archived", async () => {
@@ -70,7 +82,7 @@ describe("useSessionLink", () => {
     const callbacks = run("session=s1", async () => ({ projectId: "archived" }))
     await waitFor(() => expect(callbacks.onConsumed).toHaveBeenCalledTimes(1))
     expect(setActiveSession).not.toHaveBeenCalled()
-    expect(callbacks.onOpened).not.toHaveBeenCalled()
+    expect(useUIStore.getState().pendingConversationReveal).toBeNull()
     // The reason has been told; "this link leads nowhere" would contradict it.
     expect(callbacks.onUnresolved).not.toHaveBeenCalled()
   })
@@ -97,7 +109,7 @@ describe("useSessionLink", () => {
     await waitFor(() => expect(callbacks.onUnresolved).toHaveBeenCalledTimes(1))
     expect(callbacks.onConsumed).toHaveBeenCalledTimes(1)
     expect(setActiveSession).not.toHaveBeenCalled()
-    expect(callbacks.onOpened).not.toHaveBeenCalled()
+    expect(useUIStore.getState().pendingConversationReveal).toBeNull()
   })
 
   it("treats a failed lookup like a missing conversation", async () => {

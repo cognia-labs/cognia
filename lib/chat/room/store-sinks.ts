@@ -37,18 +37,24 @@ import { toolResultCallIds } from "@/lib/chat/canonical-projection"
 import { notifyRemoteNeedsInput } from "@/lib/companion/needs-input-notifier"
 import type { RoomRunnerSinks } from "./runner-deps"
 
-export function createStoreRoomSinks(): RoomRunnerSinks {
+export function createStoreRoomSinks({ projectionOnly = false } = {}): RoomRunnerSinks {
+  const projection = projectionOnly ? { preserveTurnOutcome: true } : undefined
   return {
     status: {
       get: (sessionId) => sessionStatusOf(sessionId),
-      set: (sessionId, status, options) =>
-        options
-          ? useChatStore.getState().setSessionStatus(sessionId, status, options)
-          : useChatStore.getState().setSessionStatus(sessionId, status),
+      set: (sessionId, status, options) => {
+        const opts = projection ?? options
+        const store = useChatStore.getState()
+        if (opts) store.setSessionStatus(sessionId, status, opts)
+        else store.setSessionStatus(sessionId, status)
+      },
       setError: (sessionId, error) => useChatStore.getState().setSessionError(sessionId, error),
     },
-    diagnostic: (sessionId, diagnostic) =>
-      useChatStore.getState().setSessionDiagnostic(sessionId, diagnostic),
+    diagnostic: (sessionId, diagnostic) => {
+      const store = useChatStore.getState()
+      if (projection) store.setSessionDiagnostic(sessionId, diagnostic, projection)
+      else store.setSessionDiagnostic(sessionId, diagnostic)
+    },
     messages: {
       read: (sessionId) => useChatStore.getState().sessions[sessionId]?.messages,
       commit: (sessionId, messages) =>

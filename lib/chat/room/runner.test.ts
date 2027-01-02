@@ -21,6 +21,7 @@ import * as resend from "@/lib/chat/attachments/resend"
 
 import type { UIMessage } from "ai"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import type {
   ChatSession,
   Character,
@@ -69,6 +70,13 @@ jest.mock("@/lib/chat/sdk-message-adapter", () => {
         message?: { id: string; text: string; metadata?: Record<string, unknown> }
       }
     ) => {
+      if (
+        evt.type === "stream_event" ||
+        (evt.type === "assistant" && evt.message && "content" in evt.message)
+      ) {
+        const actual = jest.requireActual("@/lib/chat/sdk-message-adapter")
+        return actual.applySdkEvent(messages, evt)
+      }
       if (evt.type === "assistant" && evt.message) {
         const next: Msg = {
           id: evt.message.id,
@@ -169,8 +177,17 @@ const ROOM = "room-1"
 const AVA: Character = { id: "a", name: "Ava" } as Character
 const BEE: Character = { id: "b", name: "Bee" } as Character
 
-const assistantFrame = (sub: string, id: string, text: string): ClaudeEvent =>
-  ({ type: "event", sessionId: sub, event: { type: "assistant", message: { id, text } } }) as never
+const assistantFrame = (
+  sub: string,
+  id: string,
+  text: string,
+  metadata?: Record<string, unknown>
+): ClaudeEvent =>
+  ({
+    type: "event",
+    sessionId: sub,
+    event: { type: "assistant", message: { id, text, metadata } },
+  }) as never
 const resultFrame = (sub: string, extra: Record<string, unknown> = {}): ClaudeEvent =>
   ({
     type: "event",
@@ -497,6 +514,8 @@ const textOf = (m: Msg) =>
     .join("")
 
 describe("a linear turn", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+
   it("withholds personal transcript tools and scratchpad from a different reader", async () => {
     const w = createWorld({
       session: { scratchpad: "private scratchpad" },
@@ -548,6 +567,7 @@ describe("a linear turn", () => {
   })
 
   it("records each member before its first send and closes the entry afterwards", async () => {
+    await restoreDb()
     const w = createWorld({ team: { members: [{ characterId: "a" }] } })
     const binding = jest.mocked(personalMarks.bindPersonalMessageChanges).mockClear()
     const start = jest.fn(async () => "member-run")
@@ -559,6 +579,7 @@ describe("a linear turn", () => {
     expect(start).toHaveBeenCalledTimes(1)
     expect(finish).toHaveBeenCalledWith("member-run", false)
     expect(binding).toHaveBeenCalledWith(expect.any(Array), expect.any(Array), "member-run")
+    expect(w.db.get(ROOM)?.map(textOf)).toEqual(["question", "answer"])
     binding.mockClear()
   })
   describe("a member's routed attempts", () => {
@@ -569,6 +590,7 @@ describe("a linear turn", () => {
         execution: { runtimeAdapter: "ai-sdk", route: { kind: "direct" } },
         routingPlan: {
           decisionId: "retry",
+          selected: { providerId: ids[0], modelId: "m" },
           orderedCandidates: ids.map((providerId) => ({ providerId, modelId: "m" })),
         },
       }) as never
@@ -1064,10 +1086,31 @@ describe("a linear turn", () => {
     expect(w.diagnostics.map((d) => d.code)).toEqual(["teamSessionMissing"])
   })
 
+  it.each([
+    [undefined, "supervisorMissing"],
+    ["removed", "supervisorNotMember"],
+  ] as const)(
+    "reports a saved turn with no supervisor reply (%s)",
+    async (supervisorCharacterId, code) => {
+      const w = createWorld({ team: { orchestration: "supervisor", supervisorCharacterId } })
+      const onAccepted = jest.fn()
+      await w.runner.send("who is here?", { sessionId: ROOM, onAccepted })
+      expect(onAccepted).toHaveBeenCalledTimes(1)
+      expect(onAccepted).toHaveBeenCalledWith({ replyExpected: false })
+      expect(w.calls.sendPrompt).toEqual([])
+      expect(w.tryBuildMemoryDeps).not.toHaveBeenCalled()
+      expect(w.db.get(ROOM)?.map((m) => m.role)).toEqual(["user"])
+      expect(w.diagnostics).toContainEqual(expect.objectContaining({ code }))
+    }
+  )
+
   it("does nothing in manual mode until the user picks a member", async () => {
     const w = createWorld({ team: { orchestration: "manual" } })
-    await w.runner.send("go", { sessionId: ROOM })
+    const onAccepted = jest.fn()
+    await w.runner.send("go", { sessionId: ROOM, onAccepted })
+    expect(onAccepted).toHaveBeenCalledWith({ replyExpected: false })
     expect(w.calls.sendPrompt).toEqual([])
+    expect(w.tryBuildMemoryDeps).not.toHaveBeenCalled()
     expect(w.status.get(ROOM)).toBe("idle")
     expect(w.db.get(ROOM)?.map((m) => m.role)).toEqual(["user"])
   })
@@ -1211,6 +1254,58 @@ describe("stopping and steering", () => {
     expect(w.steerAppended[0].metadata).toMatchObject({
       steer: { state: "queued", intent: "steer", fallback: "runtime" },
     })
+  })
+
+  it.each(["linear", "supervisor", "edit", "regenerate"])(
+    "reports %s preparation failure before the first member frame even when the runner resolves",
+    async (mode) => {
+      const w = createWorld(
+        mode === "supervisor"
+          ? { team: { orchestration: "supervisor", supervisorCharacterId: "a" } }
+          : {}
+      )
+      const onAccepted = jest.fn()
+      const onSettled = jest.fn()
+      w.deps.ai.resolveSendOptions = async () => {
+        throw new Error("member preparation failed")
+      }
+      w.sinks.diagnostic = (id, diagnostic) => {
+        w.diagnostics.push(diagnostic)
+        w.sinks.status.set(id, "error")
+      }
+      if (mode === "edit" || mode === "regenerate") {
+        w.seed([{ id: "u-0", role: "user", parts: [{ type: "text", text: "@Ava help" }] } as Msg])
+        if (mode === "edit") {
+          await w.runner.editAndResend(ROOM, "u-0", "@Ava fix", { onAccepted, onSettled })
+        } else {
+          await w.runner.regenerate(ROOM, onAccepted, undefined, undefined, onSettled)
+        }
+      } else {
+        await w.runner.send("@Ava help", { sessionId: ROOM, onAccepted, onSettled })
+      }
+      expect(onAccepted).toHaveBeenCalledWith({ replyExpected: true })
+      expect(w.calls.sendPrompt).toHaveLength(0)
+      expect(w.diagnostics.length).toBeGreaterThan(0)
+      expect(onSettled).toHaveBeenCalledTimes(1)
+      expect(onSettled).toHaveBeenCalledWith(true)
+      expect(w.status.get(ROOM)).toBe("idle")
+    }
+  )
+
+  it("accepts a queued follow-up without promising an immediate member reply", async () => {
+    const w = createWorld()
+    w.scripts.set("a", () => undefined)
+    const turn = w.runner.send("first", { sessionId: ROOM })
+    await flush()
+    const onAccepted = jest.fn()
+    try {
+      await w.runner.send("later", { sessionId: ROOM, onAccepted })
+      expect(w.steerAppended).toHaveLength(1)
+      expect(onAccepted).toHaveBeenCalledWith({ replyExpected: false })
+    } finally {
+      await w.runner.stop(ROOM)
+      await turn
+    }
   })
 
   it("replays the queued steer once a clean turn settles", async () => {
@@ -1653,6 +1748,46 @@ describe("streaming several members at once", () => {
   const SUB_A = `${ROOM}::char::a::t9`
   const SUB_B = `${ROOM}::char::b::t9`
 
+  it("masks a supervisor's split SDK deltas on a companion, including the canonical replacement", async () => {
+    const w = createWorld({ team: { orchestration: "supervisor", supervisorCharacterId: "a" } })
+    const sub = `${SUB_A}r1`
+    const commit = jest.fn(w.sinks.messages.commit)
+    w.sinks.messages.commit = commit
+    const stream = (event: object) =>
+      w.emit({ type: "event", sessionId: sub, event: { type: "stream_event", event } } as never)
+    stream({ type: "message_start", message: { id: "plan" } })
+    for (const text of ["Checking. <disp", 'atch to="Bee">Private', " order</dispatch> Ready."]) {
+      stream({ type: "content_block_delta", delta: { type: "text_delta", text } })
+      await flush()
+    }
+    expect(w.store.get(ROOM)?.map(textOf)).toEqual(["Checking.  Ready."])
+    const content = [
+      { type: "text", text: 'Checked. <dispatch to="Bee">Private' },
+      { type: "text", text: " order</dispatch> Ready." },
+    ]
+    w.emit({
+      type: "event",
+      sessionId: sub,
+      event: { type: "assistant", message: { id: "plan", content } },
+    } as never)
+    w.emit(resultFrame(sub))
+    w.emit(endedFrame(sub))
+    await flush()
+    expect(w.store.get(ROOM)?.map(textOf)).toEqual(["Checked.  Ready."])
+    expect(JSON.stringify(commit.mock.calls)).not.toMatch(/<disp|Private|order<\/dispatch>/)
+    expect(w.calls.sendPrompt).toHaveLength(0)
+  })
+
+  it("does not treat a projected member's ordinary id ending in r1 as a supervisor", async () => {
+    const w = createWorld({ team: { orchestration: "supervisor", supervisorCharacterId: "a" } })
+    const sub = `${SUB_B}r1`
+    const text = 'Use <dispatch to="Bee">example</dispatch> here.'
+    w.emit(assistantFrame(sub, "sample", text))
+    w.emit(resultFrame(sub))
+    await flush()
+    expect(w.store.get(ROOM)?.map(textOf)).toEqual([text])
+  })
+
   it("keeps each member's partial output out of the other's base and folds both", async () => {
     const w = createWorld()
     w.seed([{ id: "u-0", role: "user", parts: [{ type: "text", text: "go" }] } as Msg])
@@ -1940,6 +2075,169 @@ describe("room settings steer the turn (ADR-0177 batch 3)", () => {
   const speakers = (w: ReturnType<typeof createWorld>) =>
     w.calls.sendPrompt.map((c) => decodeSubSession(c.sub)?.characterId)
 
+  it("uses a skill snapshot for every reply to one turn without persisting or reusing it", async () => {
+    const w = createWorld()
+    const resolve = jest.fn(w.deps.ai.resolveSendOptions)
+    w.deps.ai.resolveSendOptions = resolve
+    const picked = ["check-release"]
+    const first = w.runner.send("review", { sessionId: ROOM, ephemeralSkillIds: picked })
+    picked[0] = "next-pick"
+    await first
+    expect(speakers(w)).toEqual(["a", "b"])
+    expect(resolve.mock.calls.map(([ctx]) => ctx.ephemeralSkillIds)).toEqual([
+      ["check-release"],
+      ["check-release"],
+    ])
+    const rows = w.db.get(ROOM)!
+    expect(JSON.stringify(rows)).not.toContain("check-release")
+    resolve.mockClear()
+    await w.runner.regenerate(ROOM)
+    await w.runner.editAndResend(ROOM, rows[0].id, "updated review")
+    await w.runner.send("next", { sessionId: ROOM })
+    expect(resolve).toHaveBeenCalledTimes(6)
+    for (const [ctx] of resolve.mock.calls) expect(ctx.ephemeralSkillIds).toBeUndefined()
+  })
+
+  it("keeps a queued skill off the bubble and resolves it on the admitted follow-up", async () => {
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    const resolve = jest.fn(w.deps.ai.resolveSendOptions)
+    w.deps.ai.resolveSendOptions = resolve
+    w.status.set(ROOM, "streaming")
+    const picked = ["queued-skill"]
+    await w.runner.send("review", { sessionId: ROOM, ephemeralSkillIds: picked })
+    picked[0] = "later"
+    const entry = w.steerQueues.get(ROOM)![0]
+    expect(entry.ephemeralSkillIds).toEqual(["queued-skill"])
+    expect(JSON.stringify(w.steerAppended)).not.toContain("queued-skill")
+    expect(resolve).not.toHaveBeenCalled()
+    w.status.set(ROOM, "idle")
+    let admission!: Promise<boolean>
+    w.sinks.steer.drain = (_id, replay) => {
+      if (!w.steerQueues.get(ROOM)?.shift()) return
+      admission = replay(entry.text, undefined, undefined, {
+        ephemeralSkillIds: entry.ephemeralSkillIds,
+      })
+    }
+    w.runner.flushSteer(ROOM)
+    await expect(admission).resolves.toBe(true)
+    await flush()
+    expect(resolve.mock.calls.map(([ctx]) => ctx.ephemeralSkillIds)).toEqual([["queued-skill"]])
+    w.runner.dispose()
+  })
+
+  it.each(["supervisor", "delegate"])(
+    "never reuses a previous reply when the %s produces no frame",
+    async (missing) => {
+      const w = createWorld({
+        team: { orchestration: "supervisor", supervisorCharacterId: "a", maxResponses: 3 },
+      })
+      const id = missing === "supervisor" ? "a" : "b"
+      const stale =
+        missing === "supervisor" ? '<dispatch to="Bee">Previous task</dispatch>' : "Previous answer"
+      w.seed([
+        {
+          id: "earlier",
+          role: "assistant",
+          parts: [{ type: "text", text: stale }],
+          metadata: { senderId: id },
+        },
+      ])
+      w.replyWith("a", 'Checking. <dispatch to="Bee">Review it</dispatch>')
+      w.scripts.set(id, (sub, emit) => emit(endedFrame(sub)))
+      await w.runner.send("fresh turn", { sessionId: ROOM })
+      expect(speakers(w)).toEqual(missing === "supervisor" ? ["a"] : ["a", "b"])
+    }
+  )
+
+  it("ignores a draft directive that the final supervisor message removed", async () => {
+    const w = createWorld({
+      team: { orchestration: "supervisor", supervisorCharacterId: "a", maxResponses: 3 },
+    })
+    w.scripts.set("a", (sub, emit) => {
+      emit(assistantFrame(sub, "plan", '<dispatch to="Bee">Draft task</dispatch>'))
+      emit(assistantFrame(sub, "plan", "Done."))
+      emit(resultFrame(sub))
+      emit(endedFrame(sub))
+    })
+    await w.runner.send("review", { sessionId: ROOM })
+    expect(speakers(w)).toEqual(["a"])
+    expect(w.db.get(ROOM)?.map(textOf)).toEqual(["review", "Done."])
+  })
+
+  it("resolves the same turn's picks for a supervisor, delegate and synthesis", async () => {
+    const w = createWorld({
+      team: { orchestration: "supervisor", supervisorCharacterId: "a", maxResponses: 3 },
+    })
+    const resolve = jest.fn(w.deps.ai.resolveSendOptions)
+    w.deps.ai.resolveSendOptions = resolve
+    w.replyWith("a", 'Checking. <dispatch to="Bee">Review it</dispatch>')
+    await w.runner.send("review", { sessionId: ROOM, ephemeralSkillIds: ["check-release"] })
+    expect(speakers(w)).toEqual(["a", "b", "a"])
+    for (const [ctx] of resolve.mock.calls) expect(ctx.ephemeralSkillIds).toEqual(["check-release"])
+    expect(JSON.stringify(w.db.get(ROOM))).not.toContain("<dispatch")
+  })
+
+  it.each(["canonical", "streamed"])(
+    "dispatches a %s order once and keeps directives out of every transcript",
+    async (mode) => {
+      const w = createWorld({
+        team: { orchestration: "supervisor", supervisorCharacterId: "a", maxResponses: 4 },
+      })
+      const persist = jest.fn(w.deps.db.persistMessages)
+      const commit = jest.fn(w.sinks.messages.commit)
+      w.deps.db.persistMessages = persist
+      w.sinks.messages.commit = commit
+      w.scripts.set("a", (sub, emit) => {
+        if (mode === "streamed") emit(assistantFrame(sub, "plan", "Checking. <dispa"))
+        emit(
+          assistantFrame(
+            sub,
+            "plan",
+            'Checking. <dispatch to="Bee">Review it</dispatch><dispatch to="Bee">Review it</dispatch><dispatch to="Other">Do not ask</dispatch>'
+          )
+        )
+        emit(resultFrame(sub))
+        emit(endedFrame(sub))
+        w.replyWith("a", 'Done. <dispatch to="Bee">No second dispatch</dispatch>')
+      })
+      await w.runner.send("review", { sessionId: ROOM })
+      expect(speakers(w)).toEqual(["a", "b", "a"])
+      expect(turnOf(w.calls.sendPrompt[1].content)).toContain("Review it")
+      expect(recordOf(w.calls.sendPrompt[2].content)).toContain("Bee says hi")
+      expect(w.store.get(ROOM)?.map(textOf)).toEqual([
+        "review",
+        "Checking.",
+        "Bee says hi",
+        "Done.",
+      ])
+      expect(JSON.stringify(commit.mock.calls)).not.toMatch(
+        /<dispa|Review it|Do not ask|No second dispatch/
+      )
+      expect(JSON.stringify(persist.mock.calls)).not.toMatch(
+        /<dispa|Review it|Do not ask|No second dispatch/
+      )
+    }
+  )
+
+  it.each(["muted", "withheld"])("does not act on a %s supervisor dispatch", async (condition) => {
+    const w = createWorld({
+      team: { orchestration: "supervisor", supervisorCharacterId: "a", maxResponses: 3 },
+      session: { roomSettings: { mutedMemberIds: condition === "muted" ? ["b"] : [] } },
+    })
+    w.scripts.set("a", (sub, emit) => {
+      const metadata =
+        condition === "withheld"
+          ? { personalMarks: [{ person: { kind: "local-person" }, source: "test", markedAt: 1 }] }
+          : undefined
+      emit(assistantFrame(sub, "plan", 'Checking. <dispatch to="Bee">Private</dispatch>', metadata))
+      emit(resultFrame(sub))
+      emit(endedFrame(sub))
+    })
+    await w.runner.send("review", { sessionId: ROOM })
+    expect(speakers(w)).toEqual(["a"])
+    expect(JSON.stringify(w.db.get(ROOM))).not.toContain("<dispatch")
+  })
+
   it("never picks a muted member on its own, but a mention still reaches it", async () => {
     const w = createWorld({ session: { roomSettings: { mutedMemberIds: ["b"] } } })
     await w.runner.send("hello", { sessionId: ROOM })
@@ -2015,13 +2313,19 @@ describe("room settings steer the turn (ADR-0177 batch 3)", () => {
 
   it("stores the turn and stays quiet when the room is asleep or nobody was mentioned", async () => {
     const asleep = createWorld({ session: { roomSettings: { replyMode: "asleep" } } })
-    await asleep.runner.send("@Ava anyone?", { sessionId: ROOM })
+    const onAccepted = jest.fn()
+    await asleep.runner.send("@Ava anyone?", { sessionId: ROOM, onAccepted })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(onAccepted).toHaveBeenCalledWith({ replyExpected: false })
     expect(asleep.calls.sendPrompt).toEqual([])
     expect(asleep.db.get(ROOM)?.map((m) => m.role)).toEqual(["user"])
     expect(asleep.status.get(ROOM)).toBe("idle")
 
     const quiet = createWorld({ session: { roomSettings: { replyMode: "mention_only" } } })
-    await quiet.runner.send("anyone?", { sessionId: ROOM })
+    onAccepted.mockClear()
+    await quiet.runner.send("anyone?", { sessionId: ROOM, onAccepted })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(onAccepted).toHaveBeenCalledWith({ replyExpected: false })
     expect(quiet.calls.sendPrompt).toEqual([])
     await quiet.runner.send("@Bee?", { sessionId: ROOM })
     expect(speakers(quiet)).toEqual(["b"])
@@ -2151,6 +2455,76 @@ describe("room settings steer the turn (ADR-0177 batch 3)", () => {
 })
 
 describe("multi-device turn admission", () => {
+  it.each(["settled", "stopped", "failed", "replaced"])(
+    "rechecks the owner when a busy follow-up's lookup finishes after its turn %s",
+    async (outcome) => {
+      const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+      const resolve = jest.fn(w.deps.ai.resolveSendOptions)
+      w.deps.ai.resolveSendOptions = resolve
+      const getSession = w.deps.db.getSession
+      let release!: () => void
+      const gate = new Promise<void>((done) => {
+        release = done
+      })
+      let reads = 0
+      w.deps.db.getSession = async (id) => {
+        if (++reads === 2) await gate
+        return getSession(id)
+      }
+      let busy!: () => void
+      const admitted = new Promise<void>((done) => {
+        busy = done
+      })
+      if (outcome === "failed") {
+        w.deps.ai.tryBuildRetrievalVectorDeps = async () => {
+          throw new Error("turn failed")
+        }
+      }
+      const first = w.runner.send("first", { sessionId: ROOM, onAccepted: busy })
+      await admitted
+      const accepted = jest.fn()
+      const picks = ["at-submit"]
+      const next = w.runner.send("follow-up", {
+        sessionId: ROOM,
+        onAccepted: accepted,
+        ephemeralSkillIds: picks,
+      })
+      picks[0] = "later"
+      expect(reads).toBe(2)
+      if (outcome === "stopped") await w.runner.stop(ROOM)
+      if (outcome === "failed") await expect(first).rejects.toThrow("turn failed")
+      else await first
+      let replacement: Promise<void> | undefined
+      if (outcome === "replaced") {
+        const running = new Promise<void>((done) => {
+          replacement = w.runner.send("another", { sessionId: ROOM, onAccepted: () => done() })
+        })
+        await running
+      }
+      release()
+      await next
+      await replacement
+      expect(w.steerAppended).toHaveLength(0)
+      expect(w.runner.isIdle(ROOM)).toBe(true)
+      if (outcome === "settled") {
+        expect(accepted).toHaveBeenCalledTimes(1)
+        expect(resolve.mock.calls.map(([ctx]) => ctx.ephemeralSkillIds)).toEqual([
+          undefined,
+          ["at-submit"],
+        ])
+        expect(w.calls.sendPrompt.map(({ content }) => turnOf(content))).toEqual([
+          "first",
+          "follow-up",
+        ])
+        expect(w.deps.execution.releaseChatLease).toHaveBeenCalledTimes(2)
+      } else {
+        expect(accepted).not.toHaveBeenCalled()
+        expect(w.calls.sendPrompt.map(({ content }) => turnOf(content))).not.toContain("follow-up")
+      }
+      w.runner.dispose()
+    }
+  )
+
   it("reserves a room before async preparation and rejects competing mutations", async () => {
     const w = createWorld()
     let release!: () => void
@@ -2326,6 +2700,8 @@ it("persists a marked room member's output through the canonical message writer"
 })
 
 describe("the room as other writers see it (ADR-0252 §4)", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+
   const stamp = (key: string) => (message: UIMessage) => {
     const metadata = (message as Msg).metadata ?? {}
     if (metadata[key]) return message
@@ -2418,6 +2794,7 @@ describe("the room as other writers see it (ADR-0252 §4)", () => {
   })
 
   it("writes an automated turn's row once, under its id, with members' runs off a person's authority", async () => {
+    await restoreDb()
     const w = createWorld({ team: { members: [{ characterId: "a" }] } })
     const started: { sub: string; automated: boolean }[] = []
     w.deps.execution.startMemberRun = async (sub, options) => {
@@ -2454,6 +2831,7 @@ describe("the room as other writers see it (ADR-0252 §4)", () => {
   })
 
   it("passes all Host-held automatic source runs to member admission", async () => {
+    await restoreDb()
     jest.mocked(personalMarks.bindPersonalMessageRun).mockImplementationOnce(() => undefined)
     const w = createWorld({ team: { members: [{ characterId: "a" }] } })
     const start = jest.fn(async () => "member-run")

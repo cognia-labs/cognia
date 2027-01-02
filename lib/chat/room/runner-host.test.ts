@@ -31,7 +31,9 @@ jest.mock("./production-deps", () => ({
 }))
 
 const statusBySession = new Map<string, string>()
+const diagnostic = jest.fn((id: string, _error: unknown) => statusBySession.set(id, "error"))
 const createStoreRoomSinksMock = jest.fn(() => ({
+  diagnostic,
   status: {
     get: (id: string) => statusBySession.get(id) ?? "idle",
     set: jest.fn((id: string, status: string) => statusBySession.set(id, status)),
@@ -63,6 +65,7 @@ beforeEach(() => {
   jest.useFakeTimers()
   runnerInstances.length = 0
   statusBySession.clear()
+  diagnostic.mockClear()
   createProductionRoomDepsMock.mockClear()
   createStoreRoomSinksMock.mockClear()
   __resetRoomRunnersForTests()
@@ -177,6 +180,145 @@ describe("CompanionRoomProjector", () => {
     p.markSending("room-1")
     jest.advanceTimersByTime(200)
     expect(statusBySession.get("room-1")).toBe("streaming")
+  })
+
+  it("releases only the refused send while another send awaits its first member", () => {
+    const { projector: p, runner } = projector(100)
+    const { finish: rejectFirst } = p.markSending("room-1")
+    const { finish: rejectSecond } = p.markSending("room-1")
+    rejectFirst()
+    expect(p.isRoomActive("room-1")).toBe(true)
+    expect(statusBySession.get("room-1")).toBe("streaming")
+    rejectSecond()
+    expect(p.isRoomActive("room-1")).toBe(false)
+    expect(statusBySession.get("room-1")).toBe("idle")
+    expect(runner.releaseStoppedTurn).not.toHaveBeenCalled()
+  })
+
+  it("keeps the new turn and its live projection when a refusal arrives late", () => {
+    const { projector: p } = projector(100)
+    const { finish: rejectStopped } = p.markSending("room-1")
+    p.markStopped("room-1")
+    const { finish: rejectNew } = p.markSending("room-1")
+    rejectStopped()
+    expect(p.isRoomActive("room-1")).toBe(true)
+    p.handleEvent(evt("event", SUB_A))
+    rejectNew()
+    const { finish: rejectWhileActive } = p.markSending("room-1")
+    rejectWhileActive()
+    expect(p.isRoomActive("room-1")).toBe(true)
+    expect(statusBySession.get("room-1")).toBe("streaming")
+    p.handleEvent(evt("session_ended", SUB_A))
+    jest.advanceTimersByTime(100)
+    expect(p.isRoomActive("room-1")).toBe(false)
+    expect(statusBySession.get("room-1")).toBe("idle")
+  })
+
+  it("preserves the store's own error when a send fails", () => {
+    const { projector: p } = projector(100)
+    const { finish: reject } = p.markSending("room-1")
+    statusBySession.set("room-1", "error")
+    reject()
+    expect(p.isRoomActive("room-1")).toBe(false)
+    expect(statusBySession.get("room-1")).toBe("error")
+  })
+
+  it.each([true, false])(
+    "matches a failure before any member regardless of event order (early=%s)",
+    (early) => {
+      const { projector: p } = projector()
+      const send = p.markSending("room-1")
+      const other = p.markSending("room-2")
+      const failure = { settlementId: "first", failed: true }
+      if (early) p.handleSettlement(failure)
+      send.watch("first")
+      other.watch("second")
+      if (!early) p.handleSettlement(failure)
+      expect(p.isRoomActive("room-1")).toBe(false)
+      expect(p.isRoomActive("room-2")).toBe(true)
+      expect(diagnostic).toHaveBeenCalledWith(
+        "room-1",
+        expect.objectContaining({ code: "interrupted" })
+      )
+      p.handleSettlement({ settlementId: "second", failed: false })
+      expect(p.isRoomActive("room-2")).toBe(false)
+      expect(statusBySession.get("room-2")).toBe("idle")
+      expect(diagnostic).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("ignores settlement after a member started and after a successor took the room", () => {
+    const { projector: p } = projector()
+    p.markSending("room-1").watch("first")
+    p.handleEvent(evt("event", SUB_A))
+    p.handleSettlement({ settlementId: "first", failed: true })
+    expect(statusBySession.get("room-1")).toBe("streaming")
+    p.markStopped("room-1")
+    p.markSending("room-1").watch("next")
+    p.handleSettlement({ settlementId: "first", failed: true })
+    expect(p.isRoomActive("room-1")).toBe(true)
+    expect(diagnostic).not.toHaveBeenCalled()
+    p.handleSettlement({ settlementId: "next", failed: false })
+    expect(p.isRoomActive("room-1")).toBe(false)
+  })
+
+  it("settles a member whose terminal event arrived before the first delta", () => {
+    const { projector: p } = projector(100)
+    p.markSending("room-1")
+    p.handleEvent(evt("session_ended", SUB_A))
+    jest.advanceTimersByTime(100)
+    expect(statusBySession.get("room-1")).toBe("idle")
+    expect(p.isRoomActive("room-1")).toBe(false)
+  })
+
+  it.each(["stopped", "finished"])(
+    "ignores a %s member's late end during another send",
+    (state) => {
+      const { projector: p } = projector(100)
+      p.handleEvent(evt("event", SUB_A))
+      if (state === "stopped") p.markStopped("room-1")
+      else p.handleEvent(evt("session_ended", SUB_A))
+      p.markSending("room-1")
+      p.handleEvent(evt("session_ended", SUB_A))
+      jest.advanceTimersByTime(100)
+      expect(statusBySession.get("room-1")).toBe("streaming")
+      expect(p.isRoomActive("room-1")).toBe(true)
+      p.handleEvent(evt("event", SUB_B))
+      p.handleEvent(evt("session_ended", SUB_B))
+      jest.advanceTimersByTime(100)
+      expect(p.isRoomActive("room-1")).toBe(false)
+    }
+  )
+
+  it("drops an in-flight delta after Stop without consuming a newer pending send", () => {
+    const { projector: p, runner } = projector(100)
+    p.handleEvent(evt("event", SUB_A))
+    p.markStopped("room-1")
+    const { finish } = p.markSending("room-1")
+    p.handleEvent(evt("event", SUB_A))
+    p.handleEvent(evt("permission_request", SUB_A))
+    p.handleEvent(evt("session_ended", SUB_A))
+    jest.advanceTimersByTime(100)
+    expect(statusBySession.get("room-1")).toBe("streaming")
+    expect(runner.handleEvent).toHaveBeenCalledTimes(2)
+    expect(finish()).toBe(true)
+    expect(p.isRoomActive("room-1")).toBe(false)
+  })
+
+  it("projects another automatic round under the same member id and forwards cleanup after Stop", () => {
+    const { projector: p, runner } = projector(100)
+    p.handleEvent(evt("event", SUB_A))
+    p.handleEvent(evt("session_ended", SUB_A))
+    p.handleEvent(evt("event", SUB_A))
+    jest.advanceTimersByTime(100)
+    expect(statusBySession.get("room-1")).toBe("streaming")
+    expect(p.isRoomActive("room-1")).toBe(true)
+    p.markStopped("room-1")
+    const cleanup = evt("session_ended", SUB_A)
+    p.handleEvent(cleanup)
+    expect(runner.handleEvent).toHaveBeenCalledTimes(4)
+    expect(runner.handleEvent).toHaveBeenLastCalledWith(cleanup)
+    expect(p.isRoomActive("room-1")).toBe(false)
   })
 
   it("ignores events that are not member sub-sessions", () => {

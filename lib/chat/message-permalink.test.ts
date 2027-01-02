@@ -75,6 +75,12 @@ describe("parseMessagePermalink", () => {
   })
 })
 
+it("keeps the team identity of the conversation named by a session link", async () => {
+  const session = { kind: "team", teamId: "reviewers" } as const
+  const target = await resolveSessionLinkTarget("group", async () => session)
+  expect(target?.session.teamId).toBe("reviewers")
+})
+
 describe("buildSessionHref", () => {
   // A memory records `sourceSessionId` always and `sourceMessageId` only since
   // v122, so "jump to source" has to degrade to the conversation rather than
