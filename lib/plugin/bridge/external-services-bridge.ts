@@ -1,3 +1,4 @@
+import { loggers } from "@cognia/logging"
 import type { ExternalCapability } from "@cognia/plugin-contract/types/external-service"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type {
@@ -167,6 +168,18 @@ export function registerExternalServicesForPlugin(
   } catch (error) {
     unregisterExternalServicesByPlugin(pluginId)
     throw error
+  }
+  if (manifest.openApiProviders?.length) void showReviewedApis(pluginId)
+}
+
+/** List the operations of this plugin's APIs that a person already reviewed. */
+async function showReviewedApis(pluginId: string): Promise<void> {
+  try {
+    const { projectOpenApiServices } = await import("@/lib/external-services/openapi/services")
+    await projectOpenApiServices(pluginId)
+  } catch (error) {
+    // Calls read the stored import, so this only leaves the catalog short.
+    loggers.plugin.warn("could not list the reviewed APIs of a plugin", { pluginId, error })
   }
 }
 

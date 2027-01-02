@@ -55,6 +55,7 @@ import {
 } from "./forms/editor-forms"
 import { EvalRunConfig, EvalGateConfig } from "./forms/eval-forms"
 import { WebCloneConfig } from "./forms/web-clone-form"
+import { OpenApiReadConfig, OpenApiWriteConfig } from "./forms/openapi-form"
 import {
   AgentTurnConfig,
   ApprovalRequestConfig,
@@ -316,6 +317,8 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   // Actions: extensibility
   "action.mcp.invokeTool": McpInvokeToolConfig,
   "action.plugin.invoke": PluginInvokeConfig,
+  "action.openapi.read": OpenApiReadConfig,
+  "action.openapi.write": OpenApiWriteConfig,
   // Actions: revision-bound desktop UI automation. These intentionally use the
   // canonical JSON envelope instead of maintaining a second set of form-only
   // coordinate and action types.

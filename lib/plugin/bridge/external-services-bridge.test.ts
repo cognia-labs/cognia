@@ -10,7 +10,15 @@ import {
   unregisterExternalServicesForPlugin,
 } from "./external-services-bridge"
 
-beforeEach(() => __resetExternalServiceCatalogForTesting())
+const mockProject = jest.fn(async (_pluginId: string) => 0)
+jest.mock("@/lib/external-services/openapi/services", () => ({
+  projectOpenApiServices: (pluginId: string) => mockProject(pluginId),
+}))
+
+beforeEach(() => {
+  __resetExternalServiceCatalogForTesting()
+  mockProject.mockClear()
+})
 
 function manifest(): PluginManifest {
   return {
@@ -178,4 +186,37 @@ describe("external services plugin bridge", () => {
       }),
     ])
   })
+})
+
+it("lists the operations a person reviewed of an API the plugin offers", async () => {
+  registerExternalServicesForPlugin("delivery", manifest())
+  const offering: PluginManifest = {
+    ...manifest(),
+    id: "tickets",
+    integrations: [],
+    browserSiteProviders: [],
+    openApiProviders: [
+      { id: "api", label: "Tickets", source: { type: "bundled", path: "openapi.json" } },
+    ],
+    services: [
+      {
+        id: "tickets",
+        label: "Tickets",
+        fallbackPolicy: "never",
+        providers: [
+          { id: "rest", kind: "openapi", contributionId: "api", priority: 1, surfaces: ["chat"] },
+        ],
+      },
+    ],
+  }
+  mockProject.mockImplementation(async () => {
+    // The service has to be there first, or its operations belong to nothing.
+    expect(listExternalServices().some(({ pluginId }) => pluginId === "tickets")).toBe(true)
+    return 1
+  })
+  registerExternalServicesForPlugin("tickets", offering)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(mockProject.mock.calls).toEqual([["tickets"]])
+  // Before a review there is nothing to call.
+  expect(listExternalCapabilities().some(({ pluginId }) => pluginId === "tickets")).toBe(false)
 })

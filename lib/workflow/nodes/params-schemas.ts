@@ -1248,6 +1248,14 @@ const MobileNotifyParams = z.object({
   body: optionalString,
 })
 
+const OpenApiCallParams = z.object({
+  connectionId: requiredString("required"),
+  operationId: requiredString("required"),
+  // An object, or JSON text whose expressions are filled in before it is read.
+  args: z.unknown().optional(),
+  piiGate: z.enum(["block", "redact"]).optional(),
+})
+
 const McpInvokeToolParams = z.object({
   serverId: requiredString("required"),
   toolName: requiredString("required"),
@@ -2094,6 +2102,8 @@ export const PARAMS_SCHEMAS = {
   "action.mobile.notify": MobileNotifyParams,
   // Actions: extensibility
   "action.mcp.invokeTool": McpInvokeToolParams,
+  "action.openapi.read": OpenApiCallParams,
+  "action.openapi.write": OpenApiCallParams,
   "action.plugin.invoke": PluginInvokeParams,
   "action.desktop.listApps": DesktopListAppsParams,
   "action.desktop.getAppState": DesktopGetAppStateParams,

@@ -74,6 +74,193 @@
     "manage": "Manage",
     "validate": "Validate"
   },
+  "openapi": {
+    "section": "Imported APIs",
+    "sectionHint": "Each one is described by an OpenAPI document. Chats and workflows call only the operations you reviewed, at the addresses you approved.",
+    "more": "More actions for {name}",
+    "action": {
+      "signIn": "Sign-in",
+      "workflows": "Workflow access",
+      "update": "Update the document",
+      "remove": "Remove"
+    },
+    "card": {
+      "operations": "Operations: {read} read, {write} write, {destructive} destructive.",
+      "workflows": "{count, plural, =0 {Workflows can only read from it.} one {Workflows may also make # change.} other {Workflows may also make # changes.}}"
+    },
+    "state": {
+      "connected": "Connected",
+      "needs-auth": "Sign-in needed",
+      "suspended": "Paused",
+      "blocked": "Blocked",
+      "pending": "Not connected",
+      "degraded": "Degraded",
+      "unreadable": "Document unreadable",
+      "plugin-off": "Plugin is off"
+    },
+    "hint": {
+      "needs-auth": "Enter the sign-in so that chats and workflows can use it.",
+      "suspended": "Chats and workflows do not call it until you resume it.",
+      "blocked": "It cannot be used.",
+      "pending": "It has not been connected yet.",
+      "degraded": "It did not work the last time it was used.",
+      "unreadable": "Its stored document can no longer be read. Update it, or remove it.",
+      "plugin-off": "The plugin that offers it is off or no longer offers it."
+    },
+    "risk": {
+      "read": "Reads",
+      "write": "Changes",
+      "destructive": "Deletes or cannot be undone"
+    },
+    "offers": {
+      "title": "Offered by your plugins",
+      "from": "Offered by {plugin}",
+      "setUp": "Review and connect"
+    },
+    "import": {
+      "button": "Import API",
+      "title": "Import an API",
+      "updateTitle": "Update {name}",
+      "offerTitle": "Connect {name}",
+      "step": {
+        "source": "Cognia reads an OpenAPI 3 document and shows what it can do. Nothing is connected before you have reviewed it.",
+        "references": "The document refers to documents at these addresses. They are fetched only if you allow it.",
+        "review": "Check where requests go and what each operation does. The suggested risk comes from the document, so correct it where it is wrong.",
+        "sign-in": "Fill in the ways of signing in that you use. Secrets go to this device’s secret store, and chats never see them."
+      },
+      "url": "Document address",
+      "urlHint": "An HTTPS address of a JSON or YAML document.",
+      "file": "Choose a file",
+      "fileHint": "Or read a JSON or YAML file of up to 2 MB from this device.",
+      "offerUrl": "{plugin} reads the document from {url}.",
+      "offerBundled": "{plugin} brings the document with it.",
+      "name": "Name",
+      "read": "Read document",
+      "reading": "Reading…",
+      "allow": "Allow and continue",
+      "toSignIn": "Continue to sign-in",
+      "connect": "Connect",
+      "connectLater": "Connect without signing in",
+      "update": "Update",
+      "connecting": "Connecting…",
+      "back": "Back",
+      "connected": "{name} is connected.",
+      "connectedNoSignIn": "{name} was added. Enter its sign-in to use it.",
+      "updated": "{name} was updated."
+    },
+    "review": {
+      "document": "{title}, version {version}",
+      "origins": "Where requests go",
+      "originsHint": "Requests and your sign-in are sent only to the addresses you approve here.",
+      "unusable": {
+        "insecure": "{url} is not used because it is not HTTPS.",
+        "invalid": "{url} is not used because it is not a valid address.",
+        "relative": "{url} is relative. Enter the base address below to use it.",
+        "not-allowed": "{url} is not used because the plugin does not allow it."
+      },
+      "baseUrl": "Base address",
+      "baseUrlHint": "The document gives its addresses without a host name.",
+      "variable": "Value for {name}",
+      "server": "Server to use",
+      "operations": "What may be called",
+      "operationsHint": "Chats ask you before every operation that changes something. Workflows read on their own, and change only what you allow them to later.",
+      "callable": "{callable} of {total} operations can be called.",
+      "webhooks": "{count, plural, one {The document also describes # webhook. Cognia does not receive it.} other {The document also describes # webhooks. Cognia does not receive them.}}"
+    },
+    "operations": {
+      "search": "Search operations",
+      "show": "Operations to show",
+      "filter": {
+        "all": "All",
+        "read": "Reads",
+        "write": "Changes",
+        "destructive": "Deletes",
+        "left-out": "Left out",
+        "unavailable": "Not available"
+      },
+      "shown": "{shown} of {total} shown",
+      "includeShown": "Include shown",
+      "leaveOutShown": "Leave out shown",
+      "new": "New",
+      "changed": "Changed",
+      "deprecated": "Deprecated",
+      "unavailable": "Not available",
+      "riskOf": "Risk of {name}",
+      "none": "No operation matches."
+    },
+    "limitation": {
+      "unsupported-auth": "Needs a sign-in that Cognia does not support: {detail}",
+      "unsupported-request-body": "Cognia cannot send this request body: {detail}",
+      "unsupported-parameter": "Cognia cannot send this parameter: {detail}",
+      "unsupported-method": "Cognia does not send TRACE requests.",
+      "no-server": "The document gives no usable address for it."
+    },
+    "signIn": {
+      "dialogTitle": "Sign in to {name}",
+      "description": "Secrets go to this device’s secret store. Leave a field empty to keep what is saved.",
+      "username": "User name",
+      "password": "Password",
+      "token": "Access token",
+      "key": "Key for “{name}” ({location})",
+      "location": {
+        "header": "header",
+        "query": "query parameter",
+        "cookie": "cookie"
+      },
+      "stored": "Saved. Type to replace it",
+      "save": "Save",
+      "saving": "Saving…",
+      "remove": "Remove sign-in",
+      "saved": "The sign-in for {name} was changed."
+    },
+    "workflows": {
+      "title": "What workflows may change in {name}",
+      "description": "Nobody is asked while a workflow runs, so it makes only the changes you choose here. Reading is always possible.",
+      "save": "Save"
+    },
+    "remove": {
+      "title": "Remove {name}?",
+      "description": "Its sign-in, its review and what you allowed workflows are deleted. Workflows that use it stop at that step.",
+      "descriptionPlugin": "Its sign-in, its review and what you allowed workflows are deleted. The plugin keeps offering it, so you can connect it again.",
+      "confirm": "Remove",
+      "done": "{name} was removed."
+    },
+    "error": {
+      "import": {
+        "insecure-source": "The document address must start with https://.",
+        "invalid-source": "That is not a valid address.",
+        "blocked-source": "Documents are not read from addresses in a local network. Choose the file instead.",
+        "credentials-in-source": "Remove the user name and password from the address.",
+        "redirected": "The address leads somewhere else: {detail}. Enter that address if you trust it.",
+        "request-failed": "The server answered with status {detail}.",
+        "document-too-large": "The document is larger than 2 MB.",
+        "external-origins": "The document refers to addresses you have not approved: {detail}",
+        "too-many-documents": "The document refers to more than 32 other documents.",
+        "external-too-large": "The documents it refers to are larger than 8 MB together.",
+        "review-incomplete": "These operations have not been reviewed: {detail}",
+        "origins-not-approved": "Approve at least one address for the requests."
+      },
+      "document": {
+        "invalid-document": "This is not a readable JSON or YAML document. {detail}",
+        "unsupported-version": "Only OpenAPI 3.0, 3.1 and 3.2 documents can be imported. This one says: {detail}",
+        "document-too-large": "The document is larger than 2 MB.",
+        "document-too-complex": "The document is too complex to read.",
+        "duplicate-operation-id": "Two operations share the id {detail}.",
+        "credentials-in-server-url": "A server address contains a user name or password: {detail}",
+        "invalid-source-url": "The address of the document is not valid.",
+        "invalid-local-ref": "The document holds a reference that cannot be followed: {detail}",
+        "unresolved-ref": "The document refers to something that does not exist: {detail}",
+        "cyclic-ref": "The document holds a reference that leads back to itself: {detail}",
+        "relative-ref-without-source": "The document refers to a file next to it: {detail}. Import it from its address instead.",
+        "external-ref-origin-not-approved": "The document refers to an address you have not approved: {detail}"
+      },
+      "signIn": {
+        "not-stored": "This device’s secret store did not keep the sign-in. Unlock it and try again.",
+        "colon-in-user-name": "The user name cannot contain a colon."
+      },
+      "unknown": "That did not work: {detail}"
+    }
+  },
   "orphans": {
     "description": "Rows left behind by a plugin that was removed.",
     "title": "Other connections"

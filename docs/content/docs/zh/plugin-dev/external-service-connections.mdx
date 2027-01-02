@@ -348,6 +348,70 @@ action、授权、安全和迁移审计记录会特意保留。
 Host 尝试厂商撤销、断开提供者连接，并且即使厂商撤销失败也删除凭据。
 这与 ADR §4 将卸载描述为 `provider-unavailable` 不同。
 
+## 用 OpenAPI 描述的 API
+
+带有 OpenAPI 3.0、3.1 或 3.2 文档的 HTTP API 不需要插件代码。用户可以在
+**设置 → 外部服务 → 导入 API** 中导入，插件也可以提供。两种方式都经过同一套审核，
+审核完成前什么都不能调用。
+
+1. **读取。** 来源可以是 HTTPS 地址、JSON 或 YAML 文件，或者插件。
+   文档引用的其他来源的文档，只有在批准后才会读取。
+   每份文档不超过 2 MB；被引用的文档最多读取 32 份，合计不超过 8 MB。
+2. **审核。** 用户批准服务器来源，并检查每个操作的风险：读取、更改或删除。
+   操作可以排除。无法工作的操作会说明原因，并保持不可用。
+3. **登录。** 支持 API key（请求头、查询参数或 Cookie）、HTTP bearer 和 HTTP basic。
+   密钥保存在设备的密钥存储中，不会进入数据库、日志或工具结果。
+   只接受 OAuth 2、OpenID Connect 或双向 TLS 的操作会在审核中指明，且不能调用。
+4. **使用。** 对话用 `openapi_operations` 查找操作，用 `openapi_read` 和
+   `openapi_write` 调用；每次更改都会询问用户。
+   工作流使用**读取已导入的 API** 和**通过已导入的 API 更改**步骤。它们会自行读取，
+   但只执行设置中**工作流权限**允许的更改。
+5. **管理。** API 可以暂停、恢复、用新文档更新，也可以连同登录信息、审核结果和
+   工作流权限一起移除。更新时会标出新增或有变化的操作。
+
+调用遵循与其他集成写入相同的出站授权模式，经过个人数据检查，并且从不跟随重定向。
+浏览器和手机还需要该 API 允许应用的来源（CORS），并且不能发送 Cookie；
+这些情况请使用桌面应用或 Host。不支持文件上传和 Webhook。
+导入只属于进行导入的设备；已配对 Host 的对话和工作流使用该 Host 上的导入。
+
+### 由插件提供 API
+
+声明文档以及它所属的服务：
+
+```json
+{
+  "services": [
+    {
+      "id": "tracker",
+      "label": "Example Tracker",
+      "fallbackPolicy": "never",
+      "providers": [
+        {
+          "id": "rest",
+          "kind": "openapi",
+          "contributionId": "tracker-api",
+          "priority": 1,
+          "surfaces": ["chat", "workflow"]
+        }
+      ]
+    }
+  ],
+  "openApiProviders": [
+    {
+      "id": "tracker-api",
+      "label": "Example Tracker",
+      "source": { "type": "bundled", "path": "openapi.json" },
+      "allowedOrigins": ["https://api.tracker.example"],
+      "riskOverrides": [{ "operationId": "searchIssues", "risk": "read" }]
+    }
+  ]
+}
+```
+
+启用插件只会把该 API 列在**由你的插件提供**下。`allowedOrigins` 限制它可以使用的服务器，
+`riskOverrides` 是用户可以更正的建议。插件关闭时不能调用该 API；
+卸载插件会删除导入、它的授权和登录信息。
+
 ## 完整示例
 
 从 `plugins/example-auth-provider/plugin.json` 和 `src/index.ts` 开始：
@@ -389,5 +453,6 @@ Host 尝试厂商撤销、断开提供者连接，并且即使厂商撤销失败
 | Host 保证 | `lib/plugin/auth/connection-manager.ts`；`lib/plugin/auth/callback-acceptor.ts`；`lib/db/auth-connections.ts` |
 | 认证方式与运行时支持 | `lib/plugin/auth/connect.ts`；`lib/external-services/runtime-support.ts`；`author-sdk.mdx` |
 | 断开连接后 | `lib/external-services/access-teardown.ts`；`lib/external-services/derived-data-registry.ts`；`lib/docs-providers/kept-copy-source.ts`；`lib/plugin/auth/connection-manager.ts` |
+| 用 OpenAPI 描述的 API | `lib/external-services/openapi/`；`lib/openapi-services/`；`components/settings/external-services/openapi/`；`packages/plugin-contract/src/types/plugin/plugin-service.ts` |
 | 完整示例 | `plugins/example-auth-provider/`；`plugins/example-docs-provider/`；`plugins/example-issue-sync/`；`plugins/example-backup-destination/`（`plugin.json` 与 `src/index.ts`） |
 | ADR 对照 | `docs/content/docs/en/adr/0246-a-business-plugin-reaches-a-service-through-a-granted-connection.md`；`lib/external-services/grants.ts` |

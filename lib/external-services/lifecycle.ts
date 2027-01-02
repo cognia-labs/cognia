@@ -29,6 +29,7 @@ import { deleteIntegrationAccount } from "@/lib/integrations/ingress-client"
 import { getDb } from "@/lib/db/schema"
 import { revokeConsumerAccess } from "@/lib/plugin/auth/revoke-consumer-access"
 import { queueAccessTeardown, runAccessTeardown } from "./access-teardown"
+import { createOpenApiCredentialStore } from "./openapi/credentials"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import { deleteMcpCredentials } from "@/lib/mcp/credentials"
 import { sha256Hex } from "@/lib/share/hash"
@@ -372,6 +373,8 @@ export async function purgePluginExternalServices(pluginId: string): Promise<voi
     if (server) await deleteMcpCredentials(server)
     await deleteMcpServer(serverId)
   }
+  const openApiCredentials = createOpenApiCredentialStore()
+  for (const importId of removed.openApiImportIds) await openApiCredentials.delete(importId)
   for (const integrationAccountId of removed.integrationAccountIds) {
     // Keep the account/route identity while a best-effort purger still owes
     // work. A startup retry can then find data beyond the dead-letter window.

@@ -148,6 +148,7 @@ describe("the kinds the rules name", () => {
       "action.editor.applyEdit",
       "action.memory.store",
       "action.mobile.share",
+      "action.openapi.write",
       "action.session.create",
       "action.site.build",
       "action.site.deploy",

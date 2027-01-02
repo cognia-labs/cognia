@@ -1134,6 +1134,16 @@
         "label": "Invoke plugin"
       }
     },
+    "openapi": {
+      "read": {
+        "label": "Read from imported API",
+        "description": "Calls an operation of an API you imported that only reads."
+      },
+      "write": {
+        "label": "Change with imported API",
+        "description": "Calls an operation of an API you imported that changes something. It runs once and is never repeated on its own."
+      }
+    },
     "scheduler": {
       "event": {
         "trigger": {

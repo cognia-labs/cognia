@@ -408,6 +408,8 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
     "action.agent.turn",
     "action.connector.send",
     "action.mcp.invokeTool",
+    "action.openapi.read",
+    "action.openapi.write",
     "action.plugin.invoke",
     "io.http",
   ])

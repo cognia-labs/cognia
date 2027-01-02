@@ -1,31 +1,82 @@
 /**
  * Execution runtime and capability projector for compiled OpenAPI providers.
  *
- * Validates inputs against JSON Schema, enforces the outbound PII gate and
- * approved origin list, protects host-reserved headers and credentials, and
- * validates response payloads against declared output schemas.
+ * Builds one request from validated arguments, refuses everything the host
+ * owns (its sign-in, transport headers, unapproved origins), and reads the
+ * response by the status and media type the document declares for it. The
+ * outbound policy, the PII gate and the sign-in belong to the transport it is
+ * given, which `call.ts` provides.
  */
 
-import { hasNoLeakingPiiDeep } from "@cognia/redact"
-
-import type { ExternalServiceSurface } from "@cognia/plugin-contract/types/external-service"
+import type {
+  ExternalCapability,
+  ExternalServiceSurface,
+  JsonSchema,
+} from "@cognia/plugin-contract/types/external-service"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
 import { registerExternalCapabilities } from "../catalog"
-import type { CompiledOpenApiOperation, CompiledOpenApiProvider } from "./compiler"
+import {
+  HOST_HEADERS,
+  isCallable,
+  responseBodySchema,
+  responseForStatus,
+  type CompiledOpenApiOperation,
+  type CompiledOpenApiParameter,
+  type CompiledOpenApiProvider,
+} from "./compiler"
+import {
+  encodeRequestBody,
+  isJsonMediaType,
+  isTextMediaType,
+  serializeCookieParameter,
+  serializeHeaderParameter,
+  serializePathParameter,
+  serializeQueryParameter,
+} from "./serialize"
 
-/** Serialized HTTP request body passed to an authenticated OpenAPI transport. */
-export type OpenApiRequestBody = string | URLSearchParams | FormData | undefined
-
-/** Host-provided HTTP transport that injects connection credentials and returns parsed responses. */
-export type AuthenticatedOpenApiRequest = (
-  url: string,
+/** A request ready to send, before the host adds its sign-in. */
+export interface OpenApiRequest {
+  url: string
   init: {
     method: string
     headers: Record<string, string>
-    body?: OpenApiRequestBody
+    body?: string
     redirect: "manual"
   }
-) => Promise<{ status: number; headers: Record<string, string>; data: unknown }>
+}
+
+/** What came back, with the body still unparsed. */
+export interface OpenApiRawResponse {
+  status: number
+  headers: Record<string, string>
+  text: string
+}
+
+/** Host-provided HTTP transport: applies the outbound policy and injects the credential. */
+export type AuthenticatedOpenApiRequest = (
+  url: string,
+  init: OpenApiRequest["init"]
+) => Promise<OpenApiRawResponse>
+
+export interface OpenApiOperationResult {
+  ok: boolean
+  status: number
+  headers: Record<string, string>
+  /** Parsed JSON, text, or `null` when there is no body. */
+  data: unknown
+  /** Where the body differs from what the document declares for this status. */
+  mismatches?: string[]
+  /** Set when the body is neither JSON nor text; `data` is then `null`. */
+  omittedContentType?: string
+}
+
+/** The request was refused before anything was sent. */
+export class OpenApiRequestError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "OpenApiRequestError"
+  }
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -33,130 +84,142 @@ function record(value: unknown): Record<string, unknown> {
     : {}
 }
 
-function scalar(value: unknown, label: string): string {
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return String(value)
-  }
-  throw new Error(`OpenAPI parameter "${label}" must be a scalar value`)
+/** Validate any value, not only an object, against a schema. */
+function schemaErrors(schema: JsonSchema, value: unknown, name: string): string[] {
+  const validation = validateAgainstJsonSchema(
+    { type: "object", properties: { [name]: schema }, required: [name] },
+    { [name]: value }
+  )
+  return validation.ok ? [] : validation.errors
 }
 
-function appendFormData(form: FormData, name: string, value: unknown): void {
-  if (value === undefined || value === null) return
-  if (Array.isArray(value)) {
-    for (const entry of value) appendFormData(form, name, entry)
-    return
+const LOCATIONS = ["path", "query", "header", "cookie"] as const
+
+/**
+ * Names the operation does not take. The lenient schema check lets extra keys
+ * through, and sending one would put an unreviewed header or query on the wire.
+ */
+function assertKnownArguments(
+  provider: CompiledOpenApiProvider,
+  operation: CompiledOpenApiOperation,
+  args: Record<string, unknown>
+): void {
+  for (const location of LOCATIONS) {
+    for (const name of Object.keys(record(args[location]))) {
+      const same = (other: string | undefined) =>
+        location === "header" ? other?.toLowerCase() === name.toLowerCase() : other === name
+      // The selected sign-in belongs to the host, and so does every other one it declares.
+      if (
+        (location === "header" && HOST_HEADERS.has(name.toLowerCase())) ||
+        provider.securitySchemes.some(
+          (scheme) => scheme.type === "apiKey" && scheme.location === location && same(scheme.name)
+        )
+      ) {
+        throw new OpenApiRequestError(`OpenAPI ${location} "${name}" is reserved for the host`)
+      }
+      if (!operation.parameters.some((entry) => entry.in === location && same(entry.name))) {
+        throw new OpenApiRequestError(
+          `OpenAPI operation "${operation.operationId}" has no ${location} parameter "${name}"`
+        )
+      }
+    }
   }
-  if (typeof Blob !== "undefined" && value instanceof Blob) {
-    form.append(name, value)
-    return
+  for (const key of Object.keys(args)) {
+    if (!Object.hasOwn(record(operation.inputSchema.properties), key)) {
+      throw new OpenApiRequestError(
+        `OpenAPI operation "${operation.operationId}" takes no "${key}"`
+      )
+    }
   }
-  form.append(name, typeof value === "object" ? JSON.stringify(value) : scalar(value, name))
 }
 
-function serializeBody(
-  contentType: string | undefined,
-  value: unknown,
-  headers: Record<string, string>
-): OpenApiRequestBody {
-  if (value === undefined) return undefined
-  if (contentType === "application/x-www-form-urlencoded") {
-    const params = new URLSearchParams()
-    for (const [key, entry] of Object.entries(record(value)))
-      appendQueryToParams(params, key, entry)
-    headers["content-type"] = contentType
-    return params
-  }
-  if (contentType?.startsWith("multipart/form-data")) {
-    const form = new FormData()
-    for (const [key, entry] of Object.entries(record(value))) appendFormData(form, key, entry)
-    // The runtime supplies the multipart boundary; setting content-type here
-    // would omit it and produce an invalid request.
-    return form
-  }
-  headers["content-type"] = contentType ?? "application/json"
-  return JSON.stringify(value)
+function argument(args: Record<string, unknown>, parameter: CompiledOpenApiParameter): unknown {
+  const group = record(args[parameter.in])
+  if (parameter.in !== "header") return group[parameter.name]
+  const name = Object.keys(group).find((key) => key.toLowerCase() === parameter.name.toLowerCase())
+  return name === undefined ? undefined : group[name]
 }
 
-function appendQueryToParams(params: URLSearchParams, name: string, value: unknown): void {
-  if (value === undefined || value === null) return
-  if (Array.isArray(value)) {
-    for (const entry of value) params.append(name, scalar(entry, name))
-    return
-  }
-  params.append(name, scalar(value, name))
+/** The declared response types that can be read here, JSON first. */
+function acceptedMediaTypes(operation: CompiledOpenApiOperation): string | undefined {
+  const declared = new Set(
+    operation.responses.flatMap(({ content }) => content.map(({ mediaType }) => mediaType))
+  )
+  const types = [
+    ...[...declared].filter(isJsonMediaType),
+    ...[...declared].filter((type) => isTextMediaType(type) && !isJsonMediaType(type)),
+  ]
+  return types.length > 0 ? types.join(", ") : undefined
 }
 
-const HOST_HEADERS = new Set([
-  "authorization",
-  "cookie",
-  "host",
-  "content-length",
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-])
-
-function buildRequest(
+/** Serialize validated arguments into a request for `baseUrl`. */
+export function buildOpenApiRequest(
   provider: CompiledOpenApiProvider,
   operation: CompiledOpenApiOperation,
   baseUrl: string,
   args: Record<string, unknown>
-): {
-  url: string
-  init: Parameters<AuthenticatedOpenApiRequest>[1]
-} {
+): OpenApiRequest {
   const base = new URL(baseUrl)
-  // Reserve every declared key, including credentials for alternate security
-  // requirements. The selected credential strategy belongs to the Host.
-  const checkParameter = (location: "query" | "header" | "cookie", name: string) => {
-    const header = location === "header"
-    if (
-      (header &&
-        (HOST_HEADERS.has(name.toLowerCase()) || !/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/.test(name))) ||
-      provider.securitySchemes.some(
-        (scheme) =>
-          scheme.type === "apiKey" &&
-          scheme.location === location &&
-          (header ? scheme.name?.toLowerCase() === name.toLowerCase() : scheme.name === name)
-      )
-    )
-      throw new Error(`OpenAPI ${location} "${name}" is reserved for the host`)
+  if (base.username || base.password) {
+    throw new OpenApiRequestError("OpenAPI credentials must be injected by the host")
   }
-  if (base.username || base.password)
-    throw new Error("OpenAPI credentials must be injected by the host")
-  for (const name of base.searchParams.keys()) checkParameter("query", name)
-  const pathArgs = record(args.path)
-  const resolvedPath = operation.path.replace(/\{([^}]+)\}/g, (_match, name: string) => {
-    const value = pathArgs[name]
-    if (value === undefined || value === null) {
-      throw new Error(`OpenAPI path parameter "${name}" is required`)
+  for (const name of base.searchParams.keys()) {
+    if (
+      provider.securitySchemes.some(
+        (scheme) => scheme.type === "apiKey" && scheme.location === "query" && scheme.name === name
+      )
+    ) {
+      throw new OpenApiRequestError(`OpenAPI query "${name}" is reserved for the host`)
     }
-    return encodeURIComponent(scalar(value, name))
-  })
-  const url = new URL(base.href)
-  url.pathname = `${base.pathname.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`
-  for (const [name, value] of Object.entries(record(args.query))) {
-    checkParameter("query", name)
-    appendQueryToParams(url.searchParams, name, value)
+  }
+  assertKnownArguments(provider, operation, args)
+  const validation = validateAgainstJsonSchema(operation.inputSchema, args)
+  if (!validation.ok) {
+    throw new OpenApiRequestError(
+      `OpenAPI operation input is invalid: ${validation.errors.join("; ")}`
+    )
   }
 
-  const headers: Record<string, string> = {}
-  for (const [name, value] of Object.entries(record(args.header))) {
-    checkParameter("header", name)
-    headers[name.toLowerCase()] = scalar(value, name)
-  }
-  const cookieValues = Object.entries(record(args.cookie)).map(([name, value]) => {
-    checkParameter("cookie", name)
-    return `${encodeURIComponent(name)}=${encodeURIComponent(scalar(value, name))}`
+  const inLocation = (location: CompiledOpenApiParameter["in"]) =>
+    operation.parameters.filter((parameter) => parameter.in === location)
+  const pathParameters = new Map(inLocation("path").map((entry) => [entry.name, entry]))
+  const path = operation.path.replace(/\{([^{}]+)\}/g, (_match, name: string) => {
+    const parameter = pathParameters.get(name)
+    if (!parameter) throw new OpenApiRequestError(`OpenAPI path parameter "${name}" is required`)
+    return serializePathParameter(name, argument(args, parameter), parameter)
   })
-  if (cookieValues.length > 0) headers.cookie = cookieValues.join("; ")
-  const body = serializeBody(operation.requestContentType, args.body, headers)
+  // A value of `..` is all unreserved characters, and a URL parser would climb with it.
+  if (path.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
+    throw new OpenApiRequestError("OpenAPI path parameters must not name a parent path")
+  }
+
+  const query = inLocation("query").flatMap((parameter) =>
+    serializeQueryParameter(parameter.name, argument(args, parameter), parameter)
+  )
+  const url = new URL(base.href)
+  url.pathname = `${base.pathname.replace(/\/$/, "")}/${path.replace(/^\//, "")}`
+  url.search = [base.search.replace(/^\?/, ""), ...query].filter(Boolean).join("&")
+  url.hash = ""
+
+  const headers: Record<string, string> = {}
+  const accepted = acceptedMediaTypes(operation)
+  if (accepted) headers.accept = accepted
+  for (const parameter of inLocation("header")) {
+    const value = serializeHeaderParameter(parameter.name, argument(args, parameter), parameter)
+    if (value !== undefined) headers[parameter.name.toLowerCase()] = value
+  }
+  const cookies = inLocation("cookie").flatMap((parameter) => {
+    const pair = serializeCookieParameter(parameter.name, argument(args, parameter), parameter)
+    return pair === undefined ? [] : [pair]
+  })
+  if (cookies.length > 0) headers.cookie = cookies.join("; ")
+
+  let body: string | undefined
+  if (operation.requestBody && args.body !== undefined) {
+    const encoded = encodeRequestBody(operation.requestBody, args.body)
+    headers["content-type"] = encoded.contentType
+    body = encoded.body
+  }
   return {
     url: url.href,
     init: {
@@ -168,70 +231,116 @@ function buildRequest(
   }
 }
 
-/** Validate parameters, check PII and approved origins, execute an OpenAPI operation, and verify output. */
+function headerValue(headers: Record<string, string>, name: string): string {
+  return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1] ?? ""
+}
+
+/** Read a response by its status and media type, and compare it with what the document declares. */
+export function readOpenApiResponse(
+  operation: CompiledOpenApiOperation,
+  raw: OpenApiRawResponse
+): OpenApiOperationResult {
+  const { status, headers } = raw
+  const result = { ok: status >= 200 && status < 300, status, headers }
+  if (raw.text === "") return { ...result, data: null }
+
+  const contentType = headerValue(headers, "content-type")
+  const declared = responseForStatus(operation, status)
+  if (contentType && !isJsonMediaType(contentType) && !isTextMediaType(contentType)) {
+    return { ...result, data: null, omittedContentType: contentType }
+  }
+  let data: unknown = raw.text
+  const mismatches: string[] = []
+  // A body without a media type is JSON when it reads as JSON, and text otherwise.
+  if (isJsonMediaType(contentType) || !contentType) {
+    try {
+      data = JSON.parse(raw.text)
+    } catch {
+      if (contentType) mismatches.push("The body is not valid JSON")
+    }
+  }
+  const schema = declared && responseBodySchema(declared, contentType)
+  if (schema && mismatches.length === 0) mismatches.push(...schemaErrors(schema, data, "data"))
+  return { ...result, data, ...(mismatches.length > 0 ? { mismatches } : {}) }
+}
+
+/**
+ * Validate arguments and the approved origin, send an OpenAPI operation and
+ * read its answer. A response that differs from the document is
+ * reported, not thrown: the request has already been carried out.
+ */
 export async function executeOpenApiOperation(input: {
   provider: CompiledOpenApiProvider
   operationId: string
   baseUrl: string
-  approvedOrigins: string[]
+  approvedOrigins: readonly string[]
   args: Record<string, unknown>
   request: AuthenticatedOpenApiRequest
-}): Promise<{ status: number; headers: Record<string, string>; data: unknown }> {
+}): Promise<OpenApiOperationResult> {
   const operation = input.provider.operations.find(
     (candidate) => candidate.operationId === input.operationId
   )
-  if (!operation) throw new Error(`Unknown OpenAPI operation "${input.operationId}"`)
-  const validation = validateAgainstJsonSchema(operation.inputSchema, input.args)
-  if (!validation.ok) {
-    throw new Error(`OpenAPI operation input is invalid: ${validation.errors.join("; ")}`)
-  }
-  if (!hasNoLeakingPiiDeep(input.args)) {
-    throw new Error("OpenAPI outbound request was blocked by the PII redaction gate")
-  }
+  if (!operation) throw new OpenApiRequestError(`Unknown OpenAPI operation "${input.operationId}"`)
+  const blocking = operation.limitations.find((limitation) => limitation.blocking)
   const base = new URL(input.baseUrl)
   if (
     !input.approvedOrigins.includes(base.origin) ||
     !input.provider.allowedOrigins.includes(base.origin)
   ) {
-    throw new Error(`OpenAPI request origin is not approved: ${base.origin}`)
+    throw new OpenApiRequestError(`OpenAPI request origin is not approved: ${base.origin}`)
   }
-  const request = buildRequest(input.provider, operation, input.baseUrl, input.args)
-  const result = await input.request(request.url, request.init)
-  if (result.status >= 300 && result.status < 400) {
+  const request = buildOpenApiRequest(input.provider, operation, input.baseUrl, input.args)
+  if (blocking) {
+    throw new OpenApiRequestError(
+      `OpenAPI operation "${operation.operationId}" cannot be called here: ${blocking.code}` +
+        (blocking.detail ? ` (${blocking.detail})` : "")
+    )
+  }
+  const raw = await input.request(request.url, request.init)
+  if (raw.status >= 300 && raw.status < 400 && raw.status !== 304) {
     throw new Error("OpenAPI redirects require a new origin review")
   }
-  if (operation.outputSchema) {
-    const outputValidation = validateAgainstJsonSchema(operation.outputSchema, result.data)
-    if (!outputValidation.ok) {
-      throw new Error(`OpenAPI operation output is invalid: ${outputValidation.errors.join("; ")}`)
-    }
-  }
-  return result
+  return readOpenApiResponse(operation, raw)
 }
 
-/** Project all operations of a compiled OpenAPI provider into the external capability catalog. */
+/** An operation as the external capability catalog and the grants know it. */
+export function openApiCapability(
+  input: {
+    pluginId: string
+    serviceId: string
+    providerId: string
+    surfaces: ExternalServiceSurface[]
+  },
+  operation: CompiledOpenApiOperation
+): ExternalCapability {
+  return {
+    pluginId: input.pluginId,
+    serviceId: input.serviceId,
+    providerId: input.providerId,
+    capabilityId: operation.operationId,
+    operationId: operation.operationId,
+    kind: "action",
+    risk: operation.risk,
+    inputSchema: operation.inputSchema,
+    outputSchema: operation.outputSchema,
+    surfaces: input.surfaces,
+  }
+}
+
+/** Project the callable operations of a provider into the external capability catalog. */
 export function projectOpenApiCapabilities(input: {
   pluginId: string
   serviceId: string
   providerId: string
   surfaces: ExternalServiceSurface[]
-  provider: CompiledOpenApiProvider
+  provider: Pick<CompiledOpenApiProvider, "operations">
 }): void {
   registerExternalCapabilities(
     input.pluginId,
     input.serviceId,
     input.providerId,
-    input.provider.operations.map((operation) => ({
-      pluginId: input.pluginId,
-      serviceId: input.serviceId,
-      providerId: input.providerId,
-      capabilityId: operation.operationId,
-      operationId: operation.operationId,
-      kind: "action",
-      risk: operation.risk,
-      inputSchema: operation.inputSchema,
-      outputSchema: operation.outputSchema,
-      surfaces: input.surfaces,
-    }))
+    input.provider.operations
+      .filter(isCallable)
+      .map((operation) => openApiCapability(input, operation))
   )
 }

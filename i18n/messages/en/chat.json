@@ -3682,6 +3682,12 @@
     "saveFailed": "Could not save workspace trust on the Host. Try again.",
     "workspaceLabel": "Workspace"
   },
+  "openApiTool": {
+    "change": "Change something through an imported API",
+    "destructive": "Delete something or make a change that cannot be undone",
+    "unknown": "This device does not know the API. The request names service {service} and operation {operation}.",
+    "arguments": "What is sent"
+  },
   "scheduleTools": {
     "verbs": {
       "create": "Add to your schedule",

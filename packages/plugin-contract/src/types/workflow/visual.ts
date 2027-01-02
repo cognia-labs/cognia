@@ -241,6 +241,10 @@ export type WorkflowNodeKind =
   | "action.mobile.share"
   | "action.mobile.notify"
   | "action.mcp.invokeTool"
+  // An operation of an API the user imported (Settings, External services): one
+  // that was reviewed as a read, and one that changes something.
+  | "action.openapi.read"
+  | "action.openapi.write"
   | "action.plugin.invoke"
   // Workspace filesystem. Addressed as (root, relPath) through
   // `lib/files/workspace-fs.ts`, so the Host canonicalises and range-checks
@@ -596,6 +600,8 @@ export const WORKFLOW_NODE_KINDS: readonly WorkflowNodeKind[] = [
   "action.connector.forward",
   "action.connector.waitReply",
   "action.mcp.invokeTool",
+  "action.openapi.read",
+  "action.openapi.write",
   "action.plugin.invoke",
   "action.fs.read",
   "action.fs.write",

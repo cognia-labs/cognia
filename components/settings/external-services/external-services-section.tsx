@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl"
 import { CableIcon, PauseIcon, PlayIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { USER_OPENAPI_OWNER } from "@/lib/external-services/openapi/catalog-projection"
 import { canToggleServiceConnection } from "@/lib/external-services/suspension"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,6 +16,7 @@ import type { ServiceConnection } from "@cognia/plugin-contract/types/external-s
 import type { ServiceProviderView } from "@/lib/external-services/service-view"
 import { ServiceCard } from "./service-card"
 import { ConnectionsPanel } from "./connections-panel"
+import { ImportOpenApiButton, OpenApiPanel } from "./openapi/openapi-panel"
 import { ConnectWebsiteButton } from "./website-form-dialog"
 import { WebsitesPanel } from "./websites-panel"
 
@@ -27,8 +29,11 @@ export function ExternalServicesSection() {
   const gateway = testReach.available ? "local" : context.gateway === "tauri" ? "paired" : "missing"
   const { serviceViews, orphans, testProvider, toggleConnection, provisionService, error } =
     useServiceViews(true, gateway)
-  // Websites have a section of their own.
-  const leftovers = orphans.filter(({ providerRef }) => providerRef.kind !== "browser")
+  // Websites and imported APIs have a section of their own.
+  const services = serviceViews.filter((service) => service.pluginId !== USER_OPENAPI_OWNER)
+  const leftovers = orphans.filter(
+    ({ providerRef }) => providerRef.kind !== "browser" && providerRef.kind !== "openapi"
+  )
 
   if (error) throw error
 
@@ -54,7 +59,10 @@ export function ExternalServicesSection() {
           </h2>
           <p className="max-w-3xl text-sm text-muted-foreground">{t("description")}</p>
         </div>
-        <ConnectWebsiteButton />
+        <div className="flex flex-wrap gap-2">
+          <ImportOpenApiButton />
+          <ConnectWebsiteButton />
+        </div>
       </div>
 
       <ol className="grid gap-2 md:grid-cols-3 xl:grid-cols-6" aria-label={t("flow.ariaLabel")}>
@@ -72,13 +80,13 @@ export function ExternalServicesSection() {
         <h3 id="external-services-heading" className="text-sm font-semibold">
           {t("services.title")}
         </h3>
-        {serviceViews.length === 0 ? (
+        {services.length === 0 ? (
           <p className="text-muted-foreground rounded-lg border border-dashed p-8 text-center text-sm">
             {t("services.empty")}
           </p>
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
-            {serviceViews.map((service) => (
+            {services.map((service) => (
               <ServiceCard
                 key={service.key}
                 service={service}
@@ -90,6 +98,8 @@ export function ExternalServicesSection() {
           </div>
         )}
       </section>
+
+      <OpenApiPanel />
 
       <WebsitesPanel />
 

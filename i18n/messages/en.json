@@ -11950,6 +11950,12 @@
       "thumbnailAlt": "Source image",
       "title": "Text recognized"
     },
+    "openApiTool": {
+      "arguments": "What is sent",
+      "change": "Change something through an imported API",
+      "destructive": "Delete something or make a change that cannot be undone",
+      "unknown": "This device does not know the API. The request names service {service} and operation {operation}."
+    },
     "permissionMode": {
       "acceptEdits": {
         "label": "Accept edits",
@@ -63129,6 +63135,193 @@
         "manage": "Manage",
         "validate": "Validate"
       },
+      "openapi": {
+        "action": {
+          "remove": "Remove",
+          "signIn": "Sign-in",
+          "update": "Update the document",
+          "workflows": "Workflow access"
+        },
+        "card": {
+          "operations": "Operations: {read} read, {write} write, {destructive} destructive.",
+          "workflows": "{count, plural, =0 {Workflows can only read from it.} one {Workflows may also make # change.} other {Workflows may also make # changes.}}"
+        },
+        "error": {
+          "document": {
+            "credentials-in-server-url": "A server address contains a user name or password: {detail}",
+            "cyclic-ref": "The document holds a reference that leads back to itself: {detail}",
+            "document-too-complex": "The document is too complex to read.",
+            "document-too-large": "The document is larger than 2 MB.",
+            "duplicate-operation-id": "Two operations share the id {detail}.",
+            "external-ref-origin-not-approved": "The document refers to an address you have not approved: {detail}",
+            "invalid-document": "This is not a readable JSON or YAML document. {detail}",
+            "invalid-local-ref": "The document holds a reference that cannot be followed: {detail}",
+            "invalid-source-url": "The address of the document is not valid.",
+            "relative-ref-without-source": "The document refers to a file next to it: {detail}. Import it from its address instead.",
+            "unresolved-ref": "The document refers to something that does not exist: {detail}",
+            "unsupported-version": "Only OpenAPI 3.0, 3.1 and 3.2 documents can be imported. This one says: {detail}"
+          },
+          "import": {
+            "blocked-source": "Documents are not read from addresses in a local network. Choose the file instead.",
+            "credentials-in-source": "Remove the user name and password from the address.",
+            "document-too-large": "The document is larger than 2 MB.",
+            "external-origins": "The document refers to addresses you have not approved: {detail}",
+            "external-too-large": "The documents it refers to are larger than 8 MB together.",
+            "insecure-source": "The document address must start with https://.",
+            "invalid-source": "That is not a valid address.",
+            "origins-not-approved": "Approve at least one address for the requests.",
+            "redirected": "The address leads somewhere else: {detail}. Enter that address if you trust it.",
+            "request-failed": "The server answered with status {detail}.",
+            "review-incomplete": "These operations have not been reviewed: {detail}",
+            "too-many-documents": "The document refers to more than 32 other documents."
+          },
+          "signIn": {
+            "colon-in-user-name": "The user name cannot contain a colon.",
+            "not-stored": "This device’s secret store did not keep the sign-in. Unlock it and try again."
+          },
+          "unknown": "That did not work: {detail}"
+        },
+        "hint": {
+          "blocked": "It cannot be used.",
+          "degraded": "It did not work the last time it was used.",
+          "needs-auth": "Enter the sign-in so that chats and workflows can use it.",
+          "pending": "It has not been connected yet.",
+          "plugin-off": "The plugin that offers it is off or no longer offers it.",
+          "suspended": "Chats and workflows do not call it until you resume it.",
+          "unreadable": "Its stored document can no longer be read. Update it, or remove it."
+        },
+        "import": {
+          "allow": "Allow and continue",
+          "back": "Back",
+          "button": "Import API",
+          "connect": "Connect",
+          "connectLater": "Connect without signing in",
+          "connected": "{name} is connected.",
+          "connectedNoSignIn": "{name} was added. Enter its sign-in to use it.",
+          "connecting": "Connecting…",
+          "file": "Choose a file",
+          "fileHint": "Or read a JSON or YAML file of up to 2 MB from this device.",
+          "name": "Name",
+          "offerBundled": "{plugin} brings the document with it.",
+          "offerTitle": "Connect {name}",
+          "offerUrl": "{plugin} reads the document from {url}.",
+          "read": "Read document",
+          "reading": "Reading…",
+          "step": {
+            "references": "The document refers to documents at these addresses. They are fetched only if you allow it.",
+            "review": "Check where requests go and what each operation does. The suggested risk comes from the document, so correct it where it is wrong.",
+            "sign-in": "Fill in the ways of signing in that you use. Secrets go to this device’s secret store, and chats never see them.",
+            "source": "Cognia reads an OpenAPI 3 document and shows what it can do. Nothing is connected before you have reviewed it."
+          },
+          "title": "Import an API",
+          "toSignIn": "Continue to sign-in",
+          "update": "Update",
+          "updateTitle": "Update {name}",
+          "updated": "{name} was updated.",
+          "url": "Document address",
+          "urlHint": "An HTTPS address of a JSON or YAML document."
+        },
+        "limitation": {
+          "no-server": "The document gives no usable address for it.",
+          "unsupported-auth": "Needs a sign-in that Cognia does not support: {detail}",
+          "unsupported-method": "Cognia does not send TRACE requests.",
+          "unsupported-parameter": "Cognia cannot send this parameter: {detail}",
+          "unsupported-request-body": "Cognia cannot send this request body: {detail}"
+        },
+        "more": "More actions for {name}",
+        "offers": {
+          "from": "Offered by {plugin}",
+          "setUp": "Review and connect",
+          "title": "Offered by your plugins"
+        },
+        "operations": {
+          "changed": "Changed",
+          "deprecated": "Deprecated",
+          "filter": {
+            "all": "All",
+            "destructive": "Deletes",
+            "left-out": "Left out",
+            "read": "Reads",
+            "unavailable": "Not available",
+            "write": "Changes"
+          },
+          "includeShown": "Include shown",
+          "leaveOutShown": "Leave out shown",
+          "new": "New",
+          "none": "No operation matches.",
+          "riskOf": "Risk of {name}",
+          "search": "Search operations",
+          "show": "Operations to show",
+          "shown": "{shown} of {total} shown",
+          "unavailable": "Not available"
+        },
+        "remove": {
+          "confirm": "Remove",
+          "description": "Its sign-in, its review and what you allowed workflows are deleted. Workflows that use it stop at that step.",
+          "descriptionPlugin": "Its sign-in, its review and what you allowed workflows are deleted. The plugin keeps offering it, so you can connect it again.",
+          "done": "{name} was removed.",
+          "title": "Remove {name}?"
+        },
+        "review": {
+          "baseUrl": "Base address",
+          "baseUrlHint": "The document gives its addresses without a host name.",
+          "callable": "{callable} of {total} operations can be called.",
+          "document": "{title}, version {version}",
+          "operations": "What may be called",
+          "operationsHint": "Chats ask you before every operation that changes something. Workflows read on their own, and change only what you allow them to later.",
+          "origins": "Where requests go",
+          "originsHint": "Requests and your sign-in are sent only to the addresses you approve here.",
+          "server": "Server to use",
+          "unusable": {
+            "insecure": "{url} is not used because it is not HTTPS.",
+            "invalid": "{url} is not used because it is not a valid address.",
+            "not-allowed": "{url} is not used because the plugin does not allow it.",
+            "relative": "{url} is relative. Enter the base address below to use it."
+          },
+          "variable": "Value for {name}",
+          "webhooks": "{count, plural, one {The document also describes # webhook. Cognia does not receive it.} other {The document also describes # webhooks. Cognia does not receive them.}}"
+        },
+        "risk": {
+          "destructive": "Deletes or cannot be undone",
+          "read": "Reads",
+          "write": "Changes"
+        },
+        "section": "Imported APIs",
+        "sectionHint": "Each one is described by an OpenAPI document. Chats and workflows call only the operations you reviewed, at the addresses you approved.",
+        "signIn": {
+          "description": "Secrets go to this device’s secret store. Leave a field empty to keep what is saved.",
+          "dialogTitle": "Sign in to {name}",
+          "key": "Key for “{name}” ({location})",
+          "location": {
+            "cookie": "cookie",
+            "header": "header",
+            "query": "query parameter"
+          },
+          "password": "Password",
+          "remove": "Remove sign-in",
+          "save": "Save",
+          "saved": "The sign-in for {name} was changed.",
+          "saving": "Saving…",
+          "stored": "Saved. Type to replace it",
+          "token": "Access token",
+          "username": "User name"
+        },
+        "state": {
+          "blocked": "Blocked",
+          "connected": "Connected",
+          "degraded": "Degraded",
+          "needs-auth": "Sign-in needed",
+          "pending": "Not connected",
+          "plugin-off": "Plugin is off",
+          "suspended": "Paused",
+          "unreadable": "Document unreadable"
+        },
+        "workflows": {
+          "description": "Nobody is asked while a workflow runs, so it makes only the changes you choose here. Reading is always possible.",
+          "save": "Save",
+          "title": "What workflows may change in {name}"
+        }
+      },
       "orphans": {
         "description": "Rows left behind by a plugin that was removed.",
         "title": "Other connections"
@@ -81617,6 +81810,31 @@
           "placeholder": "https://example.com/scan.pdf"
         }
       },
+      "openapi": {
+        "args": {
+          "fields": "Groups and names this operation takes: {fields}",
+          "hint": "The input in the groups the operation takes, such as path, query and body.",
+          "label": "Input (JSON)"
+        },
+        "connectionId": {
+          "empty": "Import an API in Settings → External services first",
+          "label": "API",
+          "placeholder": "Select an imported API"
+        },
+        "operationId": {
+          "empty": "This API has no operation for this step",
+          "label": "Operation",
+          "noApi": "Select an API first",
+          "notAllowed": "Workflows may not run this change yet. Allow it on the API's card in Settings → External services.",
+          "placeholder": "Select an operation"
+        },
+        "piiGate": {
+          "block": "Block sensitive data",
+          "hint": "Applied to the input before it is sent to the API.",
+          "label": "PII egress policy",
+          "redact": "Redact and continue"
+        }
+      },
       "output": {
         "onSchemaViolation": {
           "fail": "Fail the run",
@@ -83578,6 +83796,7 @@
         "command": "Command",
         "completionPolicy": "Completion policy",
         "conditions": "Conditions",
+        "connectionId": "API",
         "content": "Content",
         "conversationKey": "Conversation",
         "cron": "Schedule",
@@ -83618,6 +83837,7 @@
         "notificationId": "Notification",
         "objective": "Objective",
         "objectiveText": "Objective",
+        "operationId": "Operation",
         "output": "Output",
         "path": "Path",
         "planId": "Plan",
@@ -84759,6 +84979,16 @@
               }
             },
             "label": "Send notification"
+          }
+        },
+        "openapi": {
+          "read": {
+            "description": "Calls an operation of an API you imported that only reads.",
+            "label": "Read from imported API"
+          },
+          "write": {
+            "description": "Calls an operation of an API you imported that changes something. It runs once and is never repeated on its own.",
+            "label": "Change with imported API"
           }
         },
         "pet": {

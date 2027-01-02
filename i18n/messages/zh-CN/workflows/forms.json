@@ -2111,6 +2111,31 @@
       "placeholder": "选择工具"
     }
   },
+  "openapi": {
+    "args": {
+      "fields": "该操作接受的分组与名称：{fields}",
+      "hint": "按操作接受的分组填写输入，例如 path、query 和 body。",
+      "label": "输入（JSON）"
+    },
+    "connectionId": {
+      "empty": "请先在“设置 → 外部服务”中导入 API",
+      "label": "API",
+      "placeholder": "选择已导入的 API"
+    },
+    "operationId": {
+      "empty": "该 API 没有可用于此步骤的操作",
+      "label": "操作",
+      "noApi": "请先选择 API",
+      "notAllowed": "工作流还不能执行这项更改。请在“设置 → 外部服务”中该 API 的卡片上允许它。",
+      "placeholder": "选择操作"
+    },
+    "piiGate": {
+      "block": "阻断敏感数据",
+      "hint": "在输入发送给该 API 之前生效。",
+      "label": "PII 出站策略",
+      "redact": "脱敏后继续"
+    }
+  },
   "schedulerEventTrigger": {
     "eventSource": {
       "hint": "可选调度器事件来源。",

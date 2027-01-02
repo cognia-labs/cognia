@@ -423,6 +423,7 @@
   "lib/external-bridge/handlers/computer-use-proxy.ts | sidecarPath | send | 1",
   "lib/external-bridge/orchestration-proxy-client.ts | proxyToHost | send | 1",
   "lib/external-bridge/tcp-ndjson-proxy-client.ts | send | send | 1",
+  "lib/external-services/openapi/call.ts | send | fetch | 1",
   "lib/file/file-operations.ts | exists | fetch | 1",
   "lib/file/file-operations.ts | readBinaryFile | fetch | 1",
   "lib/file/file-operations.ts | readTextFile | fetch | 1",

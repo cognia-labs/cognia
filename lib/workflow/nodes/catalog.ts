@@ -1069,6 +1069,18 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
     iconName: "Network",
     keywords: ["mcp", "tool", "call"],
   },
+  "action.openapi.read": {
+    label: "Read from imported API",
+    description: "Calls an operation of an API you imported that only reads.",
+    iconName: "PlugZap",
+    keywords: ["openapi", "swagger", "api", "rest", "http", "service", "get", "fetch"],
+  },
+  "action.openapi.write": {
+    label: "Change with imported API",
+    description: "Calls an operation of an API you imported that changes something.",
+    iconName: "PlugZap",
+    keywords: ["openapi", "swagger", "api", "rest", "http", "service", "post", "update", "delete"],
+  },
   "action.plugin.invoke": {
     label: "Invoke plugin",
     description: "Calls a tool of an enabled plugin.",

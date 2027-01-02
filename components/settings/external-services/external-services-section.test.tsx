@@ -109,6 +109,37 @@ describe("ExternalServicesSection", () => {
       },
     ])
 
+  it("keeps imported APIs in their own section", async () => {
+    registerExternalServices("user", [
+      {
+        id: "openapi:1",
+        label: "Notes",
+        fallbackPolicy: "never",
+        providers: [
+          {
+            id: "openapi",
+            kind: "openapi",
+            contributionId: "import-1",
+            priority: 1,
+            surfaces: ["chat"],
+          },
+        ],
+      },
+    ])
+    await getDb().serviceConnections.put({
+      ...connection,
+      id: "api-1",
+      pluginId: "gone",
+      accountLabel: "Leftover API",
+      providerRef: { kind: "openapi", accountId: "a", importId: "import-1" },
+    })
+    render(<ExternalServicesSection />)
+    expect(await screen.findByText("Figma Desktop")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "import.button" })).toBeInTheDocument()
+    expect(screen.queryByText("Notes")).not.toBeInTheDocument()
+    expect(screen.queryByText("Leftover API")).not.toBeInTheDocument()
+  })
+
   it("calls audited discovery only on request, recovering from a failure without counting denied tools", async () => {
     install()
     mockDiscover

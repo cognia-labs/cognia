@@ -74,6 +74,193 @@
     "manage": "管理",
     "validate": "校验"
   },
+  "openapi": {
+    "section": "已导入的 API",
+    "sectionHint": "每个 API 由一份 OpenAPI 文档描述。对话和工作流只会调用你审核过的操作，并且只发往你批准的地址。",
+    "more": "{name} 的更多操作",
+    "action": {
+      "signIn": "登录信息",
+      "workflows": "工作流权限",
+      "update": "更新文档",
+      "remove": "移除"
+    },
+    "card": {
+      "operations": "操作：{read} 项读取，{write} 项更改，{destructive} 项删除或不可撤销。",
+      "workflows": "{count, plural, =0 {工作流只能从中读取。} other {工作流还可以执行 # 项更改。}}"
+    },
+    "state": {
+      "connected": "已连接",
+      "needs-auth": "需要登录信息",
+      "suspended": "已暂停",
+      "blocked": "已阻止",
+      "pending": "未连接",
+      "degraded": "异常",
+      "unreadable": "文档无法读取",
+      "plugin-off": "插件已关闭"
+    },
+    "hint": {
+      "needs-auth": "填写登录信息后，对话和工作流才能使用它。",
+      "suspended": "恢复之前，对话和工作流不会调用它。",
+      "blocked": "它不能使用。",
+      "pending": "它还没有连接。",
+      "degraded": "上次使用时它没有正常工作。",
+      "unreadable": "已保存的文档无法再读取。请更新或移除它。",
+      "plugin-off": "提供它的插件已关闭，或不再提供它。"
+    },
+    "risk": {
+      "read": "读取",
+      "write": "更改",
+      "destructive": "删除或不可撤销"
+    },
+    "offers": {
+      "title": "由你的插件提供",
+      "from": "由 {plugin} 提供",
+      "setUp": "审核并连接"
+    },
+    "import": {
+      "button": "导入 API",
+      "title": "导入 API",
+      "updateTitle": "更新 {name}",
+      "offerTitle": "连接 {name}",
+      "step": {
+        "source": "Cognia 会读取 OpenAPI 3 文档并列出它能做什么。在你审核之前不会建立任何连接。",
+        "references": "该文档引用了以下地址中的文档。只有在你允许后才会读取它们。",
+        "review": "请检查请求发往哪里，以及每个操作做什么。建议的风险来自文档，不正确时请更正。",
+        "sign-in": "填写你使用的登录方式。密钥会保存到本设备的密钥存储中，对话看不到它们。"
+      },
+      "url": "文档地址",
+      "urlHint": "JSON 或 YAML 文档的 HTTPS 地址。",
+      "file": "选择文件",
+      "fileHint": "或从本设备读取不超过 2 MB 的 JSON 或 YAML 文件。",
+      "offerUrl": "{plugin} 从 {url} 读取该文档。",
+      "offerBundled": "{plugin} 自带该文档。",
+      "name": "名称",
+      "read": "读取文档",
+      "reading": "正在读取…",
+      "allow": "允许并继续",
+      "toSignIn": "继续填写登录信息",
+      "connect": "连接",
+      "connectLater": "暂不登录，直接连接",
+      "update": "更新",
+      "connecting": "正在连接…",
+      "back": "返回",
+      "connected": "{name} 已连接。",
+      "connectedNoSignIn": "{name} 已添加。填写登录信息后即可使用。",
+      "updated": "{name} 已更新。"
+    },
+    "review": {
+      "document": "{title}，版本 {version}",
+      "origins": "请求发往哪里",
+      "originsHint": "请求和你的登录信息只会发送到你在此批准的地址。",
+      "unusable": {
+        "insecure": "不使用 {url}，因为它不是 HTTPS 地址。",
+        "invalid": "不使用 {url}，因为它不是有效的地址。",
+        "relative": "{url} 是相对地址。请在下方填写基础地址后使用。",
+        "not-allowed": "不使用 {url}，因为插件不允许它。"
+      },
+      "baseUrl": "基础地址",
+      "baseUrlHint": "该文档给出的地址不含主机名。",
+      "variable": "{name} 的值",
+      "server": "使用的服务器",
+      "operations": "可以调用什么",
+      "operationsHint": "每次执行会更改数据的操作前，对话都会询问你。工作流会自行读取，但只执行你之后允许的更改。",
+      "callable": "共 {total} 个操作，可调用 {callable} 个。",
+      "webhooks": "{count, plural, other {该文档还描述了 # 个 Webhook，Cognia 不会接收它们。}}"
+    },
+    "operations": {
+      "search": "搜索操作",
+      "show": "要显示的操作",
+      "filter": {
+        "all": "全部",
+        "read": "读取",
+        "write": "更改",
+        "destructive": "删除",
+        "left-out": "已排除",
+        "unavailable": "不可用"
+      },
+      "shown": "显示 {shown} 个，共 {total} 个",
+      "includeShown": "包含所显示的",
+      "leaveOutShown": "排除所显示的",
+      "new": "新增",
+      "changed": "有变化",
+      "deprecated": "已弃用",
+      "unavailable": "不可用",
+      "riskOf": "{name} 的风险",
+      "none": "没有匹配的操作。"
+    },
+    "limitation": {
+      "unsupported-auth": "需要 Cognia 不支持的登录方式：{detail}",
+      "unsupported-request-body": "Cognia 无法发送该请求体：{detail}",
+      "unsupported-parameter": "Cognia 无法发送该参数：{detail}",
+      "unsupported-method": "Cognia 不发送 TRACE 请求。",
+      "no-server": "文档没有为它给出可用的地址。"
+    },
+    "signIn": {
+      "dialogTitle": "{name} 的登录信息",
+      "description": "密钥会保存到本设备的密钥存储中。留空则保留已保存的内容。",
+      "username": "用户名",
+      "password": "密码",
+      "token": "访问令牌",
+      "key": "“{name}”的密钥（{location}）",
+      "location": {
+        "header": "请求头",
+        "query": "查询参数",
+        "cookie": "Cookie"
+      },
+      "stored": "已保存，输入新内容可替换",
+      "save": "保存",
+      "saving": "正在保存…",
+      "remove": "移除登录信息",
+      "saved": "{name} 的登录信息已更改。"
+    },
+    "workflows": {
+      "title": "工作流可以在 {name} 中更改什么",
+      "description": "工作流运行时不会询问任何人，因此只执行你在此选择的更改。读取始终可用。",
+      "save": "保存"
+    },
+    "remove": {
+      "title": "移除 {name}？",
+      "description": "它的登录信息、审核结果以及你允许工作流执行的更改都会删除。使用它的工作流会在该步骤停止。",
+      "descriptionPlugin": "它的登录信息、审核结果以及你允许工作流执行的更改都会删除。插件仍会提供它，你可以重新连接。",
+      "confirm": "移除",
+      "done": "{name} 已移除。"
+    },
+    "error": {
+      "import": {
+        "insecure-source": "文档地址必须以 https:// 开头。",
+        "invalid-source": "这不是有效的地址。",
+        "blocked-source": "不会从局域网地址读取文档。请改为选择文件。",
+        "credentials-in-source": "请从地址中去掉用户名和密码。",
+        "redirected": "该地址会跳转到其他位置：{detail}。如果你信任它，请输入那个地址。",
+        "request-failed": "服务器返回状态 {detail}。",
+        "document-too-large": "文档超过 2 MB。",
+        "external-origins": "该文档引用了你尚未批准的地址：{detail}",
+        "too-many-documents": "该文档引用的其他文档超过 32 个。",
+        "external-too-large": "它引用的文档合计超过 8 MB。",
+        "review-incomplete": "以下操作尚未审核：{detail}",
+        "origins-not-approved": "请至少批准一个请求地址。"
+      },
+      "document": {
+        "invalid-document": "这不是可读取的 JSON 或 YAML 文档。{detail}",
+        "unsupported-version": "只能导入 OpenAPI 3.0、3.1 和 3.2 文档。该文档标注为：{detail}",
+        "document-too-large": "文档超过 2 MB。",
+        "document-too-complex": "文档过于复杂，无法读取。",
+        "duplicate-operation-id": "有两个操作使用相同的标识 {detail}。",
+        "credentials-in-server-url": "某个服务器地址包含用户名或密码：{detail}",
+        "invalid-source-url": "文档的地址无效。",
+        "invalid-local-ref": "文档中有无法解析的引用：{detail}",
+        "unresolved-ref": "文档引用了不存在的内容：{detail}",
+        "cyclic-ref": "文档中有指向自身的引用：{detail}",
+        "relative-ref-without-source": "该文档引用了同目录下的文件：{detail}。请改为通过地址导入。",
+        "external-ref-origin-not-approved": "该文档引用了你尚未批准的地址：{detail}"
+      },
+      "signIn": {
+        "not-stored": "本设备的密钥存储没有保存登录信息。请解锁后重试。",
+        "colon-in-user-name": "用户名不能包含冒号。"
+      },
+      "unknown": "操作未成功：{detail}"
+    }
+  },
   "orphans": {
     "description": "已移除的插件留下的连接。",
     "title": "其他连接"

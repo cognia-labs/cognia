@@ -3764,21 +3764,38 @@
       "basis": ["lib/external-bridge/tauri-control.ts#getMcpServerStatus"]
     },
     {
-      "key": "lib/external-services/openapi/importer.ts::fetchSpecDocument>response::network::d0a0d9523bb6:1",
+      "key": "lib/external-services/openapi/call.ts::callOpenApiOperation>send>response::network::d6a4b0c29f16:1",
+      "file": "lib/external-services/openapi/call.ts",
+      "owner": "callOpenApiOperation>send>response",
+      "kind": "network",
+      "primitive": "deps.fetch",
+      "line": 323,
+      "lexicalGate": "runPersonalEgressOperation",
+      "classification": "gated-here",
+      "authority": "lib/external-services/openapi/call.ts#callOpenApiOperation>send",
+      "reason": "Actual dispatch is lexically enclosed by runPersonalEgressOperation with the run of the calling tool or workflow step; removing the wrapper fails the primitive guard.",
+      "basis": [
+        "lib/external-services/openapi/call.ts#callOpenApiOperation>send",
+        "lib/openapi-services/agent-tools.ts#runOpenApiTool",
+        "lib/openapi-services/workflow-nodes.ts"
+      ]
+    },
+    {
+      "key": "lib/external-services/openapi/importer.ts::fetchSpecDocument::network::ffa203e538eb:1",
       "file": "lib/external-services/openapi/importer.ts",
-      "owner": "fetchSpecDocument>response",
+      "owner": "fetchSpecDocument",
       "kind": "network",
       "primitive": "fetchImpl",
-      "line": 78,
+      "line": 146,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "lib/external-services/openapi/importer.ts#fetchSpecDocument>response; lib/external-services/openapi/importer.ts#loadOpenApiFromUrl; lib/external-services/openapi/importer.ts#inspectOpenApiDocument; lib/external-services/openapi/importer.ts#compileWithExternalDocuments",
-      "reason": "fetchSpecDocument is private to the exported OpenAPI inspection/import helpers. A scoped production-source search across app/cli/components/hooks/stores/lib/packages/plugins/sidecar/src found no caller/importer of loadOpenApiFromUrl or inspectOpenApiDocument outside importer.ts. This is currently unwired library code, not a model/run tool; HTTPS/SSRF validation itself is not the reason for classification.",
+      "authority": "lib/external-services/openapi/importer.ts#fetchSpecDocument; lib/external-services/openapi/importer.ts#loadOpenApiFromUrl; lib/external-services/openapi/importer.ts#inspectOpenApiDocument",
+      "reason": "A person imports an API in Settings (components/settings/external-services/openapi/openapi-import-dialog.tsx): the description comes from the HTTPS address they typed or the one the plugin they set up declares, and the documents it refers to only from that origin or one they approved. Nothing but that address is sent, and no model run or tool reaches it.",
       "basis": [
-        "lib/external-services/openapi/importer.ts#fetchSpecDocument>response",
+        "lib/external-services/openapi/importer.ts#fetchSpecDocument",
         "lib/external-services/openapi/importer.ts#loadOpenApiFromUrl",
         "lib/external-services/openapi/importer.ts#inspectOpenApiDocument",
-        "lib/external-services/openapi/importer.ts#compileWithExternalDocuments"
+        "components/settings/external-services/openapi/openapi-import-dialog.tsx"
       ]
     },
     {

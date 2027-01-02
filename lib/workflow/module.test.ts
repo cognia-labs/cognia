@@ -17,6 +17,7 @@ describe("the workflow manifest", () => {
       // the playbooks' port, never the stale stored copy (WF-17).
       "fresh-workflows?",
       "squad-directory?",
+      "openapi-directory?",
       "workflow-from-template?",
     ])
     expect(workflow.dependsOn).not.toContain("eval")

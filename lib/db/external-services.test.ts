@@ -12,7 +12,10 @@ import {
   listServiceConnections,
   putCapabilityGrant,
   putOpenApiImport,
+  putOpenApiImportConnection,
   putServiceConnection,
+  removeCapabilityGrant,
+  removeOpenApiImport,
   removePluginExternalServiceState,
   resumePluginServiceConnections,
   suspendPluginServiceConnections,
@@ -20,6 +23,7 @@ import {
 } from "./external-services"
 import type {
   CapabilityGrant,
+  OpenApiImportRow,
   ServiceConnection,
 } from "@cognia/plugin-contract/types/external-service"
 
@@ -312,6 +316,7 @@ describe("external service persistence", () => {
       documentFingerprint: "spec-fp",
       approvedOrigins: ["https://api.figma.com"],
       approvedExternalRefOrigins: [],
+      operations: {},
       trust: "trusted",
       createdAt: "2026-08-23T00:00:00.000Z",
       updatedAt: "2026-08-23T00:00:00.000Z",
@@ -327,5 +332,78 @@ describe("external service persistence", () => {
     expect(await getDb().capabilityGrants.count()).toBe(0)
     expect(await getDb().openApiImports.count()).toBe(0)
     expect(await getDb().mcpCapabilityCache.count()).toBe(0)
+  })
+
+  describe("an imported API", () => {
+    const row = (overrides: Partial<OpenApiImportRow> = {}): OpenApiImportRow => ({
+      id: "import-1",
+      pluginId: "user",
+      serviceId: "openapi:1",
+      providerId: "openapi",
+      label: "Notes",
+      sourceKind: "file",
+      document: "{}",
+      documentFingerprint: "spec",
+      approvedOrigins: ["https://api.test"],
+      approvedExternalRefOrigins: [],
+      operations: {},
+      trust: "untrusted",
+      createdAt: "2027-01-01T00:00:00.000Z",
+      updatedAt: "2027-01-01T00:00:00.000Z",
+      ...overrides,
+    })
+    const imported = (providerFingerprint = "fp-1") =>
+      connection({
+        id: "api-1",
+        pluginId: "user",
+        serviceId: "openapi:1",
+        providerId: "openapi",
+        status: "connected",
+        providerFingerprint,
+        providerRef: { kind: "openapi", accountId: "a", importId: "import-1" },
+      })
+    const allow = (providerFingerprint: string) =>
+      putCapabilityGrant(grant({ id: "workflow", connectionId: "api-1", providerFingerprint }))
+
+    it("keeps its pause and drops grants given for another version of it", async () => {
+      await putOpenApiImportConnection(row(), imported())
+      await allow("fp-1")
+      await updateServiceConnectionStatus("api-1", "suspended")
+      const same = await putOpenApiImportConnection(row(), imported())
+      expect(same).toMatchObject({ status: "suspended", suspendedBy: "user" })
+      expect(await listCapabilityGrants("api-1")).toHaveLength(1)
+
+      const changed = await putOpenApiImportConnection(row({ label: "New" }), imported("fp-2"))
+      expect(changed.status).toBe("suspended")
+      expect(await listCapabilityGrants("api-1")).toEqual([])
+      expect((await getOpenApiImport("import-1"))?.label).toBe("New")
+    })
+
+    it("is removed with its connection and grants, and nothing else is", async () => {
+      await putServiceConnection(connection())
+      await putCapabilityGrant(grant())
+      await putOpenApiImportConnection(row(), imported())
+      await allow("fp-1")
+      await removeOpenApiImport("import-1")
+      expect(await getOpenApiImport("import-1")).toBeUndefined()
+      expect((await listServiceConnections()).map(({ id }) => id)).toEqual(["connection-1"])
+      expect(await listCapabilityGrants("api-1")).toEqual([])
+      expect(await listCapabilityGrants("connection-1")).toHaveLength(1)
+    })
+
+    it("takes back one grant", async () => {
+      await putOpenApiImportConnection(row(), imported())
+      await allow("fp-1")
+      await removeCapabilityGrant("workflow")
+      expect(await listCapabilityGrants("api-1")).toEqual([])
+    })
+
+    it("counts the size of a document in bytes, not in characters", async () => {
+      const document = "文".repeat(800_000)
+      await expect(putOpenApiImport(row({ document }))).rejects.toThrow("size limit")
+      await expect(
+        putOpenApiImport(row({ externalDocuments: { a: "文".repeat(3_000_000) } }))
+      ).rejects.toThrow("size limit")
+    })
   })
 })

@@ -116,6 +116,8 @@ export default defineHostModule({
     "lib/workflow/runtime/run-admission.ts",
     "lib/workflow/runtime/run-lease.ts",
     "lib/workflow/runtime/run-resources.ts",
+    // A step whose change went out and whose answer was lost says so.
+    "lib/workflow/runtime/run-stop.ts",
     "lib/workflow/runtime/start-from-im.ts",
     "lib/workflow/runtime/trigger-bridge.ts",
     // The host's write commands check a trigger payload without the engine behind the bridge.
@@ -142,6 +144,8 @@ export default defineHostModule({
     // The Squad nodes' pickers list Squads through it; without one the
     // field still takes an expression.
     "squad-directory?",
+    // The imported-API steps' form lists the APIs; without it, it takes the ids.
+    "openapi-directory?",
     // "Use" on a plugin's template; without it the template library opens.
     "workflow-from-template?",
   ],

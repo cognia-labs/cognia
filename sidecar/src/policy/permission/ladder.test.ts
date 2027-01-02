@@ -276,6 +276,8 @@ const SET_FILES = "mcp__cognia-plugin-tools__browser_set_files"
 // ADR-0222 §9: an agent giving someone access to a conversation's files.
 const SHARE_FILES = "mcp__cognia-plugin-tools__filespace_share"
 const ENABLE_WEBDAV = "mcp__cognia-plugin-tools__filespace_enable_webdav"
+// A change through an API the user imported.
+const OPENAPI_WRITE = "mcp__cognia-plugin-tools__openapi_write"
 const WINDOW_TOOLS = ["desktop_window_read", "desktop_window_act", "desktop_window_wait"]
 const WINDOW_CALLS = WINDOW_TOOLS.map((name) => `mcp__cognia-plugin-tools__${name}`)
 const MANIFEST = [
@@ -284,6 +286,8 @@ const MANIFEST = [
   { name: "browser_set_files", requiresApproval: true },
   { name: "filespace_share", requiresApproval: true },
   { name: "filespace_enable_webdav", requiresApproval: true },
+  { name: "openapi_write", requiresApproval: true },
+  { name: "openapi_read", requiresApproval: false },
   { name: "filespace_list" },
   { name: "browser_evaluate", requiresApproval: true },
   { name: "browser_navigate", requiresApproval: false },
@@ -302,6 +306,7 @@ test("the per-call set keeps only listed plugin tools that declared requiresAppr
       "browser_set_files",
       "filespace_share",
       "filespace_enable_webdav",
+      "openapi_write",
       "browser_evaluate",
     ]
   )
@@ -313,10 +318,13 @@ test("the per-call set keeps only listed plugin tools that declared requiresAppr
       "browser_set_files",
       "filespace_share",
       "filespace_enable_webdav",
+      "openapi_write",
     ]
   )
   assert.equal(requiresPerCallApproval("mcp__cognia-plugin-tools__filespace_list", PER_CALL), false)
   assert.equal(requiresPerCallApproval(SET_FILES, PER_CALL), true)
+  assert.equal(requiresPerCallApproval(OPENAPI_WRITE, PER_CALL), true)
+  assert.equal(requiresPerCallApproval("mcp__cognia-plugin-tools__openapi_read", PER_CALL), false)
   assert.deepEqual([...buildPerCallApprovalSet([{ name: "browser_set_files" }])], [])
   // A name alone does not qualify: the manifest must declare it.
   assert.deepEqual([...buildPerCallApprovalSet([{ name: "browser_fill_credential" }])], [])
@@ -329,7 +337,14 @@ test("the per-call set keeps only listed plugin tools that declared requiresAppr
 
 test("a per-call tool skips every allow shortcut and asks", () => {
   const steps = profile(["bypass", "grants"], { acceptsEdit: () => true })
-  for (const tool of [...WINDOW_CALLS, FILL, SET_FILES, SHARE_FILES, ENABLE_WEBDAV]) {
+  for (const tool of [
+    ...WINDOW_CALLS,
+    FILL,
+    SET_FILES,
+    SHARE_FILES,
+    ENABLE_WEBDAV,
+    OPENAPI_WRITE,
+  ]) {
     for (const mode of ["bypassPermissions", "acceptEdits", "default"]) {
       const granted = call(
         tool,
@@ -358,7 +373,14 @@ test("a per-call tool skips every allow shortcut and asks", () => {
 })
 
 test("dontAsk denies a per-call tool even when granted", () => {
-  for (const tool of [...WINDOW_CALLS, FILL, SET_FILES, SHARE_FILES, ENABLE_WEBDAV]) {
+  for (const tool of [
+    ...WINDOW_CALLS,
+    FILL,
+    SET_FILES,
+    SHARE_FILES,
+    ENABLE_WEBDAV,
+    OPENAPI_WRITE,
+  ]) {
     const outcome = decidePermission(
       profile(["dont-ask"]),
       call(

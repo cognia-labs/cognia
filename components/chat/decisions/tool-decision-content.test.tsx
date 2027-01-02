@@ -37,6 +37,12 @@ jest.mock("@/components/chat/decisions/scheduled-task-approval-preview", () => (
     <div data-testid="schedule-preview" data-tool={toolName} />
   ),
 }))
+jest.mock("@/components/chat/decisions/openapi-approval-preview", () => ({
+  isOpenApiApprovalTool: (name: string) => name === "openapi_write",
+  OpenApiApprovalPreview: ({ input }: { input: Record<string, unknown> }) => (
+    <div data-testid="openapi-preview" data-operation={String(input.operation)} />
+  ),
+}))
 
 function approval(overrides: Partial<PendingApproval> = {}): PendingApproval {
   return {
@@ -181,6 +187,18 @@ it("shows what an assistant wants to do to a board task, not its ids", () => {
     />
   )
   expect(screen.getByTestId("board-task-preview")).toHaveAttribute("data-tool", "agent_task_rework")
+})
+
+it("shows a change through an imported API as what it calls, not its ids", () => {
+  render(
+    <ToolDecisionContent
+      approval={approval({
+        toolName: "mcp__cognia-plugin-tools__openapi_write",
+        input: { service: "openapi:1", operation: "deletePet", arguments: {} },
+      })}
+    />
+  )
+  expect(screen.getByTestId("openapi-preview")).toHaveAttribute("data-operation", "deletePet")
 })
 
 describe("<ToolDecisionContent /> · schedule writes", () => {

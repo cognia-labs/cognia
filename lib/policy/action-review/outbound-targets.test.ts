@@ -232,6 +232,27 @@ describe("extractOutboundTargets", () => {
     ).toBe("unknown")
   })
 
+  it("keys a change through an imported API on the operation it calls", () => {
+    const call = (service: string, operation: string) =>
+      extractOutboundTargets("mcp__cognia-plugin-tools__openapi_write", { service, operation })
+    const [remove] = call("openapi:pets", "deletePet")
+    // Nobody can be named, so a person is asked about every call.
+    expect(remove).toMatchObject({ kind: "unknown", channel: "tool:openapi_write" })
+    expect(outboundFingerprint(call("openapi:pets", "deletePet")[0])).toBe(
+      outboundFingerprint(remove)
+    )
+    // Refusing one operation refuses neither another one nor another API.
+    expect(outboundFingerprint(call("openapi:pets", "addPet")[0])).not.toBe(
+      outboundFingerprint(remove)
+    )
+    expect(outboundFingerprint(call("openapi:shop", "deletePet")[0])).not.toBe(
+      outboundFingerprint(remove)
+    )
+    expect(extractOutboundTargets("openapi_write", { service: "openapi:pets" })).toEqual([
+      { kind: "unknown", channel: "tool:openapi_write", recipient: "*" },
+    ])
+  })
+
   it("survives input that is not an object", () => {
     expect(extractOutboundTargets("im_broadcast", null)).toEqual([
       { kind: "unknown", channel: "tool:im_broadcast", recipient: "*" },
@@ -503,6 +524,8 @@ describe("extractOutboundTargets", () => {
       "lark_calendar_delete_event",
       "lark_calendar_book_room",
       "lark_task_assign",
+      // The service decides who its change reaches.
+      "openapi_write",
     ])
     const wellFormed: Record<string, unknown> = {
       conversationKey: GROUP,

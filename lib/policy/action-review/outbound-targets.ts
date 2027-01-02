@@ -580,6 +580,9 @@ function dedupe(targets: OutboundTarget[]): OutboundTarget[] {
  * - `deploy_site`, `filespace_share`, `filespace_enable_webdav`: `public`.
  * - `team_files_upload`, `team_files_trash`: the workspace of `location`;
  *   `team_files_move`: the workspaces of `from` and `to`.
+ * - `openapi_write`: still `unknown`, since who an imported API reaches cannot
+ *   be told, but of one `operation` of one `service`: a refusal covers that
+ *   operation, and an edited call cannot move to another one.
  */
 export function extractOutboundTargets(
   toolName: string,
@@ -718,6 +721,13 @@ export function extractOutboundTargets(
       // Every named workspace, or one `unknown` when any cannot be named.
       return locations.every((target) => target !== undefined)
         ? dedupe(locations as OutboundTarget[])
+        : [unknownTarget(tool)]
+    }
+    case "openapi_write": {
+      const service = nonEmptyString(args.service)
+      const operation = nonEmptyString(args.operation)
+      return service && operation
+        ? [{ ...unknownTarget(tool), recipient: JSON.stringify([service, operation]) }]
         : [unknownTarget(tool)]
     }
     default:

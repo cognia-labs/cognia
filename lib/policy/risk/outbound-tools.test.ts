@@ -52,6 +52,8 @@ describe("outbound tool lists", () => {
       "lark_task_add_to_tasklist",
       "lark_task_assign",
       "lark_task_create",
+      // A change through an API the user imported.
+      "openapi_write",
       "reply_all_mail_message",
       "reply_all_shared_mailbox_mail",
       "reply_email",

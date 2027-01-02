@@ -31,6 +31,10 @@ import {
   isAgentTaskApprovalTool,
 } from "@/components/chat/decisions/agent-task-approval-preview"
 import {
+  isOpenApiApprovalTool,
+  OpenApiApprovalPreview,
+} from "@/components/chat/decisions/openapi-approval-preview"
+import {
   isScheduleApprovalTool,
   ScheduledTaskApprovalPreview,
 } from "@/components/chat/decisions/scheduled-task-approval-preview"
@@ -246,6 +250,9 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
   }
   if (isAgentTaskApprovalTool(skillName)) {
     return <AgentTaskApprovalPreview toolName={skillName} input={input} />
+  }
+  if (isOpenApiApprovalTool(skillName)) {
+    return <OpenApiApprovalPreview input={input} />
   }
 
   if (Object.keys(input).length === 0) {

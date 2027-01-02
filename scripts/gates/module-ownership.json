@@ -441,7 +441,11 @@
     },
     "external-services": {
       "class": "module",
-      "api": ["lib/external-services/website-read.ts"]
+      "api": [
+        "lib/external-services/openapi/call.ts",
+        "lib/external-services/openapi/services.ts",
+        "lib/external-services/website-read.ts"
+      ]
     },
     "feature-shell": {
       "class": "foundation"

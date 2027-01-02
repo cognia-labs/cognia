@@ -1134,6 +1134,16 @@
         "label": "调用插件"
       }
     },
+    "openapi": {
+      "read": {
+        "label": "读取已导入的 API",
+        "description": "调用你导入的 API 中只读的操作。"
+      },
+      "write": {
+        "label": "通过已导入的 API 更改",
+        "description": "调用你导入的 API 中会更改数据的操作。它只执行一次，不会自动重复。"
+      }
+    },
     "scheduler": {
       "event": {
         "trigger": {

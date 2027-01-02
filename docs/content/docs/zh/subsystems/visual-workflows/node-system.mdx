@@ -210,6 +210,8 @@ execute: async (ctx) => {
 | `action.connector.send` | L896 | `enqueueOutbound` source `"workflow"`，幂等键 `${runId}:${stepId}`。 |
 | `action.connector.draft` | L950 | 暂存一条出站草稿。 |
 | `action.mcp.invokeTool` | L1700 | 调用 MCP 工具。 |
+| `action.openapi.read` | `lib/openapi-services/workflow-nodes.ts` | 通过在设置中导入的 API 读取。参见[用 OpenAPI 描述的 API](../../plugin-dev/external-service-connections#用-openapi-描述的-api)。 |
+| `action.openapi.write` | `lib/openapi-services/workflow-nodes.ts` | 通过已导入的 API 进行更改。只执行**工作流权限**中允许的操作。 |
 | `action.plugin.invoke` | L1777 | 调用插件暴露的 action。 |
 
 > 13 个 `action.github.*` kind 与 `trigger.github.webhook` 曾由内置的 github-delivery 插件提供，已在 0.2.0 随该插件一并**移除**（ADR-0018）；编辑器会把已保存的这类节点标为已移除。5 个 desktop kind + `trigger.desktop.event` 位于 `desktop.ts`；`action.system.terminal` 位于 `terminal.ts`。

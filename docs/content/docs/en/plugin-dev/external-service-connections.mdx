@@ -377,6 +377,78 @@ terminal: the Host attempts vendor revocation, disconnects the provider's
 connections, and deletes their credentials even if vendor revocation fails.
 This differs from ADR §4's description of uninstall as `provider-unavailable`.
 
+## APIs described with OpenAPI
+
+An HTTP API with an OpenAPI 3.0, 3.1 or 3.2 document needs no plugin code. A person
+imports it in **Settings → External services → Import API**, or a plugin offers
+one. Both go through the same review, and nothing can be called before it.
+
+1. **Read.** From an HTTPS address, a JSON or YAML file, or the plugin.
+   Documents it refers to at other origins are fetched only after approval.
+   One document may hold 2 MB, and at most 32 referenced documents with 8 MB in
+   all are read.
+2. **Review.** The person approves the server origins and checks the risk of
+   every operation: it reads, it changes something, or it deletes. An operation
+   can be left out. One that cannot work says why and stays unavailable.
+3. **Sign in.** API keys (header, query or cookie), HTTP bearer and HTTP basic
+   are supported. Secrets go to the device's secret store, never into the
+   database, logs or a tool result. An operation that accepts only OAuth 2,
+   OpenID Connect or mutual TLS is named in the review and cannot be called.
+4. **Use.** Chats find operations with `openapi_operations` and call them with
+   `openapi_read` and `openapi_write`; a change asks the person every time.
+   Workflows use the **Read from imported API** and **Change with imported API**
+   steps. They read on their own and change only what **Workflow access** in
+   Settings allows.
+5. **Manage.** An API can be paused, resumed, updated from a newer document, or
+   removed together with its sign-in, its review and its workflow access. An
+   update shows which operations are new or changed.
+
+Calls follow the outbound authorization mode of other integration writes, pass
+the personal data check, and never follow a redirect. A browser or phone also
+needs the API to allow the app's origin (CORS), and cannot send cookies: use
+the desktop app or a Host for those. File uploads and webhooks are not
+supported. An import belongs to the device it was made on; chats and workflows
+of a paired Host use the imports of that Host.
+
+### Offering an API from a plugin
+
+Declare the document and the service it belongs to:
+
+```json
+{
+  "services": [
+    {
+      "id": "tracker",
+      "label": "Example Tracker",
+      "fallbackPolicy": "never",
+      "providers": [
+        {
+          "id": "rest",
+          "kind": "openapi",
+          "contributionId": "tracker-api",
+          "priority": 1,
+          "surfaces": ["chat", "workflow"]
+        }
+      ]
+    }
+  ],
+  "openApiProviders": [
+    {
+      "id": "tracker-api",
+      "label": "Example Tracker",
+      "source": { "type": "bundled", "path": "openapi.json" },
+      "allowedOrigins": ["https://api.tracker.example"],
+      "riskOverrides": [{ "operationId": "searchIssues", "risk": "read" }]
+    }
+  ]
+}
+```
+
+Enabling the plugin only lists the API under **Offered by your plugins**.
+`allowedOrigins` limits the servers it may be used with, and `riskOverrides` is a
+suggestion the person can correct. The API cannot be called while the plugin is
+off, and uninstalling the plugin deletes the import, its grants and its sign-in.
+
 ## Worked example
 
 Start with `plugins/example-auth-provider/plugin.json` and `src/index.ts`:
@@ -420,5 +492,6 @@ Paths are relative to the repository root; the implementation is authoritative.
 | Host guarantees | `lib/plugin/auth/connection-manager.ts`; `lib/plugin/auth/callback-acceptor.ts`; `lib/db/auth-connections.ts` |
 | Methods and runtime support | `lib/plugin/auth/connect.ts`; `lib/external-services/runtime-support.ts`; `author-sdk.mdx` |
 | After disconnect | `lib/external-services/access-teardown.ts`; `lib/external-services/derived-data-registry.ts`; `lib/docs-providers/kept-copy-source.ts`; `lib/plugin/auth/connection-manager.ts` |
+| APIs described with OpenAPI | `lib/external-services/openapi/`; `lib/openapi-services/`; `components/settings/external-services/openapi/`; `packages/plugin-contract/src/types/plugin/plugin-service.ts` |
 | Worked example | `plugins/example-auth-provider/`; `plugins/example-docs-provider/`; `plugins/example-issue-sync/`; `plugins/example-backup-destination/` (`plugin.json` and `src/index.ts`) |
 | ADR comparisons | `docs/content/docs/en/adr/0246-a-business-plugin-reaches-a-service-through-a-granted-connection.md`; `lib/external-services/grants.ts` |

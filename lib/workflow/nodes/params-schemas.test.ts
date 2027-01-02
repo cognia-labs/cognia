@@ -787,6 +787,18 @@ describe("action: twin / connector / mcp / plugin", () => {
     expect(s.safeParse({ serverId: "s", toolName: "t" }).success).toBe(true)
   })
 
+  it.each(["action.openapi.read", "action.openapi.write"] as const)(
+    "%s requires connectionId + operationId, and takes its input as an object or as text",
+    (kind) => {
+      const s = PARAMS_SCHEMAS[kind]
+      const target = { connectionId: "c", operationId: "o" }
+      expect(s.safeParse({ connectionId: "c" }).success).toBe(false)
+      expect(s.safeParse({ operationId: "o" }).success).toBe(false)
+      expect(s.safeParse({ ...target, args: { path: { id: 1 } } }).success).toBe(true)
+      expect(s.safeParse({ ...target, args: '{"path":{{ $json }}}' }).success).toBe(true)
+    }
+  )
+
   it("action.plugin.invoke requires pluginId + toolName", () => {
     const s = PARAMS_SCHEMAS["action.plugin.invoke"]
     expect(s.safeParse({ toolName: "demo" }).success).toBe(false)

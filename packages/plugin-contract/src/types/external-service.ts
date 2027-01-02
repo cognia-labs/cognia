@@ -107,6 +107,14 @@ export interface CapabilityGrant {
   updatedAt: string
 }
 
+/** What the person settled about one operation of an imported API. */
+export interface OpenApiOperationReview {
+  risk: ExternalServiceRisk
+  idempotency?: "required" | "supported" | "none"
+  /** Left out at review: the operation is neither offered nor callable. */
+  disabled?: true
+}
+
 export interface OpenApiImportRow {
   id: string
   pluginId?: string
@@ -122,6 +130,14 @@ export interface OpenApiImportRow {
   documentFingerprint: string
   approvedOrigins: string[]
   approvedExternalRefOrigins: string[]
+  /** The document server calls go to, where an operation does not name its own. */
+  serverUrl?: string
+  /** What relative server addresses are read against, for a document without an address. */
+  serverBaseUrl?: string
+  /** Values for the variables in the server addresses. */
+  serverVariables?: Record<string, string>
+  /** The review, by operation id. An operation it does not name is not callable. */
+  operations: Record<string, OpenApiOperationReview>
   trust: "trusted" | "untrusted" | "blocked"
   createdAt: string
   updatedAt: string

@@ -481,6 +481,20 @@ describe("validateGraphIntegrity", () => {
     expect(validateGraphIntegrity(wf).warnings).toEqual([])
   })
 
+  it.each(["action.openapi.read", "action.openapi.write"] as const)(
+    "counts %s as a way out for personal data a message brought in",
+    (kind) => {
+      const wf = baseWorkflow()
+      wf.nodes[0].type = "trigger.connector.inbound"
+      wf.nodes[1].type = kind
+      wf.nodes[1].data.params = { connectionId: "c", operationId: "o" }
+
+      expect(validateGraphIntegrity(wf).warnings).toEqual([
+        expect.stringContaining("must explicitly choose piiGate=block or piiGate=redact"),
+      ])
+    }
+  )
+
   it("rejects a generic cycle", () => {
     const wf = baseWorkflow()
     // Form a cycle n1 → n2 → n1 (no loop/wait node on the path).

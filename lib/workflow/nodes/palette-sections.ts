@@ -60,6 +60,7 @@ const ACTION_SEGMENT_SECTION: Record<string, PaletteSection> = {
   skill: "skills-tools",
   mcp: "skills-tools",
   plugin: "skills-tools",
+  openapi: "skills-tools",
   connector: "connectors",
   approval: "human",
   humanInput: "human",

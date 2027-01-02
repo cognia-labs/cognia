@@ -2111,6 +2111,31 @@
       "placeholder": "Select a tool"
     }
   },
+  "openapi": {
+    "args": {
+      "fields": "Groups and names this operation takes: {fields}",
+      "hint": "The input in the groups the operation takes, such as path, query and body.",
+      "label": "Input (JSON)"
+    },
+    "connectionId": {
+      "empty": "Import an API in Settings → External services first",
+      "label": "API",
+      "placeholder": "Select an imported API"
+    },
+    "operationId": {
+      "empty": "This API has no operation for this step",
+      "label": "Operation",
+      "noApi": "Select an API first",
+      "notAllowed": "Workflows may not run this change yet. Allow it on the API's card in Settings → External services.",
+      "placeholder": "Select an operation"
+    },
+    "piiGate": {
+      "block": "Block sensitive data",
+      "hint": "Applied to the input before it is sent to the API.",
+      "label": "PII egress policy",
+      "redact": "Redact and continue"
+    }
+  },
   "schedulerEventTrigger": {
     "eventSource": {
       "hint": "Optional scheduler event source.",

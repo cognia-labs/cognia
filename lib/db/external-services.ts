@@ -338,6 +338,10 @@ export async function listCapabilityGrants(
   )
 }
 
+export async function removeCapabilityGrant(id: string): Promise<void> {
+  await getDb().capabilityGrants.delete(id)
+}
+
 /** Active grants for one business plugin on its projected service connection. */
 export async function listConsumerGrants(
   connectionId: string,
@@ -377,30 +381,64 @@ export async function putOpenApiImport(row: OpenApiImportRow): Promise<OpenApiIm
   if (!row.id || !row.serviceId || !row.providerId || !row.documentFingerprint) {
     throw new Error("OpenAPI import identity is incomplete")
   }
+  const bytes = (value: string) => new TextEncoder().encode(value).byteLength
   const externalBytes = Object.values(row.externalDocuments ?? {}).reduce(
-    (total, document) => total + document.length,
+    (total, document) => total + bytes(document),
     0
   )
-  if (row.document.length > 2 * 1024 * 1024 || externalBytes > 8 * 1024 * 1024) {
+  if (bytes(row.document) > 2 * 1024 * 1024 || externalBytes > 8 * 1024 * 1024) {
     throw new Error("OpenAPI document exceeds the import size limit")
   }
   await getDb().openApiImports.put(row)
   return row
 }
 
+/**
+ * Store an import with its connection. Replacing one keeps a pause in place
+ * and drops the grants given for what the import was before.
+ */
 export async function putOpenApiImportConnection(
   row: OpenApiImportRow,
   connection: ServiceConnection
-): Promise<void> {
+): Promise<ServiceConnection> {
   assertConnection(connection)
   if (connection.providerRef.kind !== "openapi" || connection.providerRef.importId !== row.id) {
     throw new Error("OpenAPI connection does not reference its import")
   }
   const db = getDb()
-  await db.transaction("rw", [db.openApiImports, db.serviceConnections], async () => {
-    await putOpenApiImport(row)
-    await db.serviceConnections.put(connection)
-  })
+  return db.transaction(
+    "rw",
+    [db.openApiImports, db.serviceConnections, db.capabilityGrants],
+    async () => {
+      const current = await db.serviceConnections.get(connection.id)
+      const stored = projectServiceConnection(current, connection)
+      await putOpenApiImport(row)
+      await db.serviceConnections.put(stored)
+      await db.capabilityGrants
+        .where("connectionId")
+        .equals(connection.id)
+        .filter((grant) => grant.providerFingerprint !== connection.providerFingerprint)
+        .delete()
+      return stored
+    }
+  )
+}
+
+/** Remove an import with its connections and every grant on them. */
+export async function removeOpenApiImport(id: string): Promise<void> {
+  const db = getDb()
+  await db.transaction(
+    "rw",
+    [db.openApiImports, db.serviceConnections, db.capabilityGrants],
+    async () => {
+      const connectionIds = await db.serviceConnections
+        .filter((row) => row.providerRef.kind === "openapi" && row.providerRef.importId === id)
+        .primaryKeys()
+      await db.capabilityGrants.where("connectionId").anyOf(connectionIds).delete()
+      await db.serviceConnections.bulkDelete(connectionIds)
+      await db.openApiImports.delete(id)
+    }
+  )
 }
 
 export async function listOpenApiImports(): Promise<OpenApiImportRow[]> {

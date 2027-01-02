@@ -1093,13 +1093,27 @@ const FIXTURES = {
       },
     }),
 
-  // MCP and plugin actions.
+  // MCP, imported API and plugin actions.
   "action-mcp-invoke": () =>
     single("E2E MCP Invoke", {
       id: "n_mcp",
       type: "action.mcp.invokeTool",
       label: "MCP",
       params: { serverId: "mcp_test", toolName: "say_hello", args: {} },
+    }),
+  "action-openapi-read": () =>
+    single("E2E Imported API Read", {
+      id: "n_oa_read",
+      type: "action.openapi.read",
+      label: "Read from API",
+      params: { connectionId: "openapi_test", operationId: "getPet", args: { path: { id: 1 } } },
+    }),
+  "action-openapi-write": () =>
+    single("E2E Imported API Change", {
+      id: "n_oa_write",
+      type: "action.openapi.write",
+      label: "Change with API",
+      params: { connectionId: "openapi_test", operationId: "addPet", args: { body: { id: 1 } } },
     }),
   "action-plugin-invoke": () =>
     single("E2E Plugin Invoke", {

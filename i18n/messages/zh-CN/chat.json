@@ -3682,6 +3682,12 @@
     "saveFailed": "无法在主机上保存工作区信任，请重试。",
     "workspaceLabel": "工作区"
   },
+  "openApiTool": {
+    "change": "通过导入的 API 修改内容",
+    "destructive": "删除内容，或进行无法撤销的更改",
+    "unknown": "此设备上没有这个 API 的信息。请求中的服务是 {service}，操作是 {operation}。",
+    "arguments": "发送的内容"
+  },
   "scheduleTools": {
     "verbs": {
       "create": "新建定时任务",
