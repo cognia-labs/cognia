@@ -117,7 +117,15 @@
       "noSettings": "No .model3.json settings file was found.",
       "pathTraversal": "The package contains an unsafe traversal path.",
       "tooLarge": "The model is larger than the 50 MB limit.",
-      "zipFailed": "The .zip couldn't be read."
+      "zipFailed": "The .zip couldn't be read.",
+      "installFailed": "Couldn’t save the model. Check the available storage and try again.",
+      "applyFailed": "Model installed. Select it again to make it the default.",
+      "engineFailed": "The Live2D engine could not start. Reopen the preview to try again.",
+      "coreMissing": "Cubism Core is unavailable. The model preview needs it to run.",
+      "contextLost": "The preview lost its graphics context. Reopen the preview to try again.",
+      "modelMissing": "The model is missing. Select another model or import it again.",
+      "modelFailed": "The model could not load. Check its model files and textures.",
+      "renderFailed": "The model stopped rendering. Reopen the preview to try again."
     },
     "import": "Import model",
     "importDialog": {
@@ -139,6 +147,7 @@
       "land": "Landing",
       "love": "Love",
       "petted": "Petted",
+      "tickle": "Belly tickle",
       "surprised": "Surprised",
       "wave": "Wave"
     },
@@ -159,7 +168,7 @@
   },
   "lowPower": {
     "label": "Low-power mode",
-    "description": "Cap the Live2D frame rate at 30 fps and turn off its antialiasing."
+    "description": "Reduce frame updates and let waiting poses settle sooner. Live2D also lowers the frame rate and disables antialiasing."
   },
   "motion": {
     "label": "Motion",
@@ -168,17 +177,6 @@
       "full": "Full",
       "reduced": "Reduced"
     }
-  },
-  "nia": {
-    "active": "Nia is the default",
-    "conflict": "Another pet already uses Nia’s ID. Your current pet is unchanged.",
-    "description": "Cognia’s star navigator. She types, reads and naps with a little star.",
-    "failed": "Couldn’t load Nia. Try again.",
-    "hint": "Tap Nia to try a pose.",
-    "installing": "Preparing Nia…",
-    "label": "Official Cognia pet",
-    "preview": "Preview Nia",
-    "use": "Use Nia"
   },
   "skin": {
     "label": "Skin",
@@ -208,7 +206,7 @@
       "unknownSkin": "This saved skin is no longer supported: {path}."
     },
     "effective": "Effective skin: {skin}",
-    "fallback": "Fallback is active; the requested skin is not being rendered.",
+    "fallback": "A fallback skin is in use.",
     "requested": "Requested skin: {skin}",
     "retry": "Retry",
     "skins": {
@@ -217,7 +215,11 @@
       "svg": "Vector mascot",
       "media": "Video / frame animation"
     },
-    "unknownResource": "unknown resource"
+    "unknownResource": "unknown resource",
+    "saveFailed": "Couldn’t save the appearance. Try again.",
+    "preview": "Preview is showing {skin}.",
+    "overlay": "The desktop figure is showing {skin}.",
+    "default": "Default skin"
   },
   "spriteV2": {
     "activate": "Use",
@@ -247,22 +249,25 @@
       "badSheetDimensions": "A sprite sheet without pet.json must be exactly 1536×1872 (a v1 pet). For a 1536×2288 v2 pet, select its pet.json too.",
       "incomplete": "Select pet.json together with its spritesheet (.webp or .png), or a single sprite sheet on its own.",
       "invalid": "This is not a valid Codex-compatible pet package. Check the manifest, image format, and atlas dimensions.",
-      "tooLarge": "The spritesheet exceeds the 25 MiB limit. Compress or re-export it."
+      "tooLarge": "The spritesheet exceeds the 25 MiB limit. Compress or re-export it.",
+      "storage": "Couldn’t save the pet files. Check available space and whether this window allows local storage."
     },
     "import": "Import sprite pet",
-    "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together, or a single 1536×1872 sheet on its own (such as a pet downloaded from ChatGPT), which is read as a Codex v1 pet. Cognia takes v1 pets (1536×1872, nine animation rows) and v2 pets (1536×2288, adding look directions), and checks the atlas against the manifest before installing.",
-    "installed": "Sprite pet installed and activated.",
+    "importHint": "Import a ZIP with pet.json and spritesheet.webp or spritesheet.png, or select both files. Supports v1 (1536×1872) and v2 (1536×2288 with gaze). A single image is read as v1.",
+    "installed": "Sprite installed and set as the default.",
     "sheetDescription": "Imported from a sprite sheet.",
     "sheetFallbackName": "Imported pet",
-    "storageUsage": "{count} packs · {size}"
+    "storageUsage": "{count} packs · {size}",
+    "stored": "Sprite installed. Your current choice is unchanged.",
+    "applyFailed": "Sprite installed. Select it again to make it the default."
   },
   "title": "Pet",
   "mediaPack": {
     "importZip": "Import animation ZIP",
     "importFolder": "Import animation folder",
-    "hint": "Import DSH config.jsonc with WebM clips, or pet-manifest.json with WebP/PNG frames. Keep the original folder structure.",
+    "hint": "Import a Cognia or DSH pet-manifest.json frame pack, or a DSH config.jsonc with WebM clips. Keep the original folder structure.",
     "importing": "Importing and preparing animation…",
-    "installed": "Animation pack installed and selected.",
+    "installed": "Animation pack installed and set as the default.",
     "empty": "No animation packs installed.",
     "details": "{count} clips · {size} MiB",
     "active": "Active",
@@ -275,8 +280,16 @@
       "tooLarge": "Pack limit: 128 MiB, 5,000 files and 15 seconds per video clip.",
       "ambiguous": "Multiple animation configurations found. Import one character pack at a time.",
       "unsupported": "This format cannot be imported here. Use a DSH video pack or a WebP/PNG frame pack on the local desktop.",
-      "decoderMissing": "Video conversion needs FFmpeg with VP8/VP9 support. Install FFmpeg or import a WebP/PNG frame pack."
-    }
+      "decoderMissing": "Video conversion needs FFmpeg with VP8/VP9 support. Install FFmpeg or import a WebP/PNG frame pack.",
+      "alreadyInstalled": "This animation pack is already installed. Select it below.",
+      "storage": "Couldn’t save the pet files. Check available space and whether this window allows local storage."
+    },
+    "stored": "Animation pack installed. Your current choice is unchanged.",
+    "applyFailed": "Animation pack installed. Select it again to make it the default.",
+    "size": "{size} MiB",
+    "bundled": "Use {name} animation pack",
+    "packDownload": "Download {name} animation pack",
+    "bundledHelp": "Try a head pat, belly tickle or tail tap. Typing, searching and running commands each have a different animation."
   },
   "nav": {
     "title": "Pet settings",
@@ -334,11 +347,13 @@
     },
     "binding": {
       "title": "Character looks",
-      "description": "Give a character its own species or skin. When that character is your pet, it wears this look."
+      "description": "Choose a species, skin and vector style for each character. The desktop pet uses the active character’s look."
     },
     "preview": {
       "unavailable": "The preview appears once your account has loaded.",
-      "hint": "The preview shows what the pet figure wears right now."
+      "hint": "The preview shows what the pet figure wears right now.",
+      "default": "Using the default skin",
+      "override": "Using this character’s skin"
     },
     "backup": {
       "title": "Appearance backup",
@@ -496,5 +511,83 @@
       "agent": "Conversation"
     },
     "failed": "That didn't work. Try again."
+  },
+  "deleteAsset": {
+    "title": "Delete {name}?",
+    "description": "Its files and matching skin bindings will be removed. Affected characters will use the default skin. Their other style choices stay the same.",
+    "default": "The default skin will switch to the vector mascot. This deletes the files and matching skin bindings, keeping other style choices.",
+    "loading": "Checking character bindings…",
+    "affected": "Affected characters ({count})",
+    "cancel": "Cancel",
+    "confirm": "Delete files",
+    "failed": "Couldn’t check or remove this skin. Reopen the dialog and try again."
+  },
+  "catalog": {
+    "active": "{name} is the default",
+    "conflict": "Another pet already uses {name}’s ID. Your current pet is unchanged.",
+    "failed": "Couldn’t load {name}. Try again.",
+    "hint": "Tap {name} to try a pose.",
+    "installing": "Preparing {name}…",
+    "label": "Official Cognia sprites",
+    "preview": "Preview {name}",
+    "use": "Use {name}",
+    "applyFailed": "{name} is installed. Select her again to make her the default.",
+    "descriptions": {
+      "nia": "Cognia’s star navigator. She types, reads and naps with a little star.",
+      "luma": "A sea otter who types, reads and falls asleep holding the moon."
+    }
+  },
+  "petStudio": {
+    "try": "Try animations",
+    "state": "Preview state",
+    "touch": "Touch the preview",
+    "zone": "Touched {zone}",
+    "zones": {
+      "body": "Body",
+      "belly": "Belly",
+      "head": "Head",
+      "tail": "Tail"
+    },
+    "clip": "Animation clip",
+    "automatic": "Follow the selected state",
+    "play": "Play",
+    "pause": "Pause",
+    "duration": "{ms} ms",
+    "still": "Still frame {frame}",
+    "playing": "Clip · {clip}",
+    "row": "Atlas row {row}",
+    "fallback": "This state uses a substitute pose.",
+    "artwork": "Click a visible part to test its reaction.",
+    "gaze": "Follows pointer",
+    "stillGaze": "No pointer tracking",
+    "settings": "Only this preview changes.",
+    "support": "Pack coverage",
+    "supported": "Direct",
+    "substituted": "Substituted",
+    "missing": "Unavailable",
+    "unused": "Manual only",
+    "noItems": "None",
+    "other": {
+      "searching": "Searching",
+      "working": "Working",
+      "commanding": "Running a command",
+      "listening": "Listening",
+      "speaking": "Speaking",
+      "needs-you": "Needs attention",
+      "held": "Held",
+      "falling": "Falling",
+      "sleepStart": "Falling asleep",
+      "sleepEnd": "Waking up",
+      "turn": "Turning",
+      "runRight": "Run right",
+      "runLeft": "Run left",
+      "editing": "Editing",
+      "testing": "Testing",
+      "using-tool": "Using a tool",
+      "walking": "Moving sideways"
+    },
+    "zonesToggle": "Show touch regions",
+    "cooldown": "Touch interval {ms} ms",
+    "zonesHide": "Hide touch regions"
   }
 }

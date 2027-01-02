@@ -214,6 +214,8 @@
     }
   },
   "chatRuntime": {
+    "roomRequiresHost": "请先与主机配对，再在群聊中发送消息。",
+    "roomUnavailable": "当前主机不支持群聊。你仍可查看之前的消息。",
     "connectionTitle": "等待主机连接",
     "connecting": "正在重新连接所选主机，请检查连接地址并确认服务已启动。",
     "actions": {

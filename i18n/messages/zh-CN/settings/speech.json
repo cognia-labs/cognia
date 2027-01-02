@@ -13,6 +13,7 @@
   "live": {
     "appId": "App ID",
     "appIdPlaceholder": "豆包 App ID",
+    "continuousHint": "gpt-live 模型可以边说边听，只能在桌面应用里使用。你交办了什么，由后台模型来判断。按分钟计费，静音时也在计费。",
     "credential": {
       "accessKey": "Access Key",
       "apiKey": "API 密钥"

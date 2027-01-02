@@ -13,6 +13,7 @@
   "live": {
     "appId": "App ID",
     "appIdPlaceholder": "Doubao App ID",
+    "continuousHint": "The gpt-live models listen while they speak. They work in the desktop app only, and a background model finds out what you hand over. They are billed by the minute, also while you are muted.",
     "credential": {
       "accessKey": "Access Key",
       "apiKey": "API key"

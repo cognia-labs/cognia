@@ -10738,6 +10738,7 @@
             "fallbackNoticeWithReasons": "Switched from {from} to {to} ({reasons})",
             "falseInterruptions": "{count} resumed",
             "firstAudioMs": "First audio {ms}ms",
+            "handsOver": "Tasks through a background model",
             "interruptions": "{count} barge-in",
             "preCallBadge": "Connecting",
             "providerModel": "{provider} · {model}",
@@ -10752,6 +10753,7 @@
             "usageTokens": "{input} in / {output} out tokens"
           },
           "turnControl": {
+            "continuous": "Listens while it speaks",
             "dismissInterrupted": "Dismiss interrupted reply notice",
             "holdToTalk": "Hold to talk (Space)",
             "interruptedBanner": "Reply was interrupted.",
@@ -18040,6 +18042,8 @@
       },
       "connecting": "Reconnecting to the selected host. Check its address and make sure the service is running.",
       "connectionTitle": "Waiting for your host",
+      "roomRequiresHost": "Pair with a host to send messages in a team chat.",
+      "roomUnavailable": "The selected host cannot run team chats. You can still read earlier messages.",
       "states": {
         "available": "Chat is available.",
         "incompatible": "The current host does not provide a compatible chat protocol.",
@@ -26730,6 +26734,7 @@
     },
     "card": {
       "inlineBudget": "{turns} turns · {tokens} tokens",
+      "noJudge": "Goal paused because no judge model is available. Configure a provider in Settings to evaluate progress.",
       "runningFor": "Running for",
       "tokens": "Tokens",
       "turns": "Turns",
@@ -26793,7 +26798,7 @@
       "unsaved": "Unsaved changes",
       "verification": {
         "disable": "Remove verifier",
-        "disableConfirm": "Disable this verifier? The goal will resume as active, and the current completion candidate will not be completed automatically.",
+        "disableConfirm": "A goal awaiting acceptance stays paused until you decide. Otherwise, the goal resumes and waits for your next message.",
         "disableTitle": "Remove the completion verifier?",
         "disabled": "No workflow verifier",
         "hint": "Only published Workflows whose input and output schemas match the Goal verification contract are available.",
@@ -40707,7 +40712,7 @@
       "clearConfirm": {
         "cancel": "Cancel",
         "confirm": "Clear binding",
-        "description": "The character goes back to the default look: its species and skin overrides are both removed.",
+        "description": "This restores the default species, vector styling and skin for this character.",
         "title": "Clear the pet look for {name}?"
       },
       "cleared": "{name} now uses the default look.",
@@ -40715,13 +40720,65 @@
       "inheritAppearance": "Use the default appearance",
       "live2dOption": "Live2D · {name}",
       "loading": "Loading characters…",
-      "mediaOption": "Animation: {name}",
+      "mediaOption": "Media · {name}",
+      "missingSkin": "Skin unavailable",
+      "noMatches": "No matching skins",
       "saveFailed": "Couldn't save the character binding. Try again.",
+      "showSkins": "Show skins for {name}",
       "skinFor": "Skin for {name}",
       "speciesFor": "Species for {name}",
       "spriteOption": "Sprite · {name}",
+      "style": {
+        "bodyType": {
+          "round": "Round",
+          "tall": "Tall",
+          "wide": "Wide"
+        },
+        "cancel": "Cancel",
+        "default": "Use default",
+        "description": "These choices only affect the built-in vector skin. Each field can inherit the account default.",
+        "eyes": {
+          "dot": "Dot",
+          "sleepy": "Sleepy",
+          "spiral": "Spiral",
+          "star": "Star",
+          "wide": "Wide",
+          "wink": "Wink"
+        },
+        "fields": {
+          "bodyType": "Body shape",
+          "eyes": "Eyes",
+          "hat": "Hat",
+          "palette": "Palette"
+        },
+        "hat": {
+          "beanie": "Beanie",
+          "crown": "Crown",
+          "halo": "Halo",
+          "none": "No hat",
+          "propeller": "Propeller cap",
+          "tinyduck": "Tiny duck",
+          "tophat": "Top hat",
+          "wizard": "Wizard hat"
+        },
+        "palette": {
+          "amber": "Amber",
+          "coral": "Coral",
+          "custom": "Custom",
+          "lagoon": "Lagoon",
+          "lilac": "Lilac",
+          "moss": "Moss",
+          "rose": "Rose",
+          "sky": "Sky"
+        },
+        "preview": "Preview",
+        "save": "Save style",
+        "saved": "Saved style",
+        "title": "Style the vector mascot for {name}",
+        "trigger": "Style"
+      },
       "useGlobal": "Default species",
-      "useSvg": "Built-in vector mascot"
+      "useSvg": "Built-in vector mascot (SVG)"
     },
     "card": {
       "activity": {
@@ -40795,6 +40852,7 @@
         "changed": "The conversation changed. Showing the current one.",
         "failed": "That didn't work. Try again.",
         "notPermitted": "This can't be allowed always.",
+        "replyUnavailable": "That reply is no longer available.",
         "turnFailed": "The last turn failed.",
         "unreachable": "The main window didn't answer."
       },
@@ -40870,14 +40928,21 @@
         "dismiss": "Dismiss",
         "open": "Open the pet card"
       },
+      "clickThroughFailed": "The desktop pet window could not change how it handles clicks.",
+      "clickThroughUnconfirmed": "The system could not confirm whether the pet accepts clicks. If it still ignores clicks, reopen the pet.",
       "label": "Desktop pet",
+      "labelCommanding": "Desktop pet, running a command",
+      "labelEditing": "Desktop pet, editing",
       "labelError": "Desktop pet, its last reply failed",
       "labelListening": "Desktop pet, listening",
       "labelNeedsYou": "Desktop pet, something else needs you",
       "labelResting": "Desktop pet, do not disturb",
       "labelReview": "Desktop pet, something finished that you haven't opened",
+      "labelSearching": "Desktop pet, searching",
       "labelSpeaking": "Desktop pet, replying",
+      "labelTesting": "Desktop pet, running tests",
       "labelThinking": "Desktop pet, working on a reply",
+      "labelUsingTool": "Desktop pet, using a tool",
       "labelWaiting": "Desktop pet, waiting for your approval",
       "labelWorking": "Desktop pet, something else is working",
       "menu": {
@@ -40890,16 +40955,32 @@
           "hour": "1 hour",
           "twoHours": "2 hours"
         },
+        "gestures": {
+          "happy": "Cheer",
+          "land": "Land",
+          "love": "Pat head",
+          "petted": "Poke",
+          "runLeft": "Run in place facing left",
+          "runRight": "Run in place facing right",
+          "surprised": "Startle",
+          "tickle": "Belly tickle",
+          "wave": "Wave"
+        },
         "hide": "Hide the pet",
+        "interact": "Interact",
         "settings": "Pet settings…"
       },
       "unread": "{count, plural, one {# unread message from your pet} other {# unread messages from your pet}}"
     },
     "hatchImport": {
+      "applyFailed": "The skin was saved but could not be applied. Select it in Pet appearance.",
+      "character": "Import for {character}",
+      "characterApplied": "Applied to {character} only.",
+      "defaultApplied": "Set as the default appearance. Characters with a custom skin keep it.",
       "detail": "Its files are in {dir}",
-      "import": "Import to pet",
+      "import": "Import as default",
       "importing": "Importing…",
-      "installed": "{name} is now the pet's look.",
+      "installed": "{name} is installed.",
       "manual": "Import in Pet appearance",
       "openAppearance": "Open Pet appearance",
       "title": "The agent hatched a pet",
@@ -40908,8 +40989,8 @@
     "live2dLook": {
       "activeModel": "Active model",
       "configure": "Adjust size & motion",
-      "mascotNote": "Color, hat, and eyes only restyle the built-in mascot — switch the skin to “Vector mascot” in Appearance to edit those.",
-      "noModel": "No Live2D model yet. Import one under Appearance below to bring it to life.",
+      "mascotNote": "Edit the vector mascot’s colors, hat and eyes in character bindings. These settings leave Live2D models unchanged.",
+      "noModel": "No Live2D model yet. Select Live2D in Appearance to import a model.",
       "unavailable": {
         "coreMissing": "The Live2D runtime isn't ready, so the built-in mascot is showing for now."
       }
@@ -65986,7 +66067,7 @@
           "title": "Appearance backup"
         },
         "binding": {
-          "description": "Give a character its own species or skin. When that character is your pet, it wears this look.",
+          "description": "Choose a species, skin and vector style for each character. The desktop pet uses the active character’s look.",
           "title": "Character looks"
         },
         "live2dLook": {
@@ -65994,7 +66075,9 @@
           "title": "Live2D model"
         },
         "preview": {
+          "default": "Using the default skin",
           "hint": "The preview shows what the pet figure wears right now.",
+          "override": "Using this character’s skin",
           "unavailable": "The preview appears once your account has loaded."
         },
         "skin": {
@@ -66014,6 +66097,31 @@
           "set": "Set in Shortcuts",
           "unset": "Not set"
         }
+      },
+      "catalog": {
+        "active": "{name} is the default",
+        "applyFailed": "{name} is installed. Select her again to make her the default.",
+        "conflict": "Another pet already uses {name}’s ID. Your current pet is unchanged.",
+        "descriptions": {
+          "luma": "A sea otter who types, reads and falls asleep holding the moon.",
+          "nia": "Cognia’s star navigator. She types, reads and naps with a little star."
+        },
+        "failed": "Couldn’t load {name}. Try again.",
+        "hint": "Tap {name} to try a pose.",
+        "installing": "Preparing {name}…",
+        "label": "Official Cognia sprites",
+        "preview": "Preview {name}",
+        "use": "Use {name}"
+      },
+      "deleteAsset": {
+        "affected": "Affected characters ({count})",
+        "cancel": "Cancel",
+        "confirm": "Delete files",
+        "default": "The default skin will switch to the vector mascot. This deletes the files and matching skin bindings, keeping other style choices.",
+        "description": "Its files and matching skin bindings will be removed. Affected characters will use the default skin. Their other style choices stay the same.",
+        "failed": "Couldn’t check or remove this skin. Reopen the dialog and try again.",
+        "loading": "Checking character bindings…",
+        "title": "Delete {name}?"
       },
       "deliveries": {
         "description": "Plugins, workflows and other conversations may leave the pet a message, at most three a day each. Stop one from the message's menu; it waits here until you let it back.",
@@ -66151,10 +66259,15 @@
         "downloading": "Downloading…",
         "errors": {
           "ambiguousPath": "The package contains paths that differ only by letter case.",
+          "applyFailed": "Model installed. Select it again to make it the default.",
+          "contextLost": "The preview lost its graphics context. Reopen the preview to try again.",
+          "coreMissing": "Cubism Core is unavailable. The model preview needs it to run.",
           "corruptTexture": "A required texture is corrupt or cannot be decoded.",
           "cubism2Unsupported": "Cubism 2 models aren't supported.",
           "downloadFailed": "The sample model couldn't be downloaded.",
           "duplicatePath": "The package contains a duplicate normalized path.",
+          "engineFailed": "The Live2D engine could not start. Reopen the preview to try again.",
+          "installFailed": "Couldn’t save the model. Check the available storage and try again.",
           "invalidJson": "The settings file isn't valid JSON.",
           "missingExpression": "A missing expression was disabled.",
           "missingMetadata": "Missing optional model metadata was disabled.",
@@ -66163,9 +66276,12 @@
           "missingPose": "Missing pose data was disabled.",
           "missingReferenced": "The model is missing files it references.",
           "missingSound": "A missing motion sound was disabled.",
+          "modelFailed": "The model could not load. Check its model files and textures.",
+          "modelMissing": "The model is missing. Select another model or import it again.",
           "multipleSettings": "More than one .model3.json was found — keep just one.",
           "noSettings": "No .model3.json settings file was found.",
           "pathTraversal": "The package contains an unsafe traversal path.",
+          "renderFailed": "The model stopped rendering. Reopen the preview to try again.",
           "tooLarge": "The model is larger than the 50 MB limit.",
           "zipFailed": "The .zip couldn't be read."
         },
@@ -66190,6 +66306,7 @@
           "love": "Love",
           "petted": "Petted",
           "surprised": "Surprised",
+          "tickle": "Belly tickle",
           "wave": "Wave"
         },
         "setActive": "Set active",
@@ -66208,29 +66325,37 @@
         "title": "Live2D models"
       },
       "lowPower": {
-        "description": "Cap the Live2D frame rate at 30 fps and turn off its antialiasing.",
+        "description": "Reduce frame updates and let waiting poses settle sooner. Live2D also lowers the frame rate and disables antialiasing.",
         "label": "Low-power mode"
       },
       "mediaPack": {
         "activate": "Activate",
         "active": "Active",
+        "applyFailed": "Animation pack installed. Select it again to make it the default.",
+        "bundled": "Use {name} animation pack",
+        "bundledHelp": "Try a head pat, belly tickle or tail tap. Typing, searching and running commands each have a different animation.",
         "delete": "Delete",
         "deleteNamed": "Delete {name}",
         "details": "{count} clips · {size} MiB",
         "empty": "No animation packs installed.",
         "errors": {
+          "alreadyInstalled": "This animation pack is already installed. Select it below.",
           "ambiguous": "Multiple animation configurations found. Import one character pack at a time.",
           "decoderMissing": "Video conversion needs FFmpeg with VP8/VP9 support. Install FFmpeg or import a WebP/PNG frame pack.",
           "invalid": "Could not install this pack. Check its configuration and media files.",
           "missingFiles": "Some animation files are missing. Import the complete pack folder or ZIP.",
+          "storage": "Couldn’t save the pet files. Check available space and whether this window allows local storage.",
           "tooLarge": "Pack limit: 128 MiB, 5,000 files and 15 seconds per video clip.",
           "unsupported": "This format cannot be imported here. Use a DSH video pack or a WebP/PNG frame pack on the local desktop."
         },
-        "hint": "Import DSH config.jsonc with WebM clips, or pet-manifest.json with WebP/PNG frames. Keep the original folder structure.",
+        "hint": "Import a Cognia or DSH pet-manifest.json frame pack, or a DSH config.jsonc with WebM clips. Keep the original folder structure.",
         "importFolder": "Import animation folder",
         "importZip": "Import animation ZIP",
         "importing": "Importing and preparing animation…",
-        "installed": "Animation pack installed and selected."
+        "installed": "Animation pack installed and set as the default.",
+        "packDownload": "Download {name} animation pack",
+        "size": "{size} MiB",
+        "stored": "Animation pack installed. Your current choice is unchanged."
       },
       "motion": {
         "label": "Motion",
@@ -66273,17 +66398,6 @@
         "mobileTrigger": "Sections",
         "title": "Pet settings"
       },
-      "nia": {
-        "active": "Nia is the default",
-        "conflict": "Another pet already uses Nia’s ID. Your current pet is unchanged.",
-        "description": "Cognia’s star navigator. She types, reads and naps with a little star.",
-        "failed": "Couldn’t load Nia. Try again.",
-        "hint": "Tap Nia to try a pose.",
-        "installing": "Preparing Nia…",
-        "label": "Official Cognia pet",
-        "preview": "Preview Nia",
-        "use": "Use Nia"
-      },
       "petPane": {
         "change": "Change pet",
         "changeHint": "The current conversation stays in your chats as an ordinary one, and the new pet starts a conversation of its own.",
@@ -66295,6 +66409,59 @@
         "missing": "Your pet's agent can't be found. It may come from a plugin that is switched off. Pick another pet, or turn the plugin back on.",
         "openConversation": "Open conversation",
         "title": "Your pet"
+      },
+      "petStudio": {
+        "artwork": "Click a visible part to test its reaction.",
+        "automatic": "Follow the selected state",
+        "clip": "Animation clip",
+        "cooldown": "Touch interval {ms} ms",
+        "duration": "{ms} ms",
+        "fallback": "This state uses a substitute pose.",
+        "gaze": "Follows pointer",
+        "missing": "Unavailable",
+        "noItems": "None",
+        "other": {
+          "commanding": "Running a command",
+          "editing": "Editing",
+          "falling": "Falling",
+          "held": "Held",
+          "listening": "Listening",
+          "needs-you": "Needs attention",
+          "runLeft": "Run left",
+          "runRight": "Run right",
+          "searching": "Searching",
+          "sleepEnd": "Waking up",
+          "sleepStart": "Falling asleep",
+          "speaking": "Speaking",
+          "testing": "Testing",
+          "turn": "Turning",
+          "using-tool": "Using a tool",
+          "walking": "Moving sideways",
+          "working": "Working"
+        },
+        "pause": "Pause",
+        "play": "Play",
+        "playing": "Clip · {clip}",
+        "row": "Atlas row {row}",
+        "settings": "Only this preview changes.",
+        "state": "Preview state",
+        "still": "Still frame {frame}",
+        "stillGaze": "No pointer tracking",
+        "substituted": "Substituted",
+        "support": "Pack coverage",
+        "supported": "Direct",
+        "touch": "Touch the preview",
+        "try": "Try animations",
+        "unused": "Manual only",
+        "zone": "Touched {zone}",
+        "zones": {
+          "belly": "Belly",
+          "body": "Body",
+          "head": "Head",
+          "tail": "Tail"
+        },
+        "zonesHide": "Hide touch regions",
+        "zonesToggle": "Show touch regions"
       },
       "pushes": {
         "quiet": {
@@ -66380,6 +66547,7 @@
       },
       "skinStatus": {
         "configure": "Configure",
+        "default": "Default skin",
         "diagnostics": {
           "ambiguousPath": "Two resources differ only by letter case: {path}.",
           "assetMissing": "The selected asset is missing: {path}.",
@@ -66397,9 +66565,12 @@
           "unknownSkin": "This saved skin is no longer supported: {path}."
         },
         "effective": "Effective skin: {skin}",
-        "fallback": "Fallback is active; the requested skin is not being rendered.",
+        "fallback": "A fallback skin is in use.",
+        "overlay": "The desktop figure is showing {skin}.",
+        "preview": "Preview is showing {skin}.",
         "requested": "Requested skin: {skin}",
         "retry": "Retry",
+        "saveFailed": "Couldn’t save the appearance. Try again.",
         "skins": {
           "live2d": "Live2D model",
           "media": "Video / frame animation",
@@ -66419,6 +66590,7 @@
           "qa": "Draw a distinct silhouette and animate the limbs or accessories. Preview all 9 motion rows and 16 gaze directions at 96 px. Check foot contact, clipping and loop seams.",
           "scope": "Work in a new output folder. Leave Cognia source and existing pets unchanged."
         },
+        "applyFailed": "Sprite installed. Select it again to make it the default.",
         "conceptLabel": "Describe your pet",
         "conceptPlaceholder": "A tiny clay fox with a teal scarf…",
         "create": "Continue in conversation",
@@ -66434,16 +66606,18 @@
           "badSheetDimensions": "A sprite sheet without pet.json must be exactly 1536×1872 (a v1 pet). For a 1536×2288 v2 pet, select its pet.json too.",
           "incomplete": "Select pet.json together with its spritesheet (.webp or .png), or a single sprite sheet on its own.",
           "invalid": "This is not a valid Codex-compatible pet package. Check the manifest, image format, and atlas dimensions.",
+          "storage": "Couldn’t save the pet files. Check available space and whether this window allows local storage.",
           "tooLarge": "The spritesheet exceeds the 25 MiB limit. Compress or re-export it."
         },
         "hatchSkillMissing": "The local hatch-pet skill is unavailable. Check that it is enabled in Skills or use an agent that supports $hatch-pet.",
         "hatchSkillReady": "Local hatch-pet is enabled. Choose an agent that can load Cognia skills and create and save images. After generation, import the files from this chat or select them together below.",
         "import": "Import sprite pet",
-        "importHint": "Select pet.json and its spritesheet.webp or spritesheet.png together, or a single 1536×1872 sheet on its own (such as a pet downloaded from ChatGPT), which is read as a Codex v1 pet. Cognia takes v1 pets (1536×1872, nine animation rows) and v2 pets (1536×2288, adding look directions), and checks the atlas against the manifest before installing.",
-        "installed": "Sprite pet installed and activated.",
+        "importHint": "Import a ZIP with pet.json and spritesheet.webp or spritesheet.png, or select both files. Supports v1 (1536×1872) and v2 (1536×2288 with gaze). A single image is read as v1.",
+        "installed": "Sprite installed and set as the default.",
         "sheetDescription": "Imported from a sprite sheet.",
         "sheetFallbackName": "Imported pet",
-        "storageUsage": "{count} packs · {size}"
+        "storageUsage": "{count} packs · {size}",
+        "stored": "Sprite installed. Your current choice is unchanged."
       },
       "title": "Pet",
       "unavailable": {
@@ -69295,6 +69469,7 @@
       "live": {
         "appId": "App ID",
         "appIdPlaceholder": "Doubao App ID",
+        "continuousHint": "The gpt-live models listen while they speak. They work in the desktop app only, and a background model finds out what you hand over. They are billed by the minute, also while you are muted.",
         "credential": {
           "accessKey": "Access Key",
           "apiKey": "API key"

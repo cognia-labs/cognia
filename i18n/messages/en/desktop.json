@@ -214,6 +214,8 @@
     }
   },
   "chatRuntime": {
+    "roomRequiresHost": "Pair with a host to send messages in a team chat.",
+    "roomUnavailable": "The selected host cannot run team chats. You can still read earlier messages.",
     "connectionTitle": "Waiting for your host",
     "connecting": "Reconnecting to the selected host. Check its address and make sure the service is running.",
     "actions": {

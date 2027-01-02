@@ -107,6 +107,7 @@
   },
   "card": {
     "inlineBudget": "{turns} turns · {tokens} tokens",
+    "noJudge": "Goal paused because no judge model is available. Configure a provider in Settings to evaluate progress.",
     "runningFor": "Running for",
     "tokens": "Tokens",
     "turns": "Turns",
@@ -170,7 +171,7 @@
     "unsaved": "Unsaved changes",
     "verification": {
       "disable": "Remove verifier",
-      "disableConfirm": "Disable this verifier? The goal will resume as active, and the current completion candidate will not be completed automatically.",
+      "disableConfirm": "A goal awaiting acceptance stays paused until you decide. Otherwise, the goal resumes and waits for your next message.",
       "disableTitle": "Remove the completion verifier?",
       "disabled": "No workflow verifier",
       "hint": "Only published Workflows whose input and output schemas match the Goal verification contract are available.",

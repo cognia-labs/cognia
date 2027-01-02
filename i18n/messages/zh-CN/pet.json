@@ -8,17 +8,69 @@
     "speciesFor": "{name} 的物种",
     "spriteOption": "精灵图 · {name}",
     "useGlobal": "默认物种",
-    "useSvg": "内置矢量吉祥物",
+    "useSvg": "内置矢量吉祥物（SVG）",
     "clearConfirm": {
       "cancel": "取消",
       "confirm": "清除绑定",
-      "description": "该角色将恢复默认形象，物种和皮肤的覆盖设置都会被移除。",
+      "description": "该角色的物种、矢量造型和皮肤将恢复默认设置。",
       "title": "清除 {name} 的桌宠形象？"
     },
     "cleared": "{name} 已恢复默认形象。",
     "saveFailed": "角色绑定保存失败，请重试。",
-    "mediaOption": "动画：{name}",
-    "loading": "正在加载角色…"
+    "mediaOption": "动画 · {name}",
+    "loading": "正在加载角色…",
+    "noMatches": "没有匹配的皮肤",
+    "missingSkin": "皮肤不可用",
+    "style": {
+      "trigger": "造型",
+      "title": "调整 {name} 的矢量造型",
+      "description": "仅用于内置矢量皮肤。每一项都可以单独恢复为账号默认样式。",
+      "saved": "已保存的造型",
+      "preview": "预览",
+      "default": "使用默认样式",
+      "cancel": "取消",
+      "save": "保存造型",
+      "fields": {
+        "eyes": "眼睛",
+        "hat": "帽子",
+        "bodyType": "体型",
+        "palette": "配色"
+      },
+      "eyes": {
+        "dot": "豆豆眼",
+        "sleepy": "睡眼",
+        "wide": "大眼",
+        "wink": "眨眼",
+        "star": "星星眼",
+        "spiral": "螺旋眼"
+      },
+      "hat": {
+        "none": "不戴帽子",
+        "beanie": "针织帽",
+        "propeller": "竹蜻蜓帽",
+        "tophat": "礼帽",
+        "wizard": "巫师帽",
+        "halo": "光环",
+        "crown": "皇冠",
+        "tinyduck": "小黄鸭"
+      },
+      "bodyType": {
+        "round": "圆润",
+        "tall": "高挑",
+        "wide": "宽厚"
+      },
+      "palette": {
+        "coral": "珊瑚红",
+        "amber": "琥珀黄",
+        "moss": "苔藓绿",
+        "lagoon": "湖水青",
+        "sky": "天空蓝",
+        "lilac": "丁香紫",
+        "rose": "玫瑰粉",
+        "custom": "自定义"
+      }
+    },
+    "showSkins": "显示 {name} 可用的皮肤"
   },
   "commands": {
     "moveDown": "向下移动桌宠",
@@ -35,12 +87,16 @@
   "hatchImport": {
     "title": "Agent 孵化好了一只桌宠",
     "detail": "文件位于 {dir}",
-    "import": "导入到桌宠",
+    "import": "导入并设为默认形象",
     "importing": "正在导入…",
-    "installed": "「{name}」已设为桌宠外观。",
+    "installed": "已安装「{name}」。",
     "openAppearance": "打开桌宠外观",
     "unreadable": "无法在本机读取这些文件。如果 Agent 在别的机器上运行，请把文件复制到本机，再到「桌宠外观」中导入。",
-    "manual": "到「桌宠外观」中导入"
+    "manual": "到「桌宠外观」中导入",
+    "defaultApplied": "已设为默认形象。使用专属皮肤的角色保持原样。",
+    "character": "导入并用于 {character}",
+    "characterApplied": "只为 {character} 更换了皮肤。",
+    "applyFailed": "皮肤已保存，但未应用。请在桌宠外观设置中选择。"
   },
   "species": {
     "axolotl": "六角恐龙",
@@ -69,13 +125,15 @@
   "live2dLook": {
     "activeModel": "当前模型",
     "configure": "调整大小与动作",
-    "mascotNote": "颜色、帽子和眼睛只会改变内置形象——如需编辑，请在「外观」中把皮肤切回「矢量形象」。",
-    "noModel": "还没有 Live2D 模型。在下方「外观」中导入一个即可让它动起来。",
+    "mascotNote": "在角色绑定中可以调整矢量形象的配色、帽子和眼睛。这些设置不影响 Live2D 模型。",
+    "noModel": "还没有 Live2D 模型。请在外观设置中选择 Live2D 并导入模型。",
     "unavailable": {
       "coreMissing": "Live2D 运行时尚未就绪，暂时显示内置形象。"
     }
   },
   "figure": {
+    "clickThroughFailed": "桌宠窗口未能切换鼠标穿透状态。",
+    "clickThroughUnconfirmed": "系统无法确认桌宠是否已恢复接收点击。如果仍无法点击，请重新打开桌宠。",
     "label": "桌宠",
     "labelResting": "桌宠（勿扰中）",
     "labelThinking": "桌宠（正在处理）",
@@ -93,7 +151,19 @@
         "fourHours": "4 小时"
       },
       "hide": "隐藏桌宠",
-      "settings": "桌宠设置…"
+      "settings": "桌宠设置…",
+      "interact": "互动",
+      "gestures": {
+        "wave": "挥手",
+        "happy": "庆祝",
+        "petted": "轻戳",
+        "tickle": "挠肚子",
+        "surprised": "吓一跳",
+        "love": "摸摸头",
+        "land": "落地",
+        "runLeft": "原地向左跑",
+        "runRight": "原地向右跑"
+      }
     },
     "unread": "{count, plural, other {桌宠有 # 条未读消息}}",
     "bubble": {
@@ -103,7 +173,12 @@
     "labelNeedsYou": "桌宠（有别的事需要你）",
     "labelReview": "桌宠（有完成的工作还没看）",
     "labelWorking": "桌宠（有别的工作在进行）",
-    "labelListening": "桌宠（正在听）"
+    "labelCommanding": "桌宠（正在执行命令）",
+    "labelSearching": "桌宠（正在搜索）",
+    "labelListening": "桌宠（正在听）",
+    "labelEditing": "桌面宠物，正在编辑",
+    "labelTesting": "桌面宠物，正在运行测试",
+    "labelUsingTool": "桌面宠物，正在使用工具"
   },
   "conversation": {
     "badge": "桌宠对话",
@@ -178,6 +253,7 @@
       "busy": "{name}正在结束一轮对话，请稍后再试。",
       "unreachable": "主窗口没有响应。",
       "changed": "对话已变化，正在显示当前对话。",
+      "replyUnavailable": "该回复已不可用。",
       "alreadyResolved": "这一项已经处理过了。",
       "notPermitted": "这一项不能设为始终允许。",
       "failed": "没有成功，请重试。",

@@ -10738,6 +10738,7 @@
             "fallbackNoticeWithReasons": "已从 {from} 回退到 {to}（{reasons}）",
             "falseInterruptions": "恢复 {count} 次",
             "firstAudioMs": "首声 {ms}ms",
+            "handsOver": "由后台模型交办任务",
             "interruptions": "插话 {count} 次",
             "preCallBadge": "即将连接",
             "providerModel": "{provider} · {model}",
@@ -10752,6 +10753,7 @@
             "usageTokens": "输入 {input} / 输出 {output} tokens"
           },
           "turnControl": {
+            "continuous": "边说边听",
             "dismissInterrupted": "关闭打断恢复提示",
             "holdToTalk": "按住说话（空格）",
             "interruptedBanner": "助手回复被打断。",
@@ -18040,6 +18042,8 @@
       },
       "connecting": "正在重新连接所选主机，请检查连接地址并确认服务已启动。",
       "connectionTitle": "等待主机连接",
+      "roomRequiresHost": "请先与主机配对，再在群聊中发送消息。",
+      "roomUnavailable": "当前主机不支持群聊。你仍可查看之前的消息。",
       "states": {
         "available": "聊天可用。",
         "incompatible": "当前主机未提供兼容的聊天协议。",
@@ -26730,6 +26734,7 @@
     },
     "card": {
       "inlineBudget": "{turns} 回合 · {tokens} Token",
+      "noJudge": "目标已暂停。没有可用的评审模型，请在设置中配置服务商后再评估进度。",
       "runningFor": "已运行",
       "tokens": "Tokens",
       "turns": "回合",
@@ -26793,7 +26798,7 @@
       "unsaved": "有未保存的更改",
       "verification": {
         "disable": "移除验证工作流",
-        "disableConfirm": "确定禁用此验证器吗？目标会恢复为进行中，当前完成候选不会被直接标记为完成。",
+        "disableConfirm": "等待验收的目标会保持暂停，直到你作出决定。其他目标会恢复为进行中，等待你的下一条消息。",
         "disableTitle": "移除完成验证工作流？",
         "disabled": "不使用工作流验证器",
         "hint": "仅显示输入、输出 Schema 符合 Goal 验证契约的已发布工作流。",
@@ -40707,7 +40712,7 @@
       "clearConfirm": {
         "cancel": "取消",
         "confirm": "清除绑定",
-        "description": "该角色将恢复默认形象，物种和皮肤的覆盖设置都会被移除。",
+        "description": "该角色的物种、矢量造型和皮肤将恢复默认设置。",
         "title": "清除 {name} 的桌宠形象？"
       },
       "cleared": "{name} 已恢复默认形象。",
@@ -40715,13 +40720,65 @@
       "inheritAppearance": "使用默认外观",
       "live2dOption": "Live2D · {name}",
       "loading": "正在加载角色…",
-      "mediaOption": "动画：{name}",
+      "mediaOption": "动画 · {name}",
+      "missingSkin": "皮肤不可用",
+      "noMatches": "没有匹配的皮肤",
       "saveFailed": "角色绑定保存失败，请重试。",
+      "showSkins": "显示 {name} 可用的皮肤",
       "skinFor": "{name} 的皮肤",
       "speciesFor": "{name} 的物种",
       "spriteOption": "精灵图 · {name}",
+      "style": {
+        "bodyType": {
+          "round": "圆润",
+          "tall": "高挑",
+          "wide": "宽厚"
+        },
+        "cancel": "取消",
+        "default": "使用默认样式",
+        "description": "仅用于内置矢量皮肤。每一项都可以单独恢复为账号默认样式。",
+        "eyes": {
+          "dot": "豆豆眼",
+          "sleepy": "睡眼",
+          "spiral": "螺旋眼",
+          "star": "星星眼",
+          "wide": "大眼",
+          "wink": "眨眼"
+        },
+        "fields": {
+          "bodyType": "体型",
+          "eyes": "眼睛",
+          "hat": "帽子",
+          "palette": "配色"
+        },
+        "hat": {
+          "beanie": "针织帽",
+          "crown": "皇冠",
+          "halo": "光环",
+          "none": "不戴帽子",
+          "propeller": "竹蜻蜓帽",
+          "tinyduck": "小黄鸭",
+          "tophat": "礼帽",
+          "wizard": "巫师帽"
+        },
+        "palette": {
+          "amber": "琥珀黄",
+          "coral": "珊瑚红",
+          "custom": "自定义",
+          "lagoon": "湖水青",
+          "lilac": "丁香紫",
+          "moss": "苔藓绿",
+          "rose": "玫瑰粉",
+          "sky": "天空蓝"
+        },
+        "preview": "预览",
+        "save": "保存造型",
+        "saved": "已保存的造型",
+        "title": "调整 {name} 的矢量造型",
+        "trigger": "造型"
+      },
       "useGlobal": "默认物种",
-      "useSvg": "内置矢量吉祥物"
+      "useSvg": "内置矢量吉祥物（SVG）"
     },
     "card": {
       "activity": {
@@ -40795,6 +40852,7 @@
         "changed": "对话已变化，正在显示当前对话。",
         "failed": "没有成功，请重试。",
         "notPermitted": "这一项不能设为始终允许。",
+        "replyUnavailable": "该回复已不可用。",
         "turnFailed": "上一轮对话失败了。",
         "unreachable": "主窗口没有响应。"
       },
@@ -40870,14 +40928,21 @@
         "dismiss": "关闭",
         "open": "打开桌宠卡片"
       },
+      "clickThroughFailed": "桌宠窗口未能切换鼠标穿透状态。",
+      "clickThroughUnconfirmed": "系统无法确认桌宠是否已恢复接收点击。如果仍无法点击，请重新打开桌宠。",
       "label": "桌宠",
+      "labelCommanding": "桌宠（正在执行命令）",
+      "labelEditing": "桌面宠物，正在编辑",
       "labelError": "桌宠（上一条回复失败）",
       "labelListening": "桌宠（正在听）",
       "labelNeedsYou": "桌宠（有别的事需要你）",
       "labelResting": "桌宠（勿扰中）",
       "labelReview": "桌宠（有完成的工作还没看）",
+      "labelSearching": "桌宠（正在搜索）",
       "labelSpeaking": "桌宠（正在回复）",
+      "labelTesting": "桌面宠物，正在运行测试",
       "labelThinking": "桌宠（正在处理）",
+      "labelUsingTool": "桌面宠物，正在使用工具",
       "labelWaiting": "桌宠（等你批准）",
       "labelWorking": "桌宠（有别的工作在进行）",
       "menu": {
@@ -40890,16 +40955,32 @@
           "hour": "1 小时",
           "twoHours": "2 小时"
         },
+        "gestures": {
+          "happy": "庆祝",
+          "land": "落地",
+          "love": "摸摸头",
+          "petted": "轻戳",
+          "runLeft": "原地向左跑",
+          "runRight": "原地向右跑",
+          "surprised": "吓一跳",
+          "tickle": "挠肚子",
+          "wave": "挥手"
+        },
         "hide": "隐藏桌宠",
+        "interact": "互动",
         "settings": "桌宠设置…"
       },
       "unread": "{count, plural, other {桌宠有 # 条未读消息}}"
     },
     "hatchImport": {
+      "applyFailed": "皮肤已保存，但未应用。请在桌宠外观设置中选择。",
+      "character": "导入并用于 {character}",
+      "characterApplied": "只为 {character} 更换了皮肤。",
+      "defaultApplied": "已设为默认形象。使用专属皮肤的角色保持原样。",
       "detail": "文件位于 {dir}",
-      "import": "导入到桌宠",
+      "import": "导入并设为默认形象",
       "importing": "正在导入…",
-      "installed": "「{name}」已设为桌宠外观。",
+      "installed": "已安装「{name}」。",
       "manual": "到「桌宠外观」中导入",
       "openAppearance": "打开桌宠外观",
       "title": "Agent 孵化好了一只桌宠",
@@ -40908,8 +40989,8 @@
     "live2dLook": {
       "activeModel": "当前模型",
       "configure": "调整大小与动作",
-      "mascotNote": "颜色、帽子和眼睛只会改变内置形象——如需编辑，请在「外观」中把皮肤切回「矢量形象」。",
-      "noModel": "还没有 Live2D 模型。在下方「外观」中导入一个即可让它动起来。",
+      "mascotNote": "在角色绑定中可以调整矢量形象的配色、帽子和眼睛。这些设置不影响 Live2D 模型。",
+      "noModel": "还没有 Live2D 模型。请在外观设置中选择 Live2D 并导入模型。",
       "unavailable": {
         "coreMissing": "Live2D 运行时尚未就绪，暂时显示内置形象。"
       }
@@ -65986,7 +66067,7 @@
           "title": "外观备份"
         },
         "binding": {
-          "description": "为某个角色指定专属的物种或皮肤。该角色作为桌宠时会使用这一外观。",
+          "description": "为每个角色选择物种、皮肤和矢量造型。桌宠会显示当前角色的外观。",
           "title": "角色外观"
         },
         "live2dLook": {
@@ -65994,7 +66075,9 @@
           "title": "Live2D 模型"
         },
         "preview": {
+          "default": "正在使用默认皮肤",
           "hint": "预览显示桌宠立绘当前的样子。",
+          "override": "正在使用角色专属皮肤",
           "unavailable": "账户加载完成后即可看到预览。"
         },
         "skin": {
@@ -66014,6 +66097,31 @@
           "set": "前往快捷键设置",
           "unset": "未设置"
         }
+      },
+      "catalog": {
+        "active": "{name} 已设为默认形象",
+        "applyFailed": "{name} 已安装，默认形象保存失败，请重新选择。",
+        "conflict": "另一个桌宠已使用 {name} 的标识，当前桌宠未更改。",
+        "descriptions": {
+          "luma": "系着星星围巾的小海獭，会看书、敲终端，也会抱着月亮打盹。",
+          "nia": "Cognia 的小小领航员，会打字、看书，还会抱着星星睡觉。"
+        },
+        "failed": "未能加载 {name}，请重试。",
+        "hint": "点点 {name} 试试不同动作。",
+        "installing": "正在准备 {name}…",
+        "label": "Cognia 官方精灵图",
+        "preview": "预览 {name}",
+        "use": "使用 {name}"
+      },
+      "deleteAsset": {
+        "affected": "受影响的角色（{count}）",
+        "cancel": "取消",
+        "confirm": "删除文件",
+        "default": "默认皮肤将切换为矢量吉祥物。将删除文件及引用它的皮肤绑定，其他造型设置保留。",
+        "description": "将删除文件及引用它的皮肤绑定。受影响的角色将改用默认皮肤，其他造型设置保留。",
+        "failed": "无法检查或删除这款皮肤，请重新打开对话框后重试。",
+        "loading": "正在检查角色绑定…",
+        "title": "删除「{name}」？"
       },
       "deliveries": {
         "description": "插件、工作流和其他对话可以给桌宠留言，每个来源每天最多三条。在消息的菜单里可以停止某个来源；恢复之前它会列在这里。",
@@ -66151,10 +66259,15 @@
         "downloading": "下载中…",
         "errors": {
           "ambiguousPath": "资源包包含仅大小写不同的路径。",
+          "applyFailed": "模型已安装，默认形象保存失败，请重新选择。",
+          "contextLost": "预览画面已中断。请重新打开预览。",
+          "coreMissing": "尚未加载 Cubism Core，暂时无法预览模型。",
           "corruptTexture": "必需纹理已损坏或无法解码。",
           "cubism2Unsupported": "暂不支持 Cubism 2 模型。",
           "downloadFailed": "无法下载示例模型。",
           "duplicatePath": "资源包包含重复的规范化路径。",
+          "engineFailed": "无法启动 Live2D 引擎。请重新打开预览。",
+          "installFailed": "未能保存模型，请检查可用存储空间后重试。",
           "invalidJson": "配置文件不是有效的 JSON。",
           "missingExpression": "缺失的表情引用已停用。",
           "missingMetadata": "缺失的可选模型元数据已停用。",
@@ -66163,9 +66276,12 @@
           "missingPose": "缺失的姿势数据已停用。",
           "missingReferenced": "模型缺少其引用的文件。",
           "missingSound": "缺失的动作音频已停用。",
+          "modelFailed": "模型加载失败，请检查模型文件和纹理是否完整。",
+          "modelMissing": "找不到要预览的模型，请重新选择或导入。",
           "multipleSettings": "找到多个 .model3.json，请只保留一个。",
           "noSettings": "未找到 .model3.json 配置文件。",
           "pathTraversal": "资源包包含不安全的路径穿越。",
+          "renderFailed": "模型已停止渲染，请重新打开预览。",
           "tooLarge": "模型超过 50 MB 上限。",
           "zipFailed": "无法读取 .zip 压缩包。"
         },
@@ -66190,6 +66306,7 @@
           "love": "爱心",
           "petted": "被抚摸",
           "surprised": "惊讶",
+          "tickle": "挠肚子",
           "wave": "挥手"
         },
         "setActive": "设为当前",
@@ -66208,29 +66325,37 @@
         "title": "Live2D 模型"
       },
       "lowPower": {
-        "description": "将 Live2D 帧率限制为 30 fps，并关闭抗锯齿。",
+        "description": "降低动画更新频率，让等待动作更早停在静帧。Live2D 也会降低帧率并关闭抗锯齿。",
         "label": "低功耗模式"
       },
       "mediaPack": {
         "activate": "启用",
         "active": "当前使用",
+        "applyFailed": "动画包已安装，默认形象保存失败，请重新选择。",
+        "bundled": "使用 {name} 动画包",
+        "bundledHelp": "轻触头、肚子和尾巴，有不同的回应。工作时还能看到打字、搜索和执行命令的动作。",
         "delete": "删除",
         "deleteNamed": "删除 {name}",
         "details": "{count} 段动作 · {size} MiB",
         "empty": "尚未安装动画角色包。",
         "errors": {
+          "alreadyInstalled": "已安装相同的动画包，可在下方直接选用。",
           "ambiguous": "发现多个动画配置，请每次导入一个角色包。",
           "decoderMissing": "视频转换需要支持 VP8/VP9 的 FFmpeg。请安装 FFmpeg，或改为导入 WebP/PNG 帧动画包。",
           "invalid": "无法安装此角色包，请检查配置和媒体文件。",
           "missingFiles": "缺少部分动画文件，请导入完整角色包文件夹或 ZIP。",
+          "storage": "无法保存宠物文件。请检查可用空间，并确认当前窗口允许本地存储。",
           "tooLarge": "角色包上限为 128 MiB、5,000 个文件，每段视频不超过 15 秒。",
           "unsupported": "此处无法导入该格式。请在本机桌面端使用 DSH 视频角色包或 WebP/PNG 帧动画包。"
         },
-        "hint": "支持 DSH config.jsonc 配套 WebM 视频，或 pet-manifest.json 配套 WebP/PNG 帧。请保留原始文件夹结构。",
+        "hint": "可直接导入 Cognia 或大肥鱼的 pet-manifest.json 帧包，以及 config.jsonc 搭配 WebM 的动画包。请保留原始目录结构。",
         "importFolder": "导入动画文件夹",
         "importZip": "导入动画 ZIP",
         "importing": "正在导入并准备动画…",
-        "installed": "动画角色包已安装并选用。"
+        "installed": "动画包已安装并设为默认形象。",
+        "packDownload": "下载 {name} 动画包",
+        "size": "{size} MiB",
+        "stored": "动画包已安装，当前选择保持不变。"
       },
       "motion": {
         "label": "动效",
@@ -66273,17 +66398,6 @@
         "mobileTrigger": "分区",
         "title": "桌宠设置"
       },
-      "nia": {
-        "active": "Nia 已设为默认形象",
-        "conflict": "另一个桌宠已使用 Nia 的标识，当前桌宠未更改。",
-        "description": "Cognia 的小小领航员，会打字、看书，还会抱着星星睡觉。",
-        "failed": "未能加载 Nia，请重试。",
-        "hint": "点点 Nia 试试不同动作。",
-        "installing": "正在准备 Nia…",
-        "label": "Cognia 官方桌宠",
-        "preview": "预览 Nia",
-        "use": "使用 Nia"
-      },
       "petPane": {
         "change": "更换桌宠",
         "changeHint": "当前对话会作为普通对话留在聊天列表里，新桌宠会开始一段自己的对话。",
@@ -66295,6 +66409,59 @@
         "missing": "找不到桌宠的 Agent，它可能来自一个已停用的插件。请换一只桌宠，或重新启用该插件。",
         "openConversation": "打开对话",
         "title": "你的桌宠"
+      },
+      "petStudio": {
+        "artwork": "点按形象的不同部位，查看反应。",
+        "automatic": "跟随所选状态",
+        "clip": "动画片段",
+        "cooldown": "互动间隔 {ms} 毫秒",
+        "duration": "{ms} 毫秒",
+        "fallback": "当前状态使用替代动作。",
+        "gaze": "支持视线跟随",
+        "missing": "未提供",
+        "noItems": "无",
+        "other": {
+          "commanding": "执行命令",
+          "editing": "编辑中",
+          "falling": "下落",
+          "held": "被提起",
+          "listening": "倾听",
+          "needs-you": "需要关注",
+          "runLeft": "向左跑",
+          "runRight": "向右跑",
+          "searching": "搜索",
+          "sleepEnd": "醒来",
+          "sleepStart": "入睡",
+          "speaking": "说话",
+          "testing": "测试中",
+          "turn": "转身",
+          "using-tool": "正在使用工具",
+          "walking": "横向移动",
+          "working": "工作"
+        },
+        "pause": "暂停",
+        "play": "播放",
+        "playing": "片段 · {clip}",
+        "row": "图集第 {row} 行",
+        "settings": "仅用于预览，不改变桌宠状态。",
+        "state": "预览状态",
+        "still": "静帧为第 {frame} 帧",
+        "stillGaze": "不跟随指针",
+        "substituted": "使用替代动作",
+        "support": "动作支持情况",
+        "supported": "直接支持",
+        "touch": "触摸预览形象",
+        "try": "动作试播",
+        "unused": "仅可手动点播",
+        "zone": "触摸了{zone}",
+        "zones": {
+          "belly": "肚子",
+          "body": "身体",
+          "head": "头部",
+          "tail": "尾巴"
+        },
+        "zonesHide": "隐藏触摸区域",
+        "zonesToggle": "显示触摸区域"
       },
       "pushes": {
         "quiet": {
@@ -66380,6 +66547,7 @@
       },
       "skinStatus": {
         "configure": "配置",
+        "default": "默认皮肤",
         "diagnostics": {
           "ambiguousPath": "两个资源路径仅大小写不同：{path}。",
           "assetMissing": "所选资源不存在：{path}。",
@@ -66396,10 +66564,13 @@
           "runtimeUnavailable": "所需渲染运行时不可用。",
           "unknownSkin": "已保存的皮肤不再受支持：{path}。"
         },
-        "effective": "实际皮肤：{skin}",
-        "fallback": "当前正在回退渲染，请求的皮肤未生效。",
+        "effective": "解析后的皮肤：{skin}",
+        "fallback": "已启用备用皮肤。",
+        "overlay": "桌面立绘正在显示{skin}。",
+        "preview": "预览正在显示{skin}。",
         "requested": "请求皮肤：{skin}",
         "retry": "重试",
+        "saveFailed": "未能保存外观，请重试。",
         "skins": {
           "live2d": "Live2D 模型",
           "media": "视频 / 帧动画",
@@ -66419,6 +66590,7 @@
           "qa": "设计有辨识度的轮廓，让四肢或配饰随动作变化。在 96 像素下预览全部 9 行动作和 16 个注视方向，检查脚底打滑、画面裁切和循环跳帧。",
           "scope": "使用新的输出目录，保留 Cognia 源代码和已有桌宠不变。"
         },
+        "applyFailed": "精灵图已安装，默认形象保存失败，请重新选择。",
         "conceptLabel": "描述你的桌宠",
         "conceptPlaceholder": "一只戴青绿色围巾的迷你黏土狐狸……",
         "create": "前往对话继续",
@@ -66434,16 +66606,18 @@
           "badSheetDimensions": "不带 pet.json 的单张精灵图必须正好是 1536×1872（v1 桌宠）。1536×2288 的 v2 桌宠请同时选择它的 pet.json。",
           "incomplete": "请同时选择 pet.json 及其精灵图（.webp 或 .png），或只选一张精灵图。",
           "invalid": "这不是有效的 Codex 兼容桌宠包。请检查清单、图片格式与图集尺寸。",
+          "storage": "无法保存宠物文件。请检查可用空间，并确认当前窗口允许本地存储。",
           "tooLarge": "精灵图超过 25 MiB 限制，请压缩或重新导出。"
         },
         "hatchSkillMissing": "本地 hatch-pet 技能暂不可用。请在技能库中检查是否已启用，或选择支持 $hatch-pet 的智能体。",
         "hatchSkillReady": "本地已启用 hatch-pet。请选择能加载 Cognia 技能、绘图并保存文件的智能体。生成后可在本次对话中导入，也可以在下方同时选择两个文件。",
         "import": "导入精灵图桌宠",
-        "importHint": "同时选择 pet.json 与对应的 spritesheet.webp 或 spritesheet.png；也可以只选一张 1536×1872 的精灵图（例如从 ChatGPT 下载的桌宠），按 Codex v1 桌宠读取。Cognia 支持 v1 桌宠（1536×1872，9 行动画）和 v2 桌宠（1536×2288，另含注视方向），安装前会按清单校验图集。",
-        "installed": "精灵图桌宠已安装并启用。",
+        "importHint": "导入包含 pet.json 和 spritesheet.webp 或 spritesheet.png 的 ZIP，也可直接选择这两个文件。支持 v1（1536×1872）和带注视方向的 v2（1536×2288）。只选一张图时按 v1 读取。",
+        "installed": "精灵图已安装并设为默认形象。",
         "sheetDescription": "从单张精灵图导入。",
         "sheetFallbackName": "导入的桌宠",
-        "storageUsage": "{count} 个包 · {size}"
+        "storageUsage": "{count} 个包 · {size}",
+        "stored": "精灵图已安装，当前选择保持不变。"
       },
       "title": "桌宠",
       "unavailable": {
@@ -69295,6 +69469,7 @@
       "live": {
         "appId": "App ID",
         "appIdPlaceholder": "豆包 App ID",
+        "continuousHint": "gpt-live 模型可以边说边听，只能在桌面应用里使用。你交办了什么，由后台模型来判断。按分钟计费，静音时也在计费。",
         "credential": {
           "accessKey": "Access Key",
           "apiKey": "API 密钥"

@@ -1424,6 +1424,7 @@
           "fallbackNoticeWithReasons": "已从 {from} 回退到 {to}（{reasons}）",
           "falseInterruptions": "恢复 {count} 次",
           "firstAudioMs": "首声 {ms}ms",
+          "handsOver": "由后台模型交办任务",
           "interruptions": "插话 {count} 次",
           "preCallBadge": "即将连接",
           "providerModel": "{provider} · {model}",
@@ -1438,6 +1439,7 @@
           "usageTokens": "输入 {input} / 输出 {output} tokens"
         },
         "turnControl": {
+          "continuous": "边说边听",
           "dismissInterrupted": "关闭打断恢复提示",
           "holdToTalk": "按住说话（空格）",
           "interruptedBanner": "助手回复被打断。",

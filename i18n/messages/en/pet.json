@@ -8,17 +8,69 @@
     "speciesFor": "Species for {name}",
     "spriteOption": "Sprite · {name}",
     "useGlobal": "Default species",
-    "useSvg": "Built-in vector mascot",
+    "useSvg": "Built-in vector mascot (SVG)",
     "clearConfirm": {
       "cancel": "Cancel",
       "confirm": "Clear binding",
-      "description": "The character goes back to the default look: its species and skin overrides are both removed.",
+      "description": "This restores the default species, vector styling and skin for this character.",
       "title": "Clear the pet look for {name}?"
     },
     "cleared": "{name} now uses the default look.",
     "saveFailed": "Couldn't save the character binding. Try again.",
-    "mediaOption": "Animation: {name}",
-    "loading": "Loading characters…"
+    "mediaOption": "Media · {name}",
+    "loading": "Loading characters…",
+    "noMatches": "No matching skins",
+    "missingSkin": "Skin unavailable",
+    "style": {
+      "trigger": "Style",
+      "title": "Style the vector mascot for {name}",
+      "description": "These choices only affect the built-in vector skin. Each field can inherit the account default.",
+      "saved": "Saved style",
+      "preview": "Preview",
+      "default": "Use default",
+      "cancel": "Cancel",
+      "save": "Save style",
+      "fields": {
+        "eyes": "Eyes",
+        "hat": "Hat",
+        "bodyType": "Body shape",
+        "palette": "Palette"
+      },
+      "eyes": {
+        "dot": "Dot",
+        "sleepy": "Sleepy",
+        "wide": "Wide",
+        "wink": "Wink",
+        "star": "Star",
+        "spiral": "Spiral"
+      },
+      "hat": {
+        "none": "No hat",
+        "beanie": "Beanie",
+        "propeller": "Propeller cap",
+        "tophat": "Top hat",
+        "wizard": "Wizard hat",
+        "halo": "Halo",
+        "crown": "Crown",
+        "tinyduck": "Tiny duck"
+      },
+      "bodyType": {
+        "round": "Round",
+        "tall": "Tall",
+        "wide": "Wide"
+      },
+      "palette": {
+        "coral": "Coral",
+        "amber": "Amber",
+        "moss": "Moss",
+        "lagoon": "Lagoon",
+        "sky": "Sky",
+        "lilac": "Lilac",
+        "rose": "Rose",
+        "custom": "Custom"
+      }
+    },
+    "showSkins": "Show skins for {name}"
   },
   "commands": {
     "moveDown": "Move desktop pet down",
@@ -35,12 +87,16 @@
   "hatchImport": {
     "title": "The agent hatched a pet",
     "detail": "Its files are in {dir}",
-    "import": "Import to pet",
+    "import": "Import as default",
     "importing": "Importing…",
-    "installed": "{name} is now the pet's look.",
+    "installed": "{name} is installed.",
     "openAppearance": "Open Pet appearance",
     "unreadable": "Couldn't read the files on this device. If the agent ran on another machine, copy them here and import them in Pet appearance.",
-    "manual": "Import in Pet appearance"
+    "manual": "Import in Pet appearance",
+    "defaultApplied": "Set as the default appearance. Characters with a custom skin keep it.",
+    "character": "Import for {character}",
+    "characterApplied": "Applied to {character} only.",
+    "applyFailed": "The skin was saved but could not be applied. Select it in Pet appearance."
   },
   "species": {
     "axolotl": "Axolotl",
@@ -69,13 +125,15 @@
   "live2dLook": {
     "activeModel": "Active model",
     "configure": "Adjust size & motion",
-    "mascotNote": "Color, hat, and eyes only restyle the built-in mascot — switch the skin to “Vector mascot” in Appearance to edit those.",
-    "noModel": "No Live2D model yet. Import one under Appearance below to bring it to life.",
+    "mascotNote": "Edit the vector mascot’s colors, hat and eyes in character bindings. These settings leave Live2D models unchanged.",
+    "noModel": "No Live2D model yet. Select Live2D in Appearance to import a model.",
     "unavailable": {
       "coreMissing": "The Live2D runtime isn't ready, so the built-in mascot is showing for now."
     }
   },
   "figure": {
+    "clickThroughFailed": "The desktop pet window could not change how it handles clicks.",
+    "clickThroughUnconfirmed": "The system could not confirm whether the pet accepts clicks. If it still ignores clicks, reopen the pet.",
     "label": "Desktop pet",
     "labelResting": "Desktop pet, do not disturb",
     "labelThinking": "Desktop pet, working on a reply",
@@ -93,7 +151,19 @@
         "fourHours": "4 hours"
       },
       "hide": "Hide the pet",
-      "settings": "Pet settings…"
+      "settings": "Pet settings…",
+      "interact": "Interact",
+      "gestures": {
+        "wave": "Wave",
+        "happy": "Cheer",
+        "petted": "Poke",
+        "tickle": "Belly tickle",
+        "surprised": "Startle",
+        "love": "Pat head",
+        "land": "Land",
+        "runLeft": "Run in place facing left",
+        "runRight": "Run in place facing right"
+      }
     },
     "unread": "{count, plural, one {# unread message from your pet} other {# unread messages from your pet}}",
     "bubble": {
@@ -103,7 +173,12 @@
     "labelNeedsYou": "Desktop pet, something else needs you",
     "labelReview": "Desktop pet, something finished that you haven't opened",
     "labelWorking": "Desktop pet, something else is working",
-    "labelListening": "Desktop pet, listening"
+    "labelCommanding": "Desktop pet, running a command",
+    "labelSearching": "Desktop pet, searching",
+    "labelListening": "Desktop pet, listening",
+    "labelEditing": "Desktop pet, editing",
+    "labelTesting": "Desktop pet, running tests",
+    "labelUsingTool": "Desktop pet, using a tool"
   },
   "conversation": {
     "badge": "Pet conversation",
@@ -178,6 +253,7 @@
       "busy": "{name} is finishing a turn. Try again in a moment.",
       "unreachable": "The main window didn't answer.",
       "changed": "The conversation changed. Showing the current one.",
+      "replyUnavailable": "That reply is no longer available.",
       "alreadyResolved": "That was already answered.",
       "notPermitted": "This can't be allowed always.",
       "failed": "That didn't work. Try again.",

@@ -1424,6 +1424,7 @@
           "fallbackNoticeWithReasons": "Switched from {from} to {to} ({reasons})",
           "falseInterruptions": "{count} resumed",
           "firstAudioMs": "First audio {ms}ms",
+          "handsOver": "Tasks through a background model",
           "interruptions": "{count} barge-in",
           "preCallBadge": "Connecting",
           "providerModel": "{provider} · {model}",
@@ -1438,6 +1439,7 @@
           "usageTokens": "{input} in / {output} out tokens"
         },
         "turnControl": {
+          "continuous": "Listens while it speaks",
           "dismissInterrupted": "Dismiss interrupted reply notice",
           "holdToTalk": "Hold to talk (Space)",
           "interruptedBanner": "Reply was interrupted.",
