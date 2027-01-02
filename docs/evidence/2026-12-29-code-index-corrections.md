@@ -73,6 +73,18 @@ The engine is `packages/code-index`. What is Cognia's stayed in `sidecar/src/ser
 - **First build on Bun.** Measured again after the move, a first build of the 272 files took 5 to 12 s on Bun and 1.2 s on Node, with the same CPU time and with the engine before the move as well. The process was waiting for files to open: security software on this machine looks at each one, and `realpathSync`, which Bun implements by opening the file, was called for every file. Links are now found with `lstat`, and up to 8 files are read ahead of the one being parsed. In alternating runs Bun went from 6.4, 6.7 and 5.1 s to 3.6, 2.2 and 2.2 s; Node stayed at 1.1 to 1.2 s.
 - **Compiled executable.** A Bun 1.4.5 executable of the sidecar's probe and the package's worker entry, run outside the repository, answered in its own thread. Without the grammars beside it, it names the missing file. The release check asks the same probe, which used to check only the parser.
 
+## Built distributions
+
+Checked on 2027-01-02 on macOS arm64. Each host ran outside the repository and was asked through its own protocol for a symbol, for a Markdown section, and for a symbol written after the first answer. All three came back, and the process had one `code-index` thread.
+
+| Distribution      | How it was made                                                                                    |
+| ----------------- | -------------------------------------------------------------------------------------------------- |
+| Bun release, slim | `build-cli-bun.mjs --variant slim`, with a debug launcher standing in for the three native helpers |
+| Desktop sidecar   | `stageTauriSidecar` into an empty directory, started with Node                                     |
+| npm package       | `stage-npm-sidecar.test.mjs`, both the host and the in-process entry of the CLI                    |
+
+The release probe answers `ok`, and fails with the file's name when a grammar is taken away.
+
 ## Audit items
 
 | Items            | Result                                                                                                                                                     | Shown by                                                          |
@@ -100,5 +112,5 @@ The engine is `packages/code-index`. What is Cognia's stayed in `sidecar/src/ser
 ## Open
 
 - **Linux and Windows.** The watcher's Linux path (one watch per directory) ran against a fake file system only; its real-event test runs on Linux.
-- **Distributions.** The npm layout was started from a staged directory and answered a search with the index in its own thread. The desktop bundle, the full Bun release and the Host archive were not built again after this change. The last two cannot be at present: they stage the native agent bridges, whose sources changed since `sidecar/native-agents/pins.json` was written.
+- **Installed packages.** The npm layout was started from a staged directory, not from an npm install. The signed Host archive and the Docker image were not built; the archive holds the same executable as the Bun release below.
 - **An agent's real use.** Whether Code Graph helps an agent is the evaluation of WP7.

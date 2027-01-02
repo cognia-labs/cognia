@@ -123,8 +123,9 @@ interface Traversal {
 | WP1                             | 已完成：`ddde8d462d`                                                                                                            |
 | WP3、WP4、WP5，及 CI32          | 已在原位置完成，结果见 [`docs/evidence/2026-12-29-code-index-corrections.md`](../evidence/2026-12-29-code-index-corrections.md) |
 | WP2：换成 `node:sqlite`         | 已完成：`a2bfb635d6`。`cli/package.json`、根工作区配置和根锁文件里剩下的 `better-sqlite3` 随搬迁删除                            |
-| WP2：搬到 `packages/code-index` | 已完成，在 WP3–WP5 之后做的，因为根目录的几个文件当时有别的改动在进行                                                           |
-| WP6–WP10                        | 未开始                                                                                                                          |
+| WP2：搬到 `packages/code-index` | 已完成：`610d57670f`。在 WP3–WP5 之后做的，因为根目录的几个文件当时有别的改动在进行                                             |
+| WP6                             | 成品验收已在 macOS 上完成，见实现证据。建仓库和发布等你同意                                                                     |
+| WP7–WP10                        | 未开始。WP7 要跑真实模型，开始前再问你                                                                                          |
 
 ### WP1　先修成品里的三个问题
 
