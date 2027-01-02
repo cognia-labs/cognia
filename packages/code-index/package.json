@@ -14,6 +14,21 @@
       "default": "./src/index.ts"
     }
   },
+  "files": [
+    "dist",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
   "dependencies": {
     "enhanced-resolve": "5.26.1",
     "get-tsconfig": "4.14.3",
@@ -26,8 +41,11 @@
   },
   "scripts": {
     "build": "tsup",
+    "prepack": "tsup --dts src/index.ts",
+    "postpack": "tsup",
     "test": "node --test \"src/**/*.test.ts\" \"bench/**/*.test.mjs\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "pack:test": "node scripts/pack-test.mjs"
   },
   "engines": {
     "node": ">=24.0.0"

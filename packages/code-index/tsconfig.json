@@ -20,7 +20,9 @@
     "noFallthroughCasesInSwitch": true,
     "noImplicitReturns": true,
     "forceConsistentCasingInFileNames": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    // tsup writes the type declarations with a `baseUrl` of its own.
+    "ignoreDeprecations": "6.0"
   },
   "include": ["src/**/*.ts", "bench/**/*.ts"]
 }

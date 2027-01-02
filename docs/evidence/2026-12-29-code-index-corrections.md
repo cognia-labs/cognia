@@ -85,6 +85,29 @@ Checked on 2027-01-02 on macOS arm64. Each host ran outside the repository and w
 
 The release probe answers `ok`, and fails with the file's name when a grammar is taken away.
 
+## The npm package
+
+`packages/code-index/scripts/pack-test.mjs` packs the package, installs the tarball in an empty project, checks the types of a program that uses it, and runs one that searches, follows callers, edits a file and closes the index. The tarball has 0.7 MB; installed with its dependencies it takes 16 MB.
+
+| Checked on 2027-01-02 | Node 26.15 | Node 24.24 | Bun 1.4.5 |
+| --------------------- | ---------- | ---------- | --------- |
+| macOS arm64           | passed     | passed     | passed    |
+| Linux arm64           | not run    | passed     | passed    |
+
+The package's own tests passed on Node 24 on both systems. On Linux they ran in a Debian container as an ordinary user, and include the watcher's real events.
+
+- **Memory.** On Node 24 the first build of the 272 files took 3.8 GB. V8 optimises functions that run a lot, and a grammar's lexer is one function of up to 190 kB. In a container host with 2 GB the process was killed. Grammars are now compiled once, without that step: the time to parse rises by a tenth, the whole build's does not change measurably.
+
+  | Peak memory of a first build | Before   | After  |
+  | ---------------------------- | -------- | ------ |
+  | Node 24.24                   | 3,807 MB | 361 MB |
+  | Node 26.15                   | 641 MB   | 359 MB |
+
+  Medians of 3 and 4 runs on macOS. Bun does not use V8 and did not change. A test reads V8's own list of what it compiled.
+
+- **A test that depended on time.** One test called a question off 20 ms after asking, before the thread had started on Node 24, and then waited for ever. It now waits for the thread.
+- **The licence.** pnpm adds the workspace's licence file to a package that has none. Until the package has its own, its tarball carries this repository's; the pack test refuses a package that is no longer private and lacks one.
+
 ## Audit items
 
 | Items            | Result                                                                                                                                                     | Shown by                                                          |
@@ -111,6 +134,6 @@ The release probe answers `ok`, and fails with the file's name when a grammar is
 
 ## Open
 
-- **Linux and Windows.** The watcher's Linux path (one watch per directory) ran against a fake file system only; its real-event test runs on Linux.
-- **Installed packages.** The npm layout was started from a staged directory, not from an npm install. The signed Host archive and the Docker image were not built; the archive holds the same executable as the Bun release below.
+- **Windows.** Nothing ran there.
+- **Installed packages.** The CLI's npm layout was started from a staged directory, not from an npm install. The signed Host archive and the Docker image were not built; the archive holds the same executable as the Bun release above.
 - **An agent's real use.** Whether Code Graph helps an agent is the evaluation of WP7.

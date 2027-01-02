@@ -118,14 +118,14 @@ interface Traversal {
 
 每个包单独评审、单独提交。
 
-| 工作包                          | 状态                                                                                                                            |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| WP1                             | 已完成：`ddde8d462d`                                                                                                            |
-| WP3、WP4、WP5，及 CI32          | 已在原位置完成，结果见 [`docs/evidence/2026-12-29-code-index-corrections.md`](../evidence/2026-12-29-code-index-corrections.md) |
-| WP2：换成 `node:sqlite`         | 已完成：`a2bfb635d6`。`cli/package.json`、根工作区配置和根锁文件里剩下的 `better-sqlite3` 随搬迁删除                            |
-| WP2：搬到 `packages/code-index` | 已完成：`610d57670f`。在 WP3–WP5 之后做的，因为根目录的几个文件当时有别的改动在进行                                             |
-| WP6                             | 成品验收已在 macOS 上完成，见实现证据。建仓库和发布等你同意                                                                     |
-| WP7–WP10                        | 未开始。WP7 要跑真实模型，开始前再问你                                                                                          |
+| 工作包                          | 状态                                                                                                                                         |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| WP1                             | 已完成：`ddde8d462d`                                                                                                                         |
+| WP3、WP4、WP5，及 CI32          | 已在原位置完成，结果见 [`docs/evidence/2026-12-29-code-index-corrections.md`](../evidence/2026-12-29-code-index-corrections.md)              |
+| WP2：换成 `node:sqlite`         | 已完成：`a2bfb635d6`。`cli/package.json`、根工作区配置和根锁文件里剩下的 `better-sqlite3` 随搬迁删除                                         |
+| WP2：搬到 `packages/code-index` | 已完成：`610d57670f`。在 WP3–WP5 之后做的，因为根目录的几个文件当时有别的改动在进行                                                          |
+| WP6                             | 第 1 步已在 macOS 上完成。包已能打包，并在空项目里安装使用（macOS 和 Linux，Node 24、26 和 Bun），见实现证据。建仓库、许可文件和发布等你同意 |
+| WP7–WP10                        | 未开始。WP7 要跑真实模型，开始前再问你                                                                                                       |
 
 ### WP1　先修成品里的三个问题
 
@@ -189,6 +189,8 @@ interface Traversal {
 1. 从成品验收四种发行物：npm CLI、Tauri、Bun 可执行文件、Headless Host。
 2. 建 `cognia-labs/cognia-code-index`，带上许可、MIT 声明、说明文档和更新日志。CI 只测试，覆盖 Node 24、26、Bun 以及 macOS、Linux、Windows。
 3. 你在本地发布 0.1，主仓改用固定的 npm 版本，删除 `packages/code-index`。
+
+发布前包里必须有自己的 `LICENSE`。没有的话，pnpm 会把仓库根目录的许可文件打进包里。`pack:test` 会检查这一点。
 
 ### WP7　评测默认值
 

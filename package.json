@@ -198,7 +198,7 @@
     "sdk:rust:test": "cargo test --locked -p cognia-plugin-runtime --features tauri-host",
     "sdk:scaffold:test": "node scripts/plugin/test-author-scaffold.mjs",
     "sdk:ts:build": "pnpm --dir packages/provider-types run build && pnpm --dir packages/plugin-sdk run build && pnpm --dir packages/agent run build",
-    "sdk:ts:pack:test": "pnpm --dir packages/plugin-sdk run pack:test && pnpm --dir packages/agent run pack:test",
+    "sdk:ts:pack:test": "pnpm --dir packages/plugin-sdk run pack:test && pnpm --dir packages/agent run pack:test && pnpm --dir packages/code-index run pack:test",
     "agent:packages:pack-test": "node scripts/build/pack-test-agent-package.mjs --all",
     "freeze:wasm-api": "node scripts/sync/freeze-wasm-api.mjs",
     "// 09 \u2500\u2500\u2500 Docs site & marketing website \u2500\u2500\u2500": "",
