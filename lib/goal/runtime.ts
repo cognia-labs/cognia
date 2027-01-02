@@ -121,7 +121,7 @@ export async function transitionPausedGoal(
   return db.transaction("rw", db.chatGoals, db.loops, db.syncTombstones, async () => {
     const current = await getGoal(goalId)
     if (current?.status !== "paused") return current
-    if (accepted !== undefined && !current.awaitingAcceptance) return current
+    if (Boolean(current.awaitingAcceptance) !== (accepted !== undefined)) return current
     if (seenGenerationId !== undefined && seenGenerationId !== current.generationId) return current
     if (!accepted && (await getActiveLoopForSession(current.sessionId))?.mode === "self_paced") {
       throw new GoalLoopConflict(current.sessionId)
@@ -276,10 +276,6 @@ class GoalRuntime {
    * pause, stop or new objective drops it, and the returned release does too.
    */
   guardTurnDeadline(goal: Goal, stopTurn: () => unknown, now: number = Date.now()): () => void {
-    this.deadlineGuards.get(goal.id)?.()
-    // Every driver passes here as its turn starts: the goal waits for nobody.
-    if (goal.awaitingInstruction)
-      void updateGoal(goal.id, { awaitingInstruction: false }).catch(() => undefined)
     let timer: ReturnType<typeof setTimeout> | undefined
     let released = false
     const release = () => {
@@ -314,8 +310,31 @@ class GoalRuntime {
       // A guard must not keep a headless or CLI process alive on its own.
       ;(timer as { unref?: () => void }).unref?.()
     }
-    arm(goalDeadlineAt(goal), now)
-    this.deadlineGuards.set(goal.id, release)
+    const start = (current: Goal, from: number) => {
+      if (released) return
+      this.deadlineGuards.get(current.id)?.()
+      arm(goalDeadlineAt(current), from)
+      this.deadlineGuards.set(current.id, release)
+    }
+    if (goal.awaitingInstruction) {
+      const db = getDb()
+      void db
+        .transaction("rw", db.chatGoals, db.syncTombstones, async () => {
+          const current = await db.chatGoals.get(goal.id)
+          if (!current || current.status !== "active" || current.generationId !== goal.generationId)
+            return
+          if (current.awaitingInstruction) await updateGoal(goal.id, { awaitingInstruction: false })
+          return current
+        })
+        .then((current) => {
+          if (current && (current.awaitingInstruction || !this.deadlineGuards.has(goal.id))) {
+            start(current, Date.now())
+          }
+        })
+        .catch(() => undefined)
+    } else {
+      start(goal, now)
+    }
     return release
   }
 
@@ -609,6 +628,12 @@ class GoalRuntime {
         turnsUsed: 0,
         tokensUsed: 0,
         judgeFailureCount: 0,
+        ...(input.origin === "interactive" &&
+        status === "active" &&
+        !platformBinding &&
+        !input.schedule
+          ? { awaitingInstruction: true }
+          : {}),
         config,
         generationId: crypto.randomUUID(),
         ...(cause ? { cause } : {}),
@@ -683,17 +708,20 @@ class GoalRuntime {
   /**
    * Transition an active goal to `paused`. Rotates generationId and fires
    * the abort controller for any in-flight turn driver. No-op when the
-   * goal is already paused or terminal.
+   * goal is already paused or terminal. A turn passing its generation
+   * receives null unless it performed the transition itself.
    */
-  async pauseGoal(goalId: string): Promise<Goal | null> {
+  async pauseGoal(goalId: string, generationId?: string): Promise<Goal | null> {
     const { goal, changed } = await transitionOpenGoal(goalId, (current) =>
-      current.status === "active"
+      current.status === "active" &&
+      (generationId === undefined || current.generationId === generationId)
         ? {
             patch: { status: "paused", generationId: crypto.randomUUID() },
             event: { kind: "user_paused" },
           }
         : undefined
     )
+    if (!changed && generationId !== undefined) return null
     if (changed && goal) this.notifyTransition(goal)
     return goal
   }
@@ -706,7 +734,7 @@ class GoalRuntime {
   async resumeGoal(goalId: string): Promise<Goal | null> {
     const current = await transitionPausedGoal(goalId)
     if (!current) return null
-    if (current.status !== "paused") return current
+    if (current.status !== "paused" || current.awaitingAcceptance) return current
     await appendGoalEvent({
       goalId,
       kind: "user_resumed",
@@ -920,11 +948,8 @@ async function emitGoalStatus(goal: Goal | null): Promise<void> {
   if (!goal) return
   if (!isTauri()) return
   try {
-    const moduleId = "@tauri-apps/api/event"
-    const mod = (await import(/* webpackIgnore: true */ moduleId)) as {
-      emit: (event: string, payload: unknown) => Promise<void>
-    }
-    await mod.emit("goal://status", {
+    const { emitLocalEvent } = await import("@/lib/tauri/transport-tauri")
+    await emitLocalEvent("goal://status", {
       goalId: goal.id,
       sessionId: goal.sessionId,
       status: goal.status,

@@ -150,11 +150,13 @@ describe("evaluateGoal — judge customization (ADR-0019 Phase 2)", () => {
 describe("evaluateGoal — parse_error fail-OPEN", () => {
   it("fails closed before the judge provider call when assembled text contains PII", async () => {
     const complete = jest.fn()
+    const firer = jest.fn(async () => null)
     const result = await evaluateGoal({
       system: GOAL_JUDGE_PROMPT.defaultBody,
       goal: buildGoal(),
       lastResponse: "Contact jane@example.com",
       client: mockClient(complete),
+      firer,
     })
 
     expect(result).toEqual({
@@ -162,6 +164,7 @@ describe("evaluateGoal — parse_error fail-OPEN", () => {
       raw: "",
       error: "judge blocked by PII gate",
     })
+    expect(firer).not.toHaveBeenCalled()
     expect(complete).not.toHaveBeenCalled()
   })
 
@@ -258,6 +261,25 @@ describe("evaluateGoal — abort", () => {
     })
     expect(result.kind).toBe("aborted")
     expect(complete).not.toHaveBeenCalled()
+  })
+
+  it("passes cancellation through to the in-flight provider request", async () => {
+    const ac = new AbortController()
+    const complete = jest.fn().mockImplementation((_text, options) => {
+      ac.abort()
+      return options?.abortSignal?.aborted
+        ? Promise.reject(new Error("provider aborted"))
+        : Promise.resolve('{"done":true,"reason":"late"}')
+    })
+    const result = await evaluateGoal({
+      system: GOAL_JUDGE_PROMPT.defaultBody,
+      goal: buildGoal(),
+      lastResponse: "x",
+      client: mockClient(complete),
+      signal: ac.signal,
+    })
+    expect(complete.mock.calls[0][1].abortSignal).toBe(ac.signal)
+    expect(result.kind).toBe("aborted")
   })
 
   it("returns aborted when the signal fires during the LLM call", async () => {

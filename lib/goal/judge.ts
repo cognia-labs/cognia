@@ -125,11 +125,15 @@ export async function evaluateGoal(input: EvaluateGoalInput): Promise<JudgeResul
 
   const userPrompt = renderJudgeUserPrompt(goal, lastResponse)
   const baseSystem = system
+  if (!hasNoLeakingPii(userPrompt)) {
+    return { kind: "parse_error", raw: "", error: "judge blocked by PII gate" }
+  }
 
   // Bracket the judge LLM call with lifecycle hooks (ADR-0040 follow-up): a
   // blocking UserPromptSubmit hook denies the judge call (routed through the
   // turn driver's fail-open path); observational hooks may inject context.
   const pre = await firePreCallHooks(firer, hookCtx, userPrompt, { phase: "goal-judge" })
+  if (signal?.aborted) return { kind: "aborted" }
   if (pre.block) {
     return { kind: "parse_error", raw: "", error: `judge blocked by hook: ${pre.block}` }
   }
@@ -137,7 +141,7 @@ export async function evaluateGoal(input: EvaluateGoalInput): Promise<JudgeResul
     ? `${baseSystem}\n\n${pre.additionalContext}`
     : baseSystem
 
-  if (!hasNoLeakingPii(userPrompt) || !hasNoLeakingPii(effectiveSystem)) {
+  if (!hasNoLeakingPii(effectiveSystem)) {
     const error = "judge blocked by PII gate"
     void firePostCallHooks(firer, hookCtx, { success: false, error })
     return { kind: "parse_error", raw: "", error }
@@ -147,6 +151,7 @@ export async function evaluateGoal(input: EvaluateGoalInput): Promise<JudgeResul
   try {
     raw = await client.complete(userPrompt, {
       system: effectiveSystem,
+      abortSignal: signal,
       maxTokens: maxTokens ?? goal.config.judgeMaxTokens ?? 200,
       // Judge wants determinism — paraphrasing the same agent reply
       // shouldn't flip the verdict, otherwise we'd spuriously continue

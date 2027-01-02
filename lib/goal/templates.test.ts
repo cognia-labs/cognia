@@ -35,7 +35,12 @@ afterAll(dbFixture.dispose)
 describe("createGoalFromTemplate", () => {
   it("creates an active goal from the template objective + config overrides", async () => {
     await upsertGoalTemplate(tpl({ id: "t1" }))
-    const goal = await createGoalFromTemplate({ templateId: "t1", sessionId: "ses_x" })
+    const goal = await createGoalFromTemplate({
+      templateId: "t1",
+      sessionId: "ses_x",
+      origin: "interactive",
+    })
+    expect(goal.awaitingInstruction).toBe(true)
     expect(goal.rawObjective).toBe("review the PR")
     expect(goal.config.maxTurns).toBe(30)
     expect(goal.status).toBe("active")

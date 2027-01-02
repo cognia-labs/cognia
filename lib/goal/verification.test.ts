@@ -2,13 +2,14 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { createGoal, getGoal } from "@/lib/db/goals"
+import { createGoal, getGoal, listGoalEvents, updateGoal } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
 import type { Goal, GoalConfig } from "@cognia/plugin-contract/types/goal"
 import type { ExecuteDeployedWorkflowResult } from "@/lib/workflow/runtime/execution-authority"
 import {
   GOAL_VERIFICATION_INPUT_SCHEMA,
   GOAL_VERIFICATION_OUTPUT_SCHEMA,
+  disableGoalVerification,
   isGoalVerificationWorkflowVersion,
   reconcilePendingGoalVerifications,
   verifyGoalCompletion,
@@ -67,6 +68,95 @@ function executionResult(output: unknown): ExecuteDeployedWorkflowResult {
 }
 
 const restoreDb = setupDbTestFixture({ seeded: false })
+
+it("removes the verifier but preserves the pending acceptance decision", async () => {
+  const goal = await seedGoal()
+  await verifyGoalCompletion(
+    { goalId: goal.id, candidateSummary: "ready", capturedGenerationId: goal.generationId },
+    { execute: async () => executionResult({ passed: true, summary: "Checked" }) }
+  )
+  const passed = (await getGoal(goal.id))!.verification!
+  expect(passed.status).toBe("passed")
+  await updateGoal(goal.id, { status: "paused", awaitingAcceptance: true })
+  const after = await disableGoalVerification(goal.id)
+  expect(after).toMatchObject({
+    status: "paused",
+    awaitingAcceptance: true,
+    generationId: goal.generationId,
+  })
+  expect(after?.awaitingInstruction).not.toBe(true)
+  expect(after?.verification).toEqual({
+    ...passed,
+    status: "disabled",
+    updatedAt: expect.any(Number),
+  })
+  expect(
+    (await listGoalEvents(goal.id)).filter((event) => event.kind === "verification_disabled")
+  ).toHaveLength(1)
+  expect(after?.config.verificationWorkflow).toBeUndefined()
+  expect(await getGoal(goal.id)).toEqual(after)
+})
+
+it.each([
+  { status: "completed" as const, awaitingAcceptance: false },
+  { status: "stopped" as const, awaitingAcceptance: false },
+])("cannot resume or re-arm a protected goal by removing a verifier, %j", async (state) => {
+  const goal = await seedGoal()
+  await updateGoal(goal.id, state)
+  const after = await disableGoalVerification(goal.id)
+  expect(after).toMatchObject({ ...state, generationId: goal.generationId })
+  expect(await getGoal(goal.id)).toEqual(after)
+  expect((await listGoalEvents(goal.id)).map((event) => event.kind)).not.toContain(
+    "verification_disabled"
+  )
+})
+
+it("arms a fresh instruction when the verifier is removed from a failed review", async () => {
+  const goal = await seedGoal()
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await verifyGoalCompletion(
+      {
+        goalId: goal.id,
+        candidateSummary: `candidate ${attempt}`,
+        capturedGenerationId: goal.generationId,
+      },
+      { execute: async () => executionResult({ passed: false, summary: "Incomplete" }) }
+    )
+  }
+  const before = await getGoal(goal.id)
+  expect(before).toMatchObject({
+    status: "paused",
+    verification: { status: "failed", failureCount: 3 },
+  })
+  const after = await disableGoalVerification(goal.id)
+  expect(after).toMatchObject({ status: "active", awaitingInstruction: true })
+  expect(after?.config.verificationWorkflow).toBeUndefined()
+  expect(after?.generationId).not.toBe(goal.generationId)
+  expect(after?.verification).toEqual({
+    ...before?.verification,
+    status: "disabled",
+    generationId: after?.generationId,
+    updatedAt: expect.any(Number),
+  })
+  expect(
+    (await listGoalEvents(goal.id)).filter((event) => event.kind === "verification_disabled")
+  ).toHaveLength(1)
+})
+
+it("refuses to start a second driver when a self-paced loop now owns the conversation", async () => {
+  const goal = await seedGoal()
+  await updateGoal(goal.id, { status: "paused" })
+  await getDb().loops.put({
+    id: "loop",
+    sessionId: goal.sessionId,
+    mode: "self_paced",
+    status: "active",
+  } as never)
+  await expect(disableGoalVerification(goal.id)).rejects.toMatchObject({ name: "GoalLoopConflict" })
+  expect(await getGoal(goal.id)).toMatchObject({ status: "paused", config: goal.config })
+  expect(await listGoalEvents(goal.id)).toHaveLength(0)
+})
+
 beforeEach(async () => {
   await restoreDb()
   mockExecuteDeployedWorkflow.mockReset()

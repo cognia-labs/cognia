@@ -58,6 +58,7 @@ describe("useGoalCreate — on this host", () => {
     )
     expect(createGoalMock).toHaveBeenCalledWith({
       sessionId: "s1",
+      origin: "interactive",
       rawObjective: "ship it",
       appSettings: SETTINGS,
     })
@@ -72,6 +73,7 @@ describe("useGoalCreate — on this host", () => {
     expect(fromTemplateMock).toHaveBeenCalledWith({
       templateId: "tpl1",
       sessionId: "s1",
+      origin: "interactive",
       appSettings: null,
     })
     expect(createGoalMock).not.toHaveBeenCalled()

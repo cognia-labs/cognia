@@ -141,6 +141,23 @@ describe("handleTurnComplete — turn delta persistence", () => {
     expect(updated?.tokensUsed).toBe(600)
   })
 
+  it("consumes the instruction when its reply beats dispatch acknowledgement", async () => {
+    await createGoal({ ...buildGoal({ id: "g1" }), awaitingInstruction: true })
+    const out = await handleTurnComplete({
+      goalId: "g1",
+      lastResponse: "made progress",
+      tokensDelta: 72,
+      judgeClient: mockClient(() => '{"done": false, "reason": "more to do"}'),
+      capturedGenerationId: "gen-1",
+    })
+    expect(out.kind).toBe("continue")
+    expect(await getGoal("g1")).toMatchObject({
+      awaitingInstruction: false,
+      turnsUsed: 1,
+      tokensUsed: 72,
+    })
+  })
+
   it("appends a turn_completed event", async () => {
     await createGoal(buildGoal({ id: "g1" }))
     await handleTurnComplete({
@@ -260,6 +277,7 @@ describe("handleTurnComplete — exit paths", () => {
     if (out.kind !== "exit") return
     expect(out.resultingStatus).toBe("paused")
     expect(out.reason).toContain("awaiting acceptance")
+    expect(out).toMatchObject({ awaitingAcceptance: true })
     const goal = await getGoal("g1")
     expect(goal?.status).toBe("paused")
     expect(goal?.awaitingAcceptance).toBe(true)

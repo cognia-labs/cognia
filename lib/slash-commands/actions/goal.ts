@@ -111,6 +111,7 @@ const localGoalHost: GoalCommandHost = {
   createGoal: (input) =>
     getGoalRuntime().createGoal({
       ...input,
+      origin: "interactive",
       appSettings: useSettingsStore.getState().settings ?? null,
     }),
   pauseGoal: (goalId) => getGoalRuntime().pauseGoal(goalId),
@@ -310,6 +311,7 @@ async function commandResume(
 ): Promise<GoalCommandResult> {
   const goal = await host.getOpenGoal(ctx.activeSessionId!)
   if (!goal) return { system: t("commands.noGoalToResume") }
+  if (goal.awaitingAcceptance) return { system: t("acceptance.description") }
   if (goal.status === "active") {
     return { system: t("commands.alreadyActive") }
   }
@@ -318,7 +320,12 @@ async function commandResume(
   }
   const refusal = await controlRefusal(host, t)
   if (refusal) return refusal
-  await host.resumeGoal(goal.id)
+  const resumed = await host.resumeGoal(goal.id)
+  if (!resumed) return { system: t("commands.noGoalToResume") }
+  if (resumed.awaitingAcceptance) return { system: t("acceptance.description") }
+  if (resumed.status !== "active") {
+    return { system: t("commands.cannotResume", { status: statusLabel(t, resumed.status) }) }
+  }
   return { system: t("commands.resumed") }
 }
 

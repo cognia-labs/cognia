@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getGoal, updateGoal } from "@/lib/db/goals"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
@@ -287,6 +288,22 @@ describe("GoalSettingsTab", () => {
     })
     return (await getGoalRuntime().listGoalsBySession("ses_a"))[0]!
   }
+
+  it("explains that a pending verdict survives verifier removal", async () => {
+    const user = userEvent.setup()
+    const fresh = await goalWithVerifier()
+    await updateGoal(fresh.id, { status: "paused", awaitingAcceptance: true })
+    render(<GoalSettingsTab goal={(await getGoal(fresh.id))!} />)
+    await user.click(screen.getByTestId("clear-verifier"))
+    await user.click(screen.getByTestId("goal-config-save"))
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("stays paused")
+    await user.click(screen.getByRole("button", { name: "Remove verifier" }))
+    await waitFor(async () => {
+      const updated = await getGoal(fresh.id)
+      expect(updated?.config.verificationWorkflow).toBeUndefined()
+      expect(updated).toMatchObject({ status: "paused", awaitingAcceptance: true })
+    })
+  })
 
   it("asks in a dialog (not window.confirm) before removing a verifier, then resumes active", async () => {
     const user = userEvent.setup()

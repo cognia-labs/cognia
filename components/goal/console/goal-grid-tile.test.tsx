@@ -137,7 +137,7 @@ describe("GoalGridTile", () => {
     expect(screen.queryByTestId("goal-control-bar-goal_1")).not.toBeInTheDocument()
     await user.click(screen.getByTestId("goal-acceptance-request-changes"))
     await waitFor(() =>
-      expect(resolveGoalAcceptance as jest.Mock).toHaveBeenCalledWith("goal_1", false)
+      expect(resolveGoalAcceptance as jest.Mock).toHaveBeenCalledWith("goal_1", false, "gen-1")
     )
   })
 

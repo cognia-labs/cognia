@@ -172,7 +172,7 @@ describe("GoalDetailPanel", () => {
     expect(banner).toHaveTextContent("Awaiting your acceptance")
     expect(screen.getByTestId("goal-status-chip")).toHaveTextContent("awaiting acceptance")
     await user.click(within(banner).getByRole("button", { name: "Accept" }))
-    await waitFor(() => expect(resolveGoalAcceptanceMock).toHaveBeenCalledWith("g1", true))
+    await waitFor(() => expect(resolveGoalAcceptanceMock).toHaveBeenCalledWith("g1", true, "gen-1"))
 
     await act(async () => {
       await updateGoal("g1", { awaitingAcceptance: false })

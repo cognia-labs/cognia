@@ -158,7 +158,7 @@ describe("GoalListRow", () => {
     expect(screen.queryByTestId("goal-control-resume")).not.toBeInTheDocument()
     expect(screen.queryByTestId("goal-control-stop")).not.toBeInTheDocument()
     await user.click(screen.getByTestId("goal-acceptance-accept"))
-    await waitFor(() => expect(resolveAcceptanceMock).toHaveBeenCalledWith("goal_1", true))
+    await waitFor(() => expect(resolveAcceptanceMock).toHaveBeenCalledWith("goal_1", true, "gen-1"))
     expect(props.onSelect).not.toHaveBeenCalled()
   })
 

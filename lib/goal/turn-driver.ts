@@ -1,10 +1,9 @@
 /**
- * Turn driver for the `/goal` subsystem (ADR-0013).
+ * Turn driver for the `/goal` subsystem (ADR-0019).
  *
- * Pure orchestrator — no IPC, no store mutations, no React. Given a
- * snapshot of the just-completed turn, it:
+ * Given a snapshot of the just-completed turn, the driver
  *
- *   1. Persists the turn delta (turnsUsed + tokensUsed) via `updateGoal`.
+ *   1. Records the turn and its usage in the active goal's generation.
  *   2. Appends a `turn_completed` event to the audit trail.
  *   3. Evaluates the seven exit conditions (`exit-conditions.ts`).
  *      - If one fires, transitions the goal status, logs the exit, and
@@ -19,10 +18,8 @@
  *        - `kind: "aborted"` → return `{ kind: "aborted" }` (caller may
  *          have paused/stopped; do nothing).
  *
- * The decision is returned, not enacted. The chat hook is the only place
- * that owns `sendPrompt(...)`; turn-driver returns the continuation text
- * and lets the hook dispatch it. That keeps every code path in this file
- * deterministic and unit-testable without IPC mocks.
+ * The driver persists the decision. Its caller owns dispatch of any
+ * continuation, including the final check that the generation still matches.
  *
  * **generationId guard:** every step that mutates the goal row first
  * reads it back and confirms the generation hasn't rotated. If it has —
@@ -119,6 +116,7 @@ export type TurnCompleteOutcome =
       exit: ExitReason
       resultingStatus: GoalStatus
       reason: string
+      awaitingAcceptance?: true
     }
   | { kind: "continue"; userMessage: string }
 
@@ -163,33 +161,38 @@ async function driveTurnComplete(input: TurnCompleteInput): Promise<TurnComplete
     return { kind: "aborted" }
   }
 
-  // Step 1 — record the turn delta on the row + audit trail.
-  const newTurnsUsed = goal.turnsUsed + 1
-  const newTokensUsed = goal.tokensUsed + Math.max(0, tokensDelta)
-  await updateGoal(goalId, {
-    turnsUsed: newTurnsUsed,
-    tokensUsed: newTokensUsed,
+  // A terminal frame can arrive before dispatch acknowledges the instruction.
+  const recorded = await transitionOpenGoal(goalId, (current) => {
+    if (
+      current.generationId !== input.capturedGenerationId ||
+      current.status !== "active" ||
+      signal?.aborted
+    )
+      return
+    const turnNumber = current.turnsUsed + 1
+    const delta = Math.max(0, tokensDelta)
+    return {
+      patch: {
+        status: "active",
+        turnsUsed: turnNumber,
+        tokensUsed: current.tokensUsed + delta,
+        ...(current.awaitingInstruction ? { awaitingInstruction: false } : {}),
+      },
+      event: { kind: "turn_completed", turnNumber, tokensDelta: delta, modelMessageId },
+    }
   })
-  await appendGoalEvent({
-    goalId,
-    kind: "turn_completed",
-    payload: {
-      kind: "turn_completed",
-      turnNumber: newTurnsUsed,
-      tokensDelta: Math.max(0, tokensDelta),
-      modelMessageId,
-    },
-  })
-  void getPluginEventHooks().dispatchGoalProgress({
-    ...toGoalHookPayload(goal),
-    turnsUsed: newTurnsUsed,
-    tokensUsed: newTokensUsed,
-  })
+  if (!recorded.changed || !recorded.goal) {
+    return signal?.aborted
+      ? { kind: "aborted" }
+      : { kind: "stale", reason: "goal changed before turn persistence" }
+  }
+  const newTurnsUsed = recorded.goal.turnsUsed
+  void getPluginEventHooks().dispatchGoalProgress(toGoalHookPayload(recorded.goal))
 
   // Re-read the row with the updated counters in place. This is the
   // snapshot the exit evaluator and judge work against.
-  goal = (await getGoal(goalId)) as Goal
-  if (goal.generationId !== input.capturedGenerationId) {
+  goal = await getGoal(goalId)
+  if (goal?.generationId !== input.capturedGenerationId || goal.status !== "active") {
     return { kind: "stale", reason: "generationId rotated after persist" }
   }
 
@@ -477,6 +480,7 @@ async function commitExit(
     kind: "exit",
     exit: decision.exit,
     resultingStatus: goal.status,
+    ...(goal.awaitingAcceptance ? { awaitingAcceptance: true as const } : {}),
     reason: goal.awaitingAcceptance ? `${decision.reason} (awaiting acceptance)` : decision.reason,
   }
 }

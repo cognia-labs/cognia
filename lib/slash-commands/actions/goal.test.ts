@@ -10,6 +10,7 @@ import enEstimate from "@/i18n/messages/en/runEstimate.json"
 import zhEstimate from "@/i18n/messages/zh-CN/runEstimate.json"
 import type { SlashContext } from "../builtin"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getGoal, updateGoal } from "@/lib/db/goals"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
 import type { GoalEventKind } from "@cognia/plugin-contract/types/goal"
@@ -142,6 +143,7 @@ describe("dispatchGoalSubcommand — create", () => {
     const goal = await getGoalRuntime().getActiveGoalForSession("ses_a")
     expect(goal).toBeDefined()
     expect(goal?.rawObjective).toBe("write a haiku about winter")
+    expect(goal?.awaitingInstruction).toBe(true)
   })
 
   it("supports the explicit `/goal create <text>` form", async () => {
@@ -208,6 +210,14 @@ describe("dispatchGoalSubcommand — pause / resume / stop", () => {
     await getGoalRuntime().pauseGoal(g.id)
     const out = await dispatchGoalSubcommand(ctx({ args: "pause" }))
     expect(out?.system).toMatch(/already paused/)
+  })
+
+  it("explains the pending verdict instead of reporting a successful resume", async () => {
+    const goal = await getGoalRuntime().createGoal({ sessionId: "ses_a", rawObjective: "x" })
+    await updateGoal(goal.id, { status: "paused", awaitingAcceptance: true })
+    const out = await dispatchGoalSubcommand(ctx({ args: "resume" }))
+    expect(out?.system).toContain("Accept to complete the goal")
+    expect(await getGoal(goal.id)).toMatchObject({ status: "paused", awaitingAcceptance: true })
   })
 
   it("resume: paused → active", async () => {
@@ -521,6 +531,19 @@ describe("dispatchGoalSubcommand — on a paired phone", () => {
 
   beforeEach(() => {
     isNativeMobileMock.mockReturnValue(true)
+  })
+
+  it.each([
+    [null, "No goal to resume"],
+    [{ ...DESKTOP_GOAL, status: "stopped" }, "Cannot resume"],
+    [{ ...DESKTOP_GOAL, status: "paused", awaitingAcceptance: true }, "Accept to complete"],
+    [DESKTOP_GOAL, "Goal resumed"],
+  ] as const)("reports the desktop's actual resume result %j", async (goal, message) => {
+    const paused = { ...DESKTOP_GOAL, status: "paused" }
+    desktop({ goal_status: { goals: [paused] }, goal_resume: { goal } })
+    const out = await dispatchGoalSubcommand(ctx({ args: "resume" }))
+    expect(commandsCalled()).toEqual(["goal_status", "companion_can_control", "goal_resume"])
+    expect(out?.system).toContain(message)
   })
 
   it("status reads the desktop's open goal, never this device's mirror", async () => {

@@ -5,6 +5,13 @@ import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { listGoalEvents, updateGoal } from "@/lib/db/goals"
 import { whileScheduled } from "@/lib/scheduler/run-cause"
+import { isTauri } from "@/lib/platform/detect"
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isTauri: jest.fn(() => false),
+}))
+const emit = jest.fn()
+jest.mock("@tauri-apps/api/event", () => ({ emit: (...args: unknown[]) => emit(...args) }))
 const onGoalTerminalMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("./completion-linkage", () => ({
   onGoalTerminal: (...a: unknown[]) => onGoalTerminalMock(...a),
@@ -271,7 +278,60 @@ describe("GoalRuntime — the end of a background run", () => {
 })
 
 describe("GoalRuntime — a resumed goal waits for the person's message", () => {
-  it("until a turn starts", async () => {
+  async function readAfterGuard(id: string) {
+    const db = getDb()
+    return db.transaction("rw", db.chatGoals, () => db.chatGoals.get(id))
+  }
+
+  it.each(["interactive", "scheduler", "plugin", "workflow", "remote"] as const)(
+    "only arms a local instruction for an interactive goal, origin %s",
+    async (origin) => {
+      const goal = await getGoalRuntime().createGoal({
+        sessionId: "s",
+        origin,
+        rawObjective: "review",
+      })
+      expect(Boolean(goal.awaitingInstruction)).toBe(origin === "interactive")
+      expect(Boolean((await getDb().chatGoals.get(goal.id))?.awaitingInstruction)).toBe(
+        origin === "interactive"
+      )
+    }
+  )
+
+  it("keeps a pending verdict paused when an ordinary resume arrives", async () => {
+    const rt = getGoalRuntime()
+    const goal = await rt.createGoal({ sessionId: "s", rawObjective: "review" })
+    await updateGoal(goal.id, { status: "paused", awaitingAcceptance: true })
+    const result = await rt.resumeGoal(goal.id)
+    expect(result).toMatchObject({
+      status: "paused",
+      awaitingAcceptance: true,
+      generationId: goal.generationId,
+    })
+    expect((await getDb().chatGoals.get(goal.id))?.status).toBe("paused")
+    expect((await listGoalEvents(goal.id)).map((event) => event.kind)).not.toContain("user_resumed")
+  })
+
+  it("keeps the new instruction pending when a turn from a previous resume finally starts", async () => {
+    const rt = getGoalRuntime()
+    const goal = await rt.createGoal({ sessionId: "s", rawObjective: "review" })
+    await rt.pauseGoal(goal.id)
+    const earlier = (await rt.resumeGoal(goal.id))!
+    await rt.pauseGoal(goal.id)
+    const current = (await rt.resumeGoal(goal.id))!
+    expect(earlier.generationId).not.toBe(current.generationId)
+    const release = rt.guardTurnDeadline(earlier, () => undefined)
+    try {
+      expect(await readAfterGuard(goal.id)).toMatchObject({
+        generationId: current.generationId,
+        awaitingInstruction: true,
+      })
+    } finally {
+      release()
+    }
+  })
+
+  it("clears the instruction marker when the resumed turn starts", async () => {
     const rt = getGoalRuntime()
     const goal = await rt.createGoal({ sessionId: "s", rawObjective: "x" })
     expect(goal.awaitingInstruction).toBeUndefined()
@@ -279,9 +339,11 @@ describe("GoalRuntime — a resumed goal waits for the person's message", () => 
     const resumed = (await rt.resumeGoal(goal.id))!
     expect(resumed.awaitingInstruction).toBe(true)
     const release = rt.guardTurnDeadline(resumed, () => undefined)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    release()
-    expect((await getDb().chatGoals.get(goal.id))?.awaitingInstruction).toBe(false)
+    try {
+      expect((await readAfterGuard(goal.id))?.awaitingInstruction).toBe(false)
+    } finally {
+      release()
+    }
   })
 })
 
@@ -547,6 +609,23 @@ describe("GoalRuntime.createGoal — IM guardrail", () => {
 })
 
 describe("GoalRuntime — pause/resume/stop transitions", () => {
+  it("publishes a desktop status transition without sharing the goal text", async () => {
+    const rt = getGoalRuntime()
+    const goal = await rt.createGoal({ sessionId: "ses_a", rawObjective: "private objective" })
+    jest.mocked(isTauri).mockReturnValue(true)
+    try {
+      await rt.pauseGoal(goal.id)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(emit).toHaveBeenCalledWith("goal://status", {
+        sessionId: "ses_a",
+        goalId: goal.id,
+        status: "paused",
+      })
+    } finally {
+      jest.mocked(isTauri).mockReturnValue(false)
+    }
+  })
+
   it("pauseGoal: active → paused, rotates generationId, logs event", async () => {
     const rt = getGoalRuntime()
     const g = await rt.createGoal({ sessionId: "ses_a", rawObjective: "x" })
@@ -555,6 +634,30 @@ describe("GoalRuntime — pause/resume/stop transitions", () => {
     expect(paused?.generationId).not.toBe(g.generationId)
     const events = await listGoalEvents(g.id)
     expect(events.some((e) => e.kind === "user_paused")).toBe(true)
+  })
+
+  it("ignores a missing judge from before a pause and resume", async () => {
+    const rt = getGoalRuntime()
+    const original = await rt.createGoal({ sessionId: "ses_a", rawObjective: "x" })
+    await rt.pauseGoal(original.id)
+    const resumed = await rt.resumeGoal(original.id)
+    expect(resumed?.status).toBe("active")
+    const controller = new AbortController()
+    const unregister = rt.registerAbortController(original.id, controller)
+    try {
+      expect(await rt.pauseGoal(original.id, original.generationId)).toBeNull()
+      expect(controller.signal.aborted).toBe(false)
+      expect(await rt.getActiveGoalForSession("ses_a")).toMatchObject({
+        status: "active",
+        generationId: resumed?.generationId,
+      })
+      const events = await listGoalEvents(original.id)
+      expect(events.filter((event) => event.kind === "user_paused")).toHaveLength(1)
+      expect((await rt.pauseGoal(original.id, resumed!.generationId))?.status).toBe("paused")
+      expect(controller.signal.aborted).toBe(true)
+    } finally {
+      unregister()
+    }
   })
 
   it("pauseGoal is a no-op when status is not active", async () => {
@@ -775,6 +878,29 @@ describe("GoalRuntime — wall-clock deadline (F21)", () => {
     const { getGoal } = await import("@/lib/db/goals")
     return getGoal(id)
   }
+
+  it("covers a pending judge when the reply consumed the instruction before the start acknowledgement", async () => {
+    const rt = getGoalRuntime()
+    const goal = await rt.createGoal({
+      sessionId: "s",
+      rawObjective: "review",
+      config: { timeoutMs: 1 },
+      origin: "interactive",
+    })
+    expect(goal.awaitingInstruction).toBe(true)
+    await updateGoal(goal.id, { turnsUsed: 1, awaitingInstruction: false })
+    const judge = new AbortController()
+    const unregister = rt.registerAbortController(goal.id, judge)
+    const release = rt.guardTurnDeadline(goal, () => undefined)
+    try {
+      await settle(150)
+      expect(judge.signal.aborted).toBe(true)
+      expect((await getDb().chatGoals.get(goal.id))?.status).toBe("timed_out")
+    } finally {
+      unregister()
+      release()
+    }
+  })
 
   it("ends an active goal as timed_out at its deadline and stops the running turn", async () => {
     const rt = getGoalRuntime()

@@ -3,6 +3,8 @@ import { hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
 
 import { appendGoalEvent, getGoal, transitionOpenGoal, updateGoal } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
+import { getActiveLoopForSession } from "@/lib/db/loops"
+import { GoalLoopConflict } from "./runtime"
 import { executeDeployedWorkflow } from "@/lib/workflow/runtime/execution-authority"
 import { createPublishedWorkflowDependencyBinding } from "@/lib/workflow/runtime/execution-authority"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
@@ -357,26 +359,38 @@ export async function verifyGoalCompletion(
 }
 
 export async function disableGoalVerification(goalId: string): Promise<Goal | null> {
-  const goal = await getGoal(goalId)
-  if (!goal) return null
-  const config = { ...goal.config, verificationWorkflow: undefined }
-  const generationId = crypto.randomUUID()
-  await updateGoal(goalId, {
-    config,
-    status: "active",
-    generationId,
-    awaitingAcceptance: false,
-    awaitingInstruction: true,
-    verification: goal.verification
-      ? { ...goal.verification, status: "disabled", generationId, updatedAt: Date.now() }
-      : undefined,
-  })
-  await appendGoalEvent({
-    goalId,
-    kind: "verification_disabled",
-    payload: { kind: "verification_disabled" },
-  })
-  return (await getGoal(goalId)) ?? null
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    [db.chatGoals, db.chatGoalEvents, db.syncTombstones, db.loops],
+    async () => {
+      const before = await getGoal(goalId)
+      if (
+        before?.status === "paused" &&
+        before.config.verificationWorkflow &&
+        !before.awaitingAcceptance &&
+        (await getActiveLoopForSession(before.sessionId))?.mode === "self_paced"
+      )
+        throw new GoalLoopConflict(before.sessionId)
+      const { goal } = await transitionOpenGoal(goalId, (current) => {
+        if (!current.config.verificationWorkflow) return
+        const generationId = current.awaitingAcceptance ? current.generationId : crypto.randomUUID()
+        return {
+          patch: {
+            config: { ...current.config, verificationWorkflow: undefined },
+            status: current.awaitingAcceptance ? "paused" : "active",
+            generationId,
+            awaitingInstruction: !current.awaitingAcceptance,
+            verification: current.verification
+              ? { ...current.verification, status: "disabled", generationId, updatedAt: Date.now() }
+              : undefined,
+          },
+          event: { kind: "verification_disabled" },
+        }
+      })
+      return goal
+    }
+  )
 }
 
 export function goalVerificationFeedback(result: GoalVerificationResultV1): string {

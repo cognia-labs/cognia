@@ -58,11 +58,13 @@ export function useGoalCreate(): GoalCreate {
           await createGoalFromTemplate({
             templateId: input.templateId,
             sessionId: input.sessionId,
+            origin: "interactive",
             appSettings: input.appSettings,
           })
         } else {
           await getGoalRuntime().createGoal({
             sessionId: input.sessionId,
+            origin: "interactive",
             rawObjective: input.rawObjective,
             appSettings: input.appSettings,
           })

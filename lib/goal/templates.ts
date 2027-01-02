@@ -46,12 +46,14 @@ export async function resolveGoalTemplate(
 export async function createGoalFromTemplate(input: {
   templateId: string
   sessionId: string
+  origin?: "interactive" | "workflow"
   characterId?: string
   appSettings?: AppSettings | null
 }): Promise<Goal> {
   const { rawObjective, config } = await resolveGoalTemplate(input.templateId)
   return getGoalRuntime().createGoal({
     sessionId: input.sessionId,
+    origin: input.origin,
     characterId: input.characterId,
     rawObjective,
     config,
