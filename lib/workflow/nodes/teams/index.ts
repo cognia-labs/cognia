@@ -1,7 +1,7 @@
-import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import { registerNodeExecutor } from "../registry"
 import { createCharacter, updateCharacter } from "@/lib/db/characters"
 import { createTeam, updateTeam } from "@/lib/db/teams"
+import { appendWorkflowMessage } from "../shared/append-message"
 import { nonRetryable } from "../shared/executor-support"
 import { loadTeamWorkflowNodes } from "./team-runtime-port"
 
@@ -161,14 +161,9 @@ registerNodeExecutor({
     if (!content) throw nonRetryable("action.character.send requires non-empty 'content'")
     const role = params.role === "assistant" ? "assistant" : "user"
 
-    const [
-      { resolveCharacterById },
-      { listSessions, createSession },
-      { persistMessages, listMessages },
-    ] = await Promise.all([
+    const [{ resolveCharacterById }, { listSessions, createSession }] = await Promise.all([
       import("@/lib/db/characters"),
       import("@/lib/db/sessions"),
-      import("@/lib/db/messages"),
     ])
 
     const character = await resolveCharacterById(characterId)
@@ -190,24 +185,12 @@ registerNodeExecutor({
       }
     }
 
-    type UIMessageLike = Parameters<typeof persistMessages>[1][number]
-    const existing = await listMessages(sessionId)
-    const id = `msg_wf_${ctx.runId}_${ctx.stepKey ?? ctx.stepId}`
-    const message = {
-      id,
-      role,
-      parts: [{ type: "text" as const, text: content }],
-      // A workflow wrote it, not the person (ADR-0239).
-      metadata: automatedTurnMetadata("workflow"),
-    } as unknown as UIMessageLike
-    // A replayed step writes its message again, never a second copy of it.
-    const next: UIMessageLike[] = [...existing.filter((m) => m.id !== id), message]
-    await persistMessages(sessionId, next)
+    const messageId = await appendWorkflowMessage(ctx, sessionId, { role, text: content })
     return {
       output: {
         characterId,
         sessionId,
-        messageId: id,
+        messageId,
         role,
         deliveryDeferred: role === "user", // AI auto-respond requires the chat UI to be open
       },

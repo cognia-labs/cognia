@@ -1249,11 +1249,8 @@ export class RoomRunner {
   ): Promise<void> {
     const admitted = await this.admitLocalRoom(sessionId, options.onRefused)
     if (!admitted) return
-    const messages =
-      this.sinks.messages.read(sessionId) ?? (await this.deps.db.listMessages(sessionId))
-    const editedIdx = messages.findIndex((message) => message.id === messageId)
-    if (editedIdx < 0 || messages[editedIdx].role !== "user") return
-    const edited = messages[editedIdx]
+    const edited = (await this.readMessages(sessionId)).find((message) => message.id === messageId)
+    if (edited?.role !== "user") return
     // The original's files go with a plain-text edit, read before anything is
     // tagged.
     let content: SendContent = newContent
@@ -1269,6 +1266,11 @@ export class RoomRunner {
       }
       if (carried.unavailable.length > 0) onNotResent?.(carried.unavailable)
     }
+    // Reading the files took time. The whole thread is written below, so it is
+    // read only now: a message that arrived meanwhile must not be written away.
+    const messages = await this.readMessages(sessionId)
+    const editedIdx = messages.findIndex((message) => message.id === messageId)
+    if (editedIdx < 0) return
     const { merged, groupId, nextIndex, ownerId } = tagEditSibling(messages, editedIdx)
     this.sinks.messages.commit(sessionId, merged)
     await this.deps.db.persistMessages(sessionId, merged)

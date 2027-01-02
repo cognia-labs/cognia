@@ -10,7 +10,7 @@ jest.mock("@/lib/plugin/api/session-seed", () => ({
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
-import { listMessages, persistMessages } from "@/lib/db/messages"
+import { commitMessageDelta, listMessages, persistMessages } from "@/lib/db/messages"
 import { getSession } from "@/lib/db/sessions"
 import { registerFileSpaceLifecycleSink } from "@/lib/filespace/lifecycle"
 import "."
@@ -208,8 +208,6 @@ describe("action.session.list", () => {
 
 describe("action.session.appendMessage", () => {
   it("appends rather than replacing the transcript", async () => {
-    // `persistMessages` is `replaceSessionTranscript`. Handing it one message
-    // would delete the conversation, which is why the node reads first.
     await seedSession()
     await persistMessages("sess1", [
       { id: "m1", role: "user", parts: [{ type: "text", text: "first" }] },
@@ -223,6 +221,45 @@ describe("action.session.appendMessage", () => {
     // A workflow's row is never the person's instruction (ADR-0239).
     expect(messages[1].metadata).toMatchObject({ automatedTurn: { producer: "workflow" } })
     expect(messages[0].metadata).not.toHaveProperty("automatedTurn")
+  })
+
+  it("keeps what someone else writes to the conversation at the same time", async () => {
+    await seedSession()
+    await persistMessages("sess1", [
+      { id: "m1", role: "user", parts: [{ type: "text", text: "first" }] },
+    ] as never)
+
+    const [result] = await Promise.all([
+      run("action.session.appendMessage", { sessionId: "sess1", text: "from the workflow" }),
+      commitMessageDelta("sess1", {
+        upserts: [{ id: "m2", role: "user", parts: [{ type: "text", text: "from the phone" }] }],
+      }),
+    ])
+
+    const ids = (await listMessages("sess1")).map((m) => m.id)
+    expect(ids[0]).toBe("m1")
+    expect([...ids].sort()).toEqual(["m1", "m2", "msg_wf_run1_s1"])
+    expect(result.output).toMatchObject({ messageCount: 3 })
+  })
+
+  it("becomes the conversation's last message, unless it is a replay of an older one", async () => {
+    await seedSession()
+    await run("action.session.appendMessage", { sessionId: "sess1", text: "the report" })
+    expect((await getSession("sess1"))?.lastMessagePreview).toBe("the report")
+    const at = (await getSession("sess1"))!.lastMessageAt!
+    const reply = { id: "m2", role: "user", parts: [{ type: "text", text: "thanks" }] }
+    await persistMessages("sess1", [
+      ...(await listMessages("sess1")),
+      { ...reply, metadata: { createdAt: at + 5 } },
+    ] as never)
+
+    await run("action.session.appendMessage", { sessionId: "sess1", text: "the report" })
+
+    expect((await listMessages("sess1")).map((m) => m.id)).toEqual(["msg_wf_run1_s1", "m2"])
+    expect(await getSession("sess1")).toMatchObject({
+      lastMessagePreview: "thanks",
+      lastMessageAt: at + 5,
+    })
   })
 
   it("uses a deterministic id so a replayed step does not write a second copy", async () => {

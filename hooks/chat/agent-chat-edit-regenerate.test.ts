@@ -132,6 +132,57 @@ describe("runEditAndResend", () => {
       queued = false
     }
   })
+
+  describe("while the original's files are read", () => {
+    afterEach(() => {
+      chat.sessions.s1.messages = thread
+    })
+    /** Run an edit, and `change` the conversation before its files are back. */
+    async function editWhile(change: () => void) {
+      const ctx = context()
+      resendableAttachments.mockImplementationOnce(async () => {
+        change()
+        return { blocks: [], manifest: [], unavailable: [] }
+      })
+      await runEditAndResend(ctx, "u1", "edited")
+      return ctx
+    }
+
+    it("keeps a message that arrived", async () => {
+      const arrived: UIMessage = {
+        id: "u2",
+        role: "user",
+        parts: [{ type: "text", text: "from the phone" }],
+      }
+      const ctx = await editWhile(() => {
+        chat.sessions.s1.messages = [...thread, arrived]
+      })
+      const written = persistMessages.mock.calls[0][1] as UIMessage[]
+      expect(written.map((message) => message.id)).toEqual(["u1", "a1", "u2"])
+      expect(chat.replaceSessionMessages).toHaveBeenCalledWith("s1", written)
+      expect(ctx.send).toHaveBeenCalled()
+    })
+
+    it("does not bring back a message that was deleted", async () => {
+      await editWhile(() => {
+        chat.sessions.s1.messages = [thread[0]]
+      })
+      const written = persistMessages.mock.calls[0][1] as UIMessage[]
+      expect(written.map((message) => message.id)).toEqual(["u1"])
+    })
+
+    it.each([
+      ["the question was deleted", () => void (chat.sessions.s1.messages = [thread[1]])],
+      ["a turn started", () => void (status = "streaming")],
+      ["a turn was queued", () => void (queued = true)],
+    ])("writes nothing when %s", async (_what, change) => {
+      const ctx = await editWhile(change)
+      expect(persistMessages).not.toHaveBeenCalled()
+      expect(chat.replaceSessionMessages).not.toHaveBeenCalled()
+      expect(ctx.registry.release).not.toHaveBeenCalled()
+      expect(ctx.send).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe("runRegenerate", () => {

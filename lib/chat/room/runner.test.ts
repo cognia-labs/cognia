@@ -8,6 +8,7 @@ jest.mock("@/lib/execution/personal-marks", () => ({
   ),
 }))
 import * as personalMarks from "@/lib/execution/personal-marks"
+import * as resend from "@/lib/chat/attachments/resend"
 /**
  * The room runner against fakes: no store, no Dexie, no React (ADR-0177).
  *
@@ -49,6 +50,12 @@ function turnOf(content: SendContent): SendContent {
     ? rest
     : content
 }
+
+// Wrapped, not replaced, so a test can act while a row's files are read.
+jest.mock("@/lib/chat/attachments/resend", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/lib/chat/attachments/resend"),
+}))
 
 jest.mock("@/lib/chat/sdk-message-adapter", () => {
   type Msg = { id: string; role: string; parts: unknown[]; metadata?: Record<string, unknown> }
@@ -1277,6 +1284,24 @@ describe("regenerate and edit", () => {
       branchGroupId: users[0].metadata?.branchGroupId,
       branchIndex: 1,
     })
+  })
+
+  it("keeps a message that arrived while the edited question's files were read", async () => {
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    w.seed([{ id: "u-0", role: "user", parts: [{ type: "text", text: "typo" }] } as Msg])
+    jest.spyOn(resend, "resendableAttachments").mockImplementationOnce(async () => {
+      const arrived = { id: "u-9", role: "user", parts: [{ type: "text", text: "me too" }] } as Msg
+      w.store.set(ROOM, [...w.store.get(ROOM)!, arrived])
+      return { blocks: [], manifest: [], unavailable: [] }
+    })
+    await w.runner.editAndResend(ROOM, "u-0", "fixed")
+    await flush()
+    const users = w.db.get(ROOM)!.filter((m) => m.role === "user")
+    expect(users.map((m) => m.parts[0])).toEqual([
+      { type: "text", text: "typo" },
+      { type: "text", text: "me too" },
+      { type: "text", text: "fixed" },
+    ])
   })
 
   it("hangs the edit turn's replies off the replacement variant", async () => {

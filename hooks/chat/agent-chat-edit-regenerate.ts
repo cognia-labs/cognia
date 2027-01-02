@@ -108,18 +108,15 @@ export async function runEditAndResend(
   // the backstop for draft submits racing a turn start. A turn still
   // waiting for admission counts as live too: it has not flipped the
   // status yet, and re-issuing it would queue the same turn twice.
-  const st = sessionStatusOf(sessionId)
-  if (st === "streaming" || st === "awaiting_approval" || isChatTurnQueued(sessionId)) return
-  const messages = store.getState().sessions[sessionId]?.messages ?? []
-  const editedIdx = messages.findIndex((m) => m.id === messageId)
-  if (editedIdx < 0) return
-
-  const edited = messages[editedIdx]
+  const isLive = () => {
+    const st = sessionStatusOf(sessionId)
+    return st === "streaming" || st === "awaiting_approval" || isChatTurnQueued(sessionId)
+  }
+  const messagesNow = () => store.getState().sessions[sessionId]?.messages ?? []
+  if (isLive()) return
+  const edited = messagesNow().find((m) => m.id === messageId)
+  if (!edited) return
   if (turnAdmissionMetaOf(edited.metadata)?.state === "outcome_unknown") return
-  // Rebuilding the branch base invalidates this session's streaming mirror;
-  // drop it (and pending coalescing work) so the rebuilt base wins.
-  registry.release(sessionId)
-  messagesMirrorRef.current.delete(sessionId)
 
   // The original's files go with a plain-text edit, read from its row
   // before anything is tagged.
@@ -166,6 +163,16 @@ export async function runEditAndResend(
       }
     }
   }
+  // Reading the files and the route took time. The whole thread is written
+  // below, so it is read only now: a message that arrived meanwhile stays, one
+  // that was deleted stays gone, and a turn that started keeps its thread.
+  const messages = messagesNow()
+  const editedIdx = messages.findIndex((m) => m.id === messageId)
+  if (editedIdx < 0 || isLive()) return
+  // Rebuilding the branch base invalidates this session's streaming mirror;
+  // drop it (and pending coalescing work) so the rebuilt base wins.
+  registry.release(sessionId)
+  messagesMirrorRef.current.delete(sessionId)
   const { merged, groupId, nextIndex, ownerId } = tagEditSibling(messages, editedIdx)
   store.getState().replaceSessionMessages(sessionId, merged)
   await persistMessages(sessionId, merged)

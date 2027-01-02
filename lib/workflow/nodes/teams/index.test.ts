@@ -1,6 +1,5 @@
 import "."
 import { getExecutor } from "../registry"
-import { listMessages } from "@/lib/db/messages"
 import { createSession } from "@/lib/db/sessions"
 
 describe("team-nodes registration", () => {
@@ -25,7 +24,7 @@ describe("team-nodes registration", () => {
 })
 
 const mockGetCharacter = jest.fn()
-const mockPersistMessages = jest.fn()
+const mockCommit = jest.fn()
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
   resolveCharacterById: (...args: unknown[]) => mockGetCharacter(...args),
@@ -37,8 +36,8 @@ jest.mock("@/lib/db/sessions", () => ({
 }))
 jest.mock("@/lib/db/messages", () => ({
   ...jest.requireActual("@/lib/db/messages"),
-  listMessages: jest.fn(async () => []),
-  persistMessages: (...args: unknown[]) => mockPersistMessages(...args),
+  listRecentMessages: jest.fn(async () => []),
+  commitMessageDelta: (...args: unknown[]) => mockCommit(...args),
 }))
 
 describe("action.character.send", () => {
@@ -56,7 +55,7 @@ describe("action.character.send", () => {
       programmaticCreator: "workflow",
     })
     expect(result.output).toMatchObject({ sessionId: "workflow-created" })
-    expect(mockPersistMessages).toHaveBeenCalledWith("workflow-created", expect.any(Array))
+    expect(mockCommit).toHaveBeenCalledWith("workflow-created", { upserts: [expect.anything()] })
   })
 
   it("marks the message it posts as a workflow's, never the person's (ADR-0239)", async () => {
@@ -68,31 +67,34 @@ describe("action.character.send", () => {
       runId: "run1",
       stepId: "s1",
     } as never)
-    expect(mockPersistMessages).toHaveBeenCalledWith("sess-1", [
-      expect.objectContaining({
-        id: "msg_wf_run1_s1",
-        role: "user",
-        metadata: { automatedTurn: { producer: "workflow" } },
-      }),
-    ])
+    expect(mockCommit).toHaveBeenCalledWith("sess-1", {
+      upserts: [
+        expect.objectContaining({
+          id: "msg_wf_run1_s1",
+          role: "user",
+          metadata: expect.objectContaining({ automatedTurn: { producer: "workflow" } }),
+        }),
+      ],
+    })
   })
 
-  it("keeps the message of every round of a loop, and one copy of a replayed round", async () => {
+  it("writes its own message only, one for each round of a loop", async () => {
     mockGetCharacter.mockResolvedValue({ id: "c1", name: "Ada" })
     const executor = getExecutor("action.character.send" as never, 1)!
-    const earlier = [{ id: "msg_wf_run1_loop#0#s1" }, { id: "msg_wf_run1_loop#1#s1" }]
-    jest.mocked(listMessages).mockResolvedValueOnce(earlier as never)
-    await executor.execute({
-      params: { characterId: "c1", sessionId: "sess-1", content: "again" },
-      workflowId: "wf1",
-      runId: "run1",
-      stepId: "s1",
-      stepKey: "loop#1#s1",
-    } as never)
-    const [, written] = mockPersistMessages.mock.calls.at(-1)!
-    expect((written as { id: string }[]).map((message) => message.id)).toEqual([
-      "msg_wf_run1_loop#0#s1",
-      "msg_wf_run1_loop#1#s1",
+    mockCommit.mockClear()
+    for (const stepKey of ["loop#0#s1", "loop#1#s1"]) {
+      await executor.execute({
+        params: { characterId: "c1", sessionId: "sess-1", content: "again" },
+        workflowId: "wf1",
+        runId: "run1",
+        stepId: "s1",
+        stepKey,
+      } as never)
+    }
+    const written = mockCommit.mock.calls.map(([, delta]) => delta as { upserts: { id: string }[] })
+    expect(written.map(({ upserts }) => upserts.map((message) => message.id))).toEqual([
+      ["msg_wf_run1_loop#0#s1"],
+      ["msg_wf_run1_loop#1#s1"],
     ])
   })
 })

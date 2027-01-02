@@ -26,7 +26,7 @@
  * `../artifacts` states for artifacts. `archive` is the reversible one.
  */
 
-import { listMessages, persistMessages } from "@/lib/db/messages"
+import { countMessages, listMessages } from "@/lib/db/messages"
 import {
   assignSessionToFolder,
   bulkSetSessionsPinned,
@@ -38,9 +38,9 @@ import { setSessionsArchived } from "@/lib/chat/session-archive-writes"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
-import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
+import { appendWorkflowMessage } from "../shared/append-message"
 import { nonRetryable } from "../shared/executor-support"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import {
@@ -246,26 +246,13 @@ registerNodeExecutor({
     if (!text?.trim()) throw nonRetryable("action.session.appendMessage requires 'text'")
     const role = p.role === "assistant" ? "assistant" : "user"
 
-    // Read the transcript first: `persistMessages` replaces it wholesale, so
-    // handing it one message would delete the conversation.
-    const existing = await listMessages(session.id)
-    // Deterministic id, matching `action.character.send`. A replayed step
-    // writes the same message rather than a second copy of it.
-    const messageId = `msg_wf_${ctx.runId}_${ctx.stepKey ?? ctx.stepId}`
-    const message = {
-      id: messageId,
-      role,
-      parts: [{ type: "text" as const, text }],
-      // A workflow wrote it, not the person (ADR-0239).
-      metadata: automatedTurnMetadata("workflow"),
-    } as unknown as UIMessage
-    await persistMessages(session.id, [...existing.filter((m) => m.id !== messageId), message])
+    const messageId = await appendWorkflowMessage(ctx, session.id, { role, text })
     return {
       output: {
         sessionId: session.id,
         messageId,
         role,
-        messageCount: existing.filter((m) => m.id !== messageId).length + 1,
+        messageCount: await countMessages(session.id),
         // A user-role message does not start a turn on its own: the chat UI
         // has to be open for auto-respond, same as `action.character.send`.
         deliveryDeferred: role === "user",
