@@ -315,11 +315,11 @@ importers:
         specifier: workspace:*
         version: link:packages/router-fusion
       '@cognia/status-contract':
-        specifier: git+https://github.com/cognia-labs/cognia-services.git#2e8977f577ba2bf5b95590e9332787060f2a37b1&path:/packages/status-contract
-        version: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/status-contract
+        specifier: git+https://github.com/cognia-labs/cognia-services.git#c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa&path:/packages/status-contract
+        version: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa#path:/packages/status-contract
       '@cognia/sync-protocol':
-        specifier: git+https://github.com/cognia-labs/cognia-services.git#2e8977f577ba2bf5b95590e9332787060f2a37b1&path:/packages/sync-protocol
-        version: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/sync-protocol
+        specifier: git+https://github.com/cognia-labs/cognia-services.git#c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa&path:/packages/sync-protocol
+        version: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa#path:/packages/sync-protocol
       '@cognia/time':
         specifier: workspace:*
         version: link:packages/time
@@ -1488,8 +1488,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/security-findings
       '@cognia/sync-protocol':
-        specifier: git+https://github.com/cognia-labs/cognia-services.git#2e8977f577ba2bf5b95590e9332787060f2a37b1&path:/packages/sync-protocol
-        version: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/sync-protocol
+        specifier: git+https://github.com/cognia-labs/cognia-services.git#c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa&path:/packages/sync-protocol
+        version: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa#path:/packages/sync-protocol
       '@cognia/vector':
         specifier: workspace:*
         version: link:../packages/vector
@@ -3786,13 +3786,13 @@ packages:
     resolution: {integrity: sha512-xxkO07K17xS6yfwgeJu5Kp1oiCFtOQv/9WQ/jjkzORvjwIRfjD42/lSDFvN+9kGyO3APjFPQZIhPqjFqiFpsBw==}
     engines: {bun: '>=1.4.4', node: '>=24.0.0'}
 
-  '@cognia/status-contract@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/status-contract':
-    resolution: {gitHosted: true, integrity: sha512-O3iVjkPuc0BtIEuWod/E25FArUWA1fpgxGqhNMAJtQHy3F6eb3LyPPU3iCotqrK5W32ToUb4AY+QdB8qfIt0+A==, path: /packages/status-contract, tarball: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1}
+  '@cognia/status-contract@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa#path:/packages/status-contract':
+    resolution: {gitHosted: true, integrity: sha512-tZjDEaARpSP3qItii5y58br+R73yS8fxnYACaHt8DUWevU0e5QW/oZ4YGClwKuBUWbXIpOh3yO011pNiy9+8mQ==, path: /packages/status-contract, tarball: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa}
     version: 0.0.0
     engines: {node: '>=26.0.0'}
 
-  '@cognia/sync-protocol@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/sync-protocol':
-    resolution: {gitHosted: true, integrity: sha512-O3iVjkPuc0BtIEuWod/E25FArUWA1fpgxGqhNMAJtQHy3F6eb3LyPPU3iCotqrK5W32ToUb4AY+QdB8qfIt0+A==, path: /packages/sync-protocol, tarball: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1}
+  '@cognia/sync-protocol@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa#path:/packages/sync-protocol':
+    resolution: {gitHosted: true, integrity: sha512-tZjDEaARpSP3qItii5y58br+R73yS8fxnYACaHt8DUWevU0e5QW/oZ4YGClwKuBUWbXIpOh3yO011pNiy9+8mQ==, path: /packages/sync-protocol, tarball: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa}
     version: 0.0.0
     engines: {node: '>=26.0.0'}
 
@@ -17158,9 +17158,9 @@ snapshots:
       - '@types/emscripten'
       - supports-color
 
-  '@cognia/status-contract@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/status-contract': {}
+  '@cognia/status-contract@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa#path:/packages/status-contract': {}
 
-  '@cognia/sync-protocol@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/sync-protocol': {}
+  '@cognia/sync-protocol@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa#path:/packages/sync-protocol': {}
 
   '@commitlint/cli@21.2.4(@typescript/typescript6@6.0.2)(conventional-commits-parser@7.1.4)':
     dependencies:

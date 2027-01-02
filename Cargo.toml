@@ -226,7 +226,7 @@ static_vcruntime = { version = "3" }
 # The signaling relay's wire crate (ADR-0021), owned by the services
 # repository. `rev` must equal `integrations/cognia-services.json`;
 # `pnpm cognia-services:check` fails when it does not.
-cognia-signaling-core = { git = "https://github.com/cognia-labs/cognia-services", rev = "2e8977f577ba2bf5b95590e9332787060f2a37b1" }
+cognia-signaling-core = { git = "https://github.com/cognia-labs/cognia-services", rev = "c908b8c3c1b10c49108a6ca4eabdbe68e0b5c9aa" }
 log = { version = "0.4" }
 sha2 = { version = "0.11" }
 tauri = { version = "=2.12.2" }

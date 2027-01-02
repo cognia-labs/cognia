@@ -54,6 +54,8 @@ The revision pinned on 2027-01-02 changes how a public share is made and read. T
 
 A self-hosted suite pulls `cognia-share:latest`, which moves only when cognia-services is tagged `v*`. Until then, set `SHARE_IMAGE` to the `sha-` image of the pinned revision.
 
+The revision pinned after it, `c908b8c`, adds fields to the relay's refusals: `scope`, `lane`, `retryAfterMs` and `frameId`. The app reads them when they are there and still works with a relay that does not send them, so neither side has to go first. The compose and Kubernetes files set `SIGNALING_TRUST_PROXY_HEADERS=xff`, which an older relay image ignores: it then counts every client behind the proxy as one address. `cognia-signaling:latest` also moves only with a `v*` tag, so until then set `SIGNALING_IMAGE` (or the Kubernetes image) to the `sha-` image of this revision. The relay no longer reads `SIGNALING_MAX_PEERS_PER_ROOM` and `SIGNALING_MAX_DESKTOPS`, and it must run as one process: on Fly.io that is one Machine.
+
 ## The status page
 
 This repository builds the public status page and cognia-services serves it (ADR-0211). When the page changes, run the `Status site` workflow by hand. It builds the page, adds the archive to the `status-site` branch in a folder named by its SHA-256, and prints a pin. Commit that pin in cognia-services as `integrations/status-site.json` and deploy from there. To go back, commit the previous pin: a published archive is never replaced.
