@@ -44,6 +44,11 @@ export interface IntegrationEventTypeDef {
 }
 
 export interface IntegrationActionDef {
+  /**
+   * Unique within its integration. It also names the action's workflow node,
+   * `action.<id>`. When an earlier integration of the plugin has an action of
+   * the same id, the node is `action.<integration id>.<id>`.
+   */
   id: string
   /** Stable semantic identity used only when multiple providers declare equivalent behavior. */
   operationId?: string
@@ -51,6 +56,12 @@ export interface IntegrationActionDef {
   description?: string
   /** Named export resolved from the plugin's main module. */
   handler: string
+  /**
+   * The action's own input. As a chat tool and a workflow node the action also
+   * takes `accountId` and `idempotencyKey`, which the Host reads. When the
+   * input has a field of that name, the Host's is called `integrationAccountId`
+   * or `integrationIdempotencyKey` instead.
+   */
   inputSchema: Record<string, unknown>
   outputSchema?: Record<string, unknown>
   risk: IntegrationActionRisk

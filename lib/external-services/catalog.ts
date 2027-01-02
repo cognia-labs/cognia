@@ -22,17 +22,25 @@ interface CapabilityFilter {
   operationId?: string
 }
 
-const services = new Map<string, RegisteredExternalService>()
-const capabilities = new Map<string, ExternalCapability>()
+/** Registrations by plugin, then service, so that a lookup reads only what it names. */
+const services = new Map<string, Map<string, RegisteredExternalService>>()
+/** Capabilities by plugin, service and provider, then capability. */
+const capabilities = new Map<string, Map<string, Map<string, Map<string, ExternalCapability>>>>()
 const listeners = new Set<() => void>()
 let revision = 0
 
-function serviceKey(pluginId: string, serviceId: string): string {
-  return `${pluginId}:${serviceId}`
+/** The entry named `key`, or every entry when nothing is named. */
+function pick<T>(from: Map<string, T> | undefined, key: string | undefined): Iterable<T> {
+  if (!from) return []
+  if (key === undefined || key === "") return from.values()
+  const found = from.get(key)
+  return found === undefined ? [] : [found]
 }
 
-function capabilityKey(capability: ExternalCapability): string {
-  return `${capability.pluginId}:${capability.serviceId}:${capability.providerId}:${capability.capabilityId}`
+function child<K, V>(parent: Map<string, Map<K, V>>, key: string): Map<K, V> {
+  const found = parent.get(key) ?? new Map<K, V>()
+  parent.set(key, found)
+  return found
 }
 
 function emitChange(): void {
@@ -52,7 +60,7 @@ export function registerExternalServices(pluginId: string, definitions: PluginSe
       }
       providerIds.add(provider.id)
     }
-    services.set(serviceKey(pluginId, definition.id), { pluginId, definition })
+    child(services, pluginId).set(definition.id, { pluginId, definition })
   }
   if (definitions.length > 0) emitChange()
 }
@@ -65,7 +73,7 @@ export function registerExternalCapabilities(
   entries: ExternalCapability[],
   mode: "merge" | "replace" = "merge"
 ): void {
-  const service = services.get(serviceKey(pluginId, serviceId))
+  const service = getExternalService(pluginId, serviceId)
   if (!service) throw new Error(`External service "${pluginId}:${serviceId}" is not registered`)
   if (!service.definition.providers.some((provider) => provider.id === providerId)) {
     throw new Error(`External service "${serviceId}" has no provider "${providerId}"`)
@@ -79,20 +87,10 @@ export function registerExternalCapabilities(
       throw new Error("External capability identity does not match its registration scope")
     }
   }
-  let removed = false
-  if (mode === "replace") {
-    for (const [key, existing] of capabilities) {
-      if (
-        existing.pluginId === pluginId &&
-        existing.serviceId === serviceId &&
-        existing.providerId === providerId
-      ) {
-        capabilities.delete(key)
-        removed = true
-      }
-    }
-  }
-  for (const entry of entries) capabilities.set(capabilityKey(entry), entry)
+  const registered = child(child(child(capabilities, pluginId), serviceId), providerId)
+  const removed = mode === "replace" && registered.size > 0
+  if (removed) registered.clear()
+  for (const entry of entries) registered.set(entry.capabilityId, entry)
   if (removed || entries.length > 0) emitChange()
 }
 
@@ -101,37 +99,45 @@ export function getExternalService(
   pluginId: string,
   serviceId: string
 ): RegisteredExternalService | undefined {
-  return services.get(serviceKey(pluginId, serviceId))
+  return services.get(pluginId)?.get(serviceId)
 }
 
 /** List all registered external services, optionally filtered to one plugin. */
 export function listExternalServices(pluginId?: string): RegisteredExternalService[] {
-  return [...services.values()].filter((service) => !pluginId || service.pluginId === pluginId)
+  return [...pick(services, pluginId)].flatMap((owned) => [...owned.values()])
 }
 
 /** Return registered external capabilities matching the supplied filter fields. */
 export function listExternalCapabilities(filter: CapabilityFilter = {}): ExternalCapability[] {
-  return [...capabilities.values()].filter(
-    (entry) =>
-      (!filter.pluginId || entry.pluginId === filter.pluginId) &&
-      (!filter.serviceId || entry.serviceId === filter.serviceId) &&
-      (!filter.providerId || entry.providerId === filter.providerId) &&
-      (!filter.surface || entry.surfaces.includes(filter.surface)) &&
-      (!filter.operationId || entry.operationId === filter.operationId)
-  )
+  const matches: ExternalCapability[] = []
+  for (const byService of pick(capabilities, filter.pluginId))
+    for (const byProvider of pick(byService, filter.serviceId))
+      for (const entries of pick(byProvider, filter.providerId))
+        for (const entry of entries.values())
+          if (
+            (!filter.surface || entry.surfaces.includes(filter.surface)) &&
+            (!filter.operationId || entry.operationId === filter.operationId)
+          )
+            matches.push(entry)
+  return matches
+}
+
+/** One capability of a provider, by its id. */
+export function getExternalCapability(
+  identity: Pick<ExternalCapability, "pluginId" | "serviceId" | "providerId" | "capabilityId">
+): ExternalCapability | undefined {
+  return capabilities
+    .get(identity.pluginId)
+    ?.get(identity.serviceId)
+    ?.get(identity.providerId)
+    ?.get(identity.capabilityId)
 }
 
 /** Remove all external services and capabilities owned by `pluginId` and return the service count removed. */
 export function unregisterExternalServicesByPlugin(pluginId: string): number {
-  let removed = 0
-  for (const [key, service] of services) {
-    if (service.pluginId !== pluginId) continue
-    services.delete(key)
-    removed += 1
-  }
-  for (const [key, capability] of capabilities) {
-    if (capability.pluginId === pluginId) capabilities.delete(key)
-  }
+  const removed = services.get(pluginId)?.size ?? 0
+  services.delete(pluginId)
+  capabilities.delete(pluginId)
   if (removed > 0) emitChange()
   return removed
 }

@@ -99,27 +99,49 @@ function browserCapabilities(
   }))
 }
 
+/**
+ * The services a plugin declares, and one for each integration that none of
+ * them offers. Without it the integration would have no connection, and every
+ * call to it would be refused.
+ */
+function declaredAndDefaultServices(manifest: PluginManifest): PluginServiceDef[] {
+  const declared = manifest.services ?? []
+  const offered = new Set(
+    declared.flatMap(({ providers }) =>
+      providers.filter(({ kind }) => kind === "integration").map((ref) => ref.contributionId)
+    )
+  )
+  const ids = new Set(declared.map(({ id }) => id))
+  const defaults = (manifest.integrations ?? [])
+    .filter(({ id }) => !offered.has(id))
+    .map((integration): PluginServiceDef => {
+      let id = integration.id
+      while (ids.has(id)) id = `${id}-integration`
+      ids.add(id)
+      return {
+        id,
+        label: integration.label,
+        description: integration.description,
+        fallbackPolicy: "confirm",
+        providers: [
+          {
+            id: "integration",
+            kind: "integration",
+            contributionId: integration.id,
+            priority: 100,
+            surfaces: ["chat", "workflow", "inbox"],
+          },
+        ],
+      }
+    })
+  return [...declared, ...defaults]
+}
+
 export function registerExternalServicesForPlugin(
   pluginId: string,
   manifest: PluginManifest
 ): void {
-  const services =
-    manifest.services ??
-    (manifest.integrations ?? []).map((integration) => ({
-      id: integration.id,
-      label: integration.label,
-      description: integration.description,
-      fallbackPolicy: "confirm" as const,
-      providers: [
-        {
-          id: "integration",
-          kind: "integration" as const,
-          contributionId: integration.id,
-          priority: 100,
-          surfaces: ["chat", "workflow", "inbox"] as const,
-        },
-      ],
-    }))
+  const services = declaredAndDefaultServices(manifest)
   if (services.length === 0) return
   unregisterManagedMcpChatSurfacesByPlugin(pluginId)
   unregisterExternalServicesByPlugin(pluginId)

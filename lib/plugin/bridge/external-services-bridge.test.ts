@@ -121,6 +121,49 @@ describe("external services plugin bridge", () => {
     expect(listExternalServices()).toEqual([])
   })
 
+  it("keeps a service for each integration that the declared services do not offer", () => {
+    const partial = manifest()
+    const [github] = partial.integrations!
+    // `figma` is also the id of a declared service, which offers something else.
+    partial.integrations = [
+      github,
+      { ...github, id: "linear", label: "Linear" },
+      { ...github, id: "figma", label: "Figma" },
+    ]
+    partial.services!.push({
+      id: "figma",
+      label: "Figma",
+      fallbackPolicy: "never",
+      providers: [
+        {
+          id: "web",
+          kind: "browser",
+          contributionId: "github-web",
+          priority: 1,
+          surfaces: ["chat"],
+        },
+      ],
+    })
+    registerExternalServicesForPlugin("delivery", partial)
+
+    expect(
+      listExternalServices("delivery")
+        .map(({ definition }) => [
+          definition.id,
+          ...definition.providers.map((provider) => `${provider.kind}:${provider.contributionId}`),
+        ])
+        .sort()
+    ).toEqual([
+      ["figma", "browser:github-web"],
+      ["figma-integration", "integration:figma"],
+      ["github", "integration:github", "browser:github-web"],
+      ["linear", "integration:linear"],
+    ])
+    expect(
+      listExternalCapabilities({ serviceId: "linear" }).map((row) => row.capabilityId)
+    ).toContain("createIssue")
+  })
+
   it("creates a temporary service projection for legacy integration manifests", () => {
     const legacy = manifest()
     delete legacy.services

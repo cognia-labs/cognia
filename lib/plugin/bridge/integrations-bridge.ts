@@ -1,12 +1,15 @@
 import type {
   IntegrationAccountStatusProvider,
   IntegrationActionHandler,
+  IntegrationActionJob,
   IntegrationEventNormalizer,
   IntegrationResourceProvider,
   PluginIntegrationDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginTool, PluginToolContext } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginNodeContext } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
+import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
 import { createWorkflowAPI } from "@/lib/plugin/core/context"
 import {
   integrationToolName,
@@ -16,19 +19,27 @@ import {
 import {
   approveIntegrationActionJob,
   executeIntegrationAction,
+  finishedIntegrationActionJob,
 } from "@/lib/integrations/action-runner"
-import { listExternalCapabilities, listExternalServices } from "@/lib/external-services/catalog"
+import { getExternalCapability, listExternalServices } from "@/lib/external-services/catalog"
 import {
   authorizeExternalCapability,
   extractCapabilityResourceScopes,
 } from "@/lib/external-services/grants"
 import { listCapabilityGrants, listServiceConnections } from "@/lib/db/external-services"
-import { getIntegrationAccount } from "@/lib/db/integrations"
+import { getIntegrationAccount, isIntegrationActionJobTerminal } from "@/lib/db/integrations"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 
 const workflowDisposers = new Map<string, Array<() => void>>()
 
+type ActionAuthorization = ReturnType<typeof authorizeExternalCapability>
+
+/**
+ * Whether an account may run an action. Several services can offer the same
+ * integration, each with its own pause switch, surfaces and grants. A call
+ * names none of them, so it is covered when any of them covers it.
+ */
 async function authorizeIntegrationAction(input: {
   pluginId: string
   integrationId: string
@@ -39,35 +50,24 @@ async function authorizeIntegrationAction(input: {
   interactive: boolean
   sessionId?: string
   workflowId?: string
-}): Promise<ReturnType<typeof authorizeExternalCapability>> {
-  const service = listExternalServices(input.pluginId).find((candidate) =>
-    candidate.definition.providers.some(
-      (provider) =>
-        provider.kind === "integration" && provider.contributionId === input.integrationId
+}): Promise<ActionAuthorization> {
+  const offeredBy = new Set(
+    listExternalServices(input.pluginId).flatMap(({ definition }) =>
+      definition.providers
+        .filter(
+          (provider) =>
+            provider.kind === "integration" && provider.contributionId === input.integrationId
+        )
+        .map((provider) => JSON.stringify([definition.id, provider.id]))
     )
   )
-  const provider = service?.definition.providers.find(
-    (candidate) =>
-      candidate.kind === "integration" && candidate.contributionId === input.integrationId
-  )
-  const capability =
-    service && provider
-      ? listExternalCapabilities({
-          pluginId: input.pluginId,
-          serviceId: service.definition.id,
-          providerId: provider.id,
-        }).find((candidate) => candidate.capabilityId === input.actionId)
-      : undefined
-  const connection = (await listServiceConnections({ pluginId: input.pluginId })).find(
+  const connections = (await listServiceConnections({ pluginId: input.pluginId })).filter(
     (candidate) =>
       candidate.providerRef.kind === "integration" &&
       candidate.providerRef.accountId === input.integrationAccountId &&
-      candidate.serviceId === service?.definition.id &&
-      candidate.providerId === provider?.id
+      offeredBy.has(JSON.stringify([candidate.serviceId, candidate.providerId]))
   )
-  if (!connection) {
-    return { decision: "deny", reason: "connection-unavailable" }
-  }
+  if (connections.length === 0) return { decision: "deny", reason: "connection-unavailable" }
   const account = await getIntegrationAccount(input.pluginId, input.integrationAccountId)
   const authConnection =
     account?.connectionId !== undefined
@@ -77,31 +77,82 @@ async function authorizeIntegrationAction(input: {
   // still go through the ordinary confirmation path below.
   const consumerConnection =
     authConnection && authConnection.ownerPluginId !== input.pluginId ? authConnection : undefined
-  const extracted = capability
-    ? extractCapabilityResourceScopes(capability, input.args)
-    : { ok: false as const, reason: "Unknown capability" }
-  if (!extracted.ok && (capability?.scopeSelectors?.length ?? 0) > 0) {
-    return { decision: "deny", reason: "grant-required" }
+
+  const decide = async (connection: ServiceConnection): Promise<ActionAuthorization> => {
+    const capability = getExternalCapability({
+      pluginId: input.pluginId,
+      serviceId: connection.serviceId,
+      providerId: connection.providerId,
+      capabilityId: input.actionId,
+    })
+    const extracted = capability
+      ? extractCapabilityResourceScopes(capability, input.args)
+      : { ok: false as const, reason: "Unknown capability" }
+    if (!extracted.ok && (capability?.scopeSelectors?.length ?? 0) > 0) {
+      return { decision: "deny", reason: "grant-required" }
+    }
+    return authorizeExternalCapability({
+      capability,
+      connection,
+      grants: await listCapabilityGrants(connection.id),
+      context: {
+        interactive: input.interactive,
+        ...(consumerConnection
+          ? { consumerPluginId: input.pluginId, connectionRevision: consumerConnection.revision }
+          : {}),
+        surface: input.surface,
+        integrationAccountId: input.integrationAccountId,
+        sessionId: input.sessionId,
+        workflowId: input.workflowId,
+        resourceScopes: extracted.ok ? extracted.scopes : [],
+      },
+    })
   }
-  return authorizeExternalCapability({
-    capability,
-    connection,
-    grants: await listCapabilityGrants(connection.id),
-    context: {
-      interactive: input.interactive,
-      ...(consumerConnection
-        ? { consumerPluginId: input.pluginId, connectionRevision: consumerConnection.revision }
-        : {}),
-      surface: input.surface,
-      integrationAccountId: input.integrationAccountId,
-      sessionId: input.sessionId,
-      workflowId: input.workflowId,
-      resourceScopes: extracted.ok ? extracted.scopes : [],
-    },
-  })
+  const decisions = await Promise.all(connections.map(decide))
+  return (
+    decisions.find(({ decision }) => decision === "allow") ??
+    decisions.find(({ decision }) => decision === "ask") ??
+    decisions[0]
+  )
 }
 
-function actionParamsSchema(action: PluginIntegrationDef["actions"][number]) {
+type IntegrationAction = PluginIntegrationDef["actions"][number]
+
+/** What the Host asks for beside an action's own input: which account, and which key. */
+interface HostFields {
+  account: string
+  key: string
+}
+
+/**
+ * The names of the Host's own fields. An action whose input has a field of the
+ * same name keeps that one, and the Host's moves aside.
+ */
+function hostFields(action: IntegrationAction): HostFields {
+  const own = (action.inputSchema.properties ?? {}) as Record<string, unknown>
+  const free = (name: string): string =>
+    Object.hasOwn(own, name) ? free(`integration${name[0].toUpperCase()}${name.slice(1)}`) : name
+  return { account: free("accountId"), key: free("idempotencyKey") }
+}
+
+/** Split a call into the Host's fields and the action's own input. */
+function readCall(
+  args: Record<string, unknown>,
+  fields: HostFields,
+  surface: "chat" | "workflow"
+): { accountId: string; idempotencyKey?: string; input: Record<string, unknown> } {
+  const { [fields.account]: accountId, [fields.key]: key, ...input } = args
+  if (typeof accountId !== "string" || accountId.length === 0) {
+    throw new Error(`Integration ${surface} action requires ${fields.account}`)
+  }
+  return {
+    accountId,
+    input,
+    ...(typeof key === "string" && key.length > 0 ? { idempotencyKey: key } : {}),
+  }
+}
+
+function actionParamsSchema(action: IntegrationAction, fields: HostFields) {
   const input = action.inputSchema
   const properties =
     input.properties && typeof input.properties === "object"
@@ -113,12 +164,79 @@ function actionParamsSchema(action: PluginIntegrationDef["actions"][number]) {
   return {
     type: "object",
     properties: {
-      accountId: { type: "string", description: "Integration account id" },
-      idempotencyKey: { type: "string", description: "Stable retry/deduplication key" },
+      [fields.account]: { type: "string", description: "Integration account id" },
+      [fields.key]: { type: "string", description: "Stable retry/deduplication key" },
       ...properties,
     },
-    required: ["accountId", ...required],
+    required: [fields.account, ...required],
   }
+}
+
+/**
+ * The workflow node of each action. Two integrations of one plugin may both
+ * have a `list`: the first one declared has the short name, which is the one
+ * saved workflows use, and the others carry their integration's id.
+ */
+function workflowNodeKinds(definitions: PluginIntegrationDef[]): Map<IntegrationAction, string> {
+  const kinds = new Map<IntegrationAction, string>()
+  const taken = new Set<string>()
+  const later: Array<{ integrationId: string; action: IntegrationAction }> = []
+  for (const { id: integrationId, actions } of definitions) {
+    for (const action of actions) {
+      const kind = `action.${action.id}`
+      if (taken.has(kind)) {
+        later.push({ integrationId, action })
+        continue
+      }
+      taken.add(kind)
+      kinds.set(action, kind)
+    }
+  }
+  for (const { integrationId, action } of later) {
+    const kind = `action.${integrationId}.${action.id}`
+    if (taken.has(kind)) {
+      throw new Error(
+        `Integration "${integrationId}" action "${action.id}" has the workflow node name of another action. Give one of them a different id.`
+      )
+    }
+    taken.add(kind)
+    kinds.set(action, kind)
+  }
+  return kinds
+}
+
+/**
+ * Wait for a step's job to end and take its result. A job that a person has to
+ * release keeps the step waiting, like an approval step does; anything but
+ * success is the step's failure. The job does its own retries, so the step is
+ * not run again for it.
+ */
+async function finishStepJob(
+  started: IntegrationActionJob,
+  label: string,
+  context: PluginNodeContext
+): Promise<IntegrationActionJob> {
+  let job = started
+  if (!isIntegrationActionJobTerminal(job.status)) {
+    context.log(
+      "info",
+      job.status === "awaiting_approval"
+        ? `${label} waits for a person to approve it`
+        : `${label} has not finished yet`,
+      { jobId: job.id }
+    )
+    job = await finishedIntegrationActionJob(job.id, context.signal)
+  }
+  if (job.status === "succeeded") return job
+  const reason =
+    job.remoteOutcome === "unknown"
+      ? `it is not known whether the service applied it. Check there before running it again`
+      : job.status === "cancelled"
+        ? "it was cancelled"
+        : "it failed"
+  throw Object.assign(new Error(`${label}: ${reason}${job.error ? ` (${job.error})` : ""}`), {
+    retryable: false,
+  })
 }
 
 export async function registerIntegrationsForPlugin(
@@ -183,9 +301,12 @@ export async function registerIntegrationsForPlugin(
   })
 
   const workflow = createWorkflowAPI(pluginId)
+  const nodeKinds = workflowNodeKinds(definitions)
   const disposers: Array<() => void> = []
   for (const definition of definitions) {
     for (const action of definition.actions) {
+      const fields = hostFields(action)
+      const label = `${definition.label}: ${action.label}`
       if (registerAgentTool) {
         const toolName = integrationToolName(pluginId, definition.id, action.id)
         disposers.push(
@@ -194,23 +315,20 @@ export async function registerIntegrationsForPlugin(
             pluginId,
             definition: {
               name: toolName,
-              description: action.description ?? `${definition.label}: ${action.label}`,
+              description: action.description ?? label,
               category: "integrations",
               requiresApproval: action.risk !== "read",
               retryable: action.idempotency !== "none",
-              parametersSchema: actionParamsSchema(action),
+              parametersSchema: actionParamsSchema(action, fields),
             },
             execute: async (args: Record<string, unknown>, context: PluginToolContext) => {
-              const { accountId: integrationAccountId, idempotencyKey, ...actionInput } = args
-              if (typeof integrationAccountId !== "string" || integrationAccountId.length === 0) {
-                throw new Error("Integration chat action requires accountId")
-              }
+              const call = readCall(args, fields, "chat")
               const authorization = await authorizeIntegrationAction({
                 pluginId,
                 integrationId: definition.id,
                 actionId: action.id,
-                integrationAccountId,
-                args: actionInput,
+                integrationAccountId: call.accountId,
+                args: call.input,
                 surface: "chat",
                 interactive: true,
                 sessionId: context.sessionId,
@@ -218,29 +336,30 @@ export async function registerIntegrationsForPlugin(
               if (authorization.decision === "deny") {
                 throw new Error(`Integration action denied: ${authorization.reason}`)
               }
+              const signal = context.signal ? { signal: context.signal } : {}
               const job = await executeIntegrationAction(
                 pluginId,
                 {
                   integrationId: definition.id,
-                  accountId: integrationAccountId,
+                  accountId: call.accountId,
                   actionId: action.id,
-                  input: actionInput,
+                  input: call.input,
                   idempotencyKey:
-                    typeof idempotencyKey === "string" && idempotencyKey.length > 0
-                      ? idempotencyKey
-                      : action.risk === "read" || action.idempotency === "none"
-                        ? undefined
-                        : `${context.invocationId ?? crypto.randomUUID()}:${action.id}`,
+                    call.idempotencyKey ??
+                    (action.risk === "read" || action.idempotency === "none"
+                      ? undefined
+                      : `${context.invocationId ?? crypto.randomUUID()}:${action.id}`),
                   source: "chat",
                 },
                 {
                   kind: "tool-call",
                   executionRunId: context.executionRunId ?? "",
                   ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+                  ...signal,
                 }
               )
               return authorization.decision === "allow" && job.status === "awaiting_approval"
-                ? approveIntegrationActionJob(job.id)
+                ? approveIntegrationActionJob(job.id, signal)
                 : job
             },
           })
@@ -248,31 +367,27 @@ export async function registerIntegrationsForPlugin(
       }
       disposers.push(
         workflow.registerNode({
-          kind: `action.${action.id}`,
+          kind: nodeKinds.get(action)!,
           typeVersion: 1,
           category: "plugin",
           label: action.label,
-          description: action.description ?? `${definition.label}: ${action.label}`,
+          description: action.description ?? label,
           iconName: "Plug",
           keywords: [definition.id, ...definition.resourceKinds, action.risk],
-          paramsSchema: actionParamsSchema(action),
-          retryable: false,
-          timeoutMs: action.timeoutMs,
+          paramsSchema: actionParamsSchema(action, fields),
+          // The job's key comes from the step, so running the step again finds
+          // the job it already has. The job limits its own attempts; a step
+          // that waits for a person has no limit of its own.
+          retryable: true,
+          timeoutMs: 0,
           execute: async (context) => {
-            const {
-              accountId: integrationAccountId,
-              idempotencyKey,
-              ...actionInput
-            } = context.params
-            if (typeof integrationAccountId !== "string" || integrationAccountId.length === 0) {
-              throw new Error("Integration workflow action requires accountId")
-            }
+            const call = readCall(context.params, fields, "workflow")
             const authorization = await authorizeIntegrationAction({
               pluginId,
               integrationId: definition.id,
               actionId: action.id,
-              integrationAccountId,
-              args: actionInput,
+              integrationAccountId: call.accountId,
+              args: call.input,
               surface: "workflow",
               interactive: false,
               workflowId: context.workflowId,
@@ -280,28 +395,29 @@ export async function registerIntegrationsForPlugin(
             if (authorization.decision !== "allow") {
               throw new Error(`Integration workflow action denied: ${authorization.reason}`)
             }
+            const { signal } = context
             const job = await executeIntegrationAction(
               pluginId,
               {
                 integrationId: definition.id,
-                accountId: integrationAccountId,
+                accountId: call.accountId,
                 actionId: action.id,
-                input: actionInput,
+                input: call.input,
+                // `stepKey` names one round of a loop, where `stepId` is shared.
                 idempotencyKey:
-                  typeof idempotencyKey === "string" && idempotencyKey.length > 0
-                    ? idempotencyKey
-                    : action.idempotency === "none"
-                      ? undefined
-                      : `${context.runId}:${context.stepId}`,
+                  call.idempotencyKey ?? `${context.runId}:${context.stepKey ?? context.stepId}`,
                 source: "workflow",
               },
-              { kind: "workflow", workflowId: context.workflowId, runId: context.runId }
+              { kind: "workflow", workflowId: context.workflowId, runId: context.runId, signal }
             )
             return {
-              output:
+              output: await finishStepJob(
                 job.status === "awaiting_approval"
-                  ? await approveIntegrationActionJob(job.id)
+                  ? await approveIntegrationActionJob(job.id, { signal })
                   : job,
+                label,
+                context
+              ),
             }
           },
         })

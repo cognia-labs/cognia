@@ -1005,7 +1005,11 @@ export interface PluginManifest {
    * resources, webhook events, typed actions, and optional Inbox projections.
    */
   integrations?: PluginIntegrationDef[]
-  /** Unified external-service identities that compose semantic and browser providers. */
+  /**
+   * Unified external-service identities that compose semantic and browser
+   * providers. An integration that none of them offers keeps a service of its
+   * own, as it has when this list is absent.
+   */
   services?: PluginServiceDef[]
   /** Declarative HTTP API providers referenced by `services[].providers`. */
   openApiProviders?: PluginOpenApiProviderDef[]

@@ -74,6 +74,7 @@ import {
 import { withNamedLock } from "@/lib/locks/named-lock"
 import { parseGithubHost } from "@/lib/github/host"
 import { isIntegrationRuntimeOwner } from "./runtime-owner"
+import { WorkflowLeaseLostError } from "@/lib/workflow/runtime/run-lease"
 import {
   approveIntegrationActionJob,
   authenticatedIntegrationRequest,
@@ -81,6 +82,7 @@ import {
   cancelIntegrationActionJob,
   cancelIntegrationActionJobsForAccounts,
   executeIntegrationAction,
+  finishedIntegrationActionJob,
   drainIntegrationActionJobs,
   runIntegrationActionJob,
   resolveIntegrationActionAvailability,
@@ -712,6 +714,170 @@ describe("Integration action runner", () => {
     expect(handler).toHaveBeenCalledTimes(1)
   })
 
+  it("gives up the slots of handlers that ignore their signal, and lets them send nothing more", async () => {
+    const release = deferred<void>()
+    const late: Array<Promise<unknown>> = []
+    const entered: string[] = []
+    const account = await setup(async (_input, context) => {
+      entered.push(context.jobId)
+      if (entered.length > 4)
+        return context.authenticatedRequest("https://api.example.test/issues", { method: "POST" })
+      await release.promise
+      const sent = context.authenticatedRequest("https://api.example.test/issues", {
+        method: "POST",
+      })
+      late.push(sent.catch((error: Error) => error.message))
+      await sent
+      return { updated: true }
+    })
+    const request = jest.fn()
+    setIntegrationAuthenticatedRequestExecutorForTesting(async <T>() => {
+      request()
+      return { status: 200, headers: {}, data: {} as T }
+    })
+    const jobs: string[] = []
+    for (let index = 0; index < 5; index += 1) {
+      const job = await queue(account.id)
+      await getDb().integrationActionJobs.update(job.id, { idempotencyKey: undefined })
+      jobs.push(job.id)
+    }
+    const drain = drainIntegrationActionJobs()
+    while (entered.length < 4) await new Promise((resolve) => setTimeout(resolve, 5))
+    const stuck = [...entered]
+    for (const id of stuck) await cancelIntegrationActionJob(id)
+    // The drain ends although none of the four handlers has returned.
+    await drain
+    const [fifth] = jobs.filter((id) => !stuck.includes(id))
+    expect(await getIntegrationActionJob(fifth)).toMatchObject({ status: "succeeded" })
+    expect(request).toHaveBeenCalledTimes(1)
+
+    release.resolve()
+    while (late.length < 4) await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(await Promise.all(late)).toEqual(Array(4).fill("Action cancelled or timed out"))
+    expect(request).toHaveBeenCalledTimes(1)
+    for (const id of stuck)
+      expect(await getIntegrationActionJob(id)).toMatchObject({ status: "cancelled" })
+  })
+
+  it("stops a request by its own signal as well as by the job's", async () => {
+    const seen: Array<AbortSignal | undefined> = []
+    setIntegrationAuthenticatedRequestExecutorForTesting(
+      async <T>(
+        _plugin: string,
+        _account: string,
+        _url: string,
+        init?: { signal?: AbortSignal }
+      ) => {
+        seen.push(init?.signal)
+        return new Promise<{ status: number; headers: Record<string, string>; data: T }>(
+          (_resolve, reject) =>
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason))
+        )
+      }
+    )
+    const url = "https://api.example.test/issues/1"
+    const account = await setup(async (_input, context) => {
+      const already = AbortSignal.abort(new Error("not wanted"))
+      await expect(context.authenticatedRequest(url, { signal: already })).rejects.toThrow(
+        "not wanted"
+      )
+      expect(seen).toHaveLength(0)
+
+      const own = new AbortController()
+      const sent = context.authenticatedRequest(url, { signal: own.signal })
+      while (!seen.length) await new Promise((resolve) => setTimeout(resolve, 1))
+      own.abort(new Error("took too long"))
+      await expect(sent).rejects.toThrow("took too long")
+      // Only the request ended: the job goes on.
+      expect(context.signal.aborted).toBe(false)
+      return { updated: true }
+    })
+    const job = await queue(account.id)
+    expect(
+      await runIntegrationActionJob(job.id, { localAuthorization: LOCAL_PERSON_RUN })
+    ).toMatchObject({ status: "succeeded" })
+  })
+
+  describe("a caller that is stopped", () => {
+    const workflow = (signal: AbortSignal) =>
+      ({ kind: "workflow", workflowId: "wf_1", runId: "wr_1", signal }) as const
+    const update = (accountId: string, key: string) => ({
+      integrationId: "example",
+      accountId,
+      actionId: "issue.update",
+      input: { issueId: "EX-1" },
+      idempotencyKey: key,
+    })
+    beforeEach(async () => {
+      await startToolExecutionRun(undefined, {
+        runId: "execution:workflow:wr_1",
+        automation: "schedule",
+      })
+    })
+
+    it("starts nothing, and cancels the job it was waiting for", async () => {
+      const entered = deferred<AbortSignal>()
+      const release = deferred<void>()
+      const account = await setup(async (_input, context) => {
+        entered.resolve(context.signal)
+        await release.promise
+      })
+      await expect(
+        executeIntegrationAction(
+          "example-delivery",
+          update(account.id, "before"),
+          workflow(AbortSignal.abort(new Error("run stopped")))
+        )
+      ).rejects.toThrow("run stopped")
+      expect(await getDb().integrationActionJobs.count()).toBe(0)
+
+      const run = new AbortController()
+      const waiting = await executeIntegrationAction(
+        "example-delivery",
+        update(account.id, "during"),
+        workflow(run.signal)
+      )
+      expect(waiting).toMatchObject({ status: "awaiting_approval" })
+      const running = approveIntegrationActionJob(waiting.id, { signal: run.signal })
+      const jobSignal = await entered.promise
+      run.abort(new Error("run stopped"))
+      expect(await running).toMatchObject({ status: "cancelled" })
+      expect(jobSignal.aborted).toBe(true)
+      release.resolve()
+    })
+
+    it("cancels a job that waits for a person, unless the run only moved elsewhere", async () => {
+      const handler = jest.fn(async () => ({ updated: true }))
+      const account = await setup(handler)
+      const waiting = (key: string) =>
+        executeIntegrationAction(
+          "example-delivery",
+          update(account.id, key),
+          workflow(new AbortController().signal)
+        )
+      const stopped = await waiting("stopped")
+      const run = new AbortController()
+      const ended = finishedIntegrationActionJob(stopped.id, run.signal)
+      run.abort(new Error("run stopped"))
+      expect(await ended).toMatchObject({ id: stopped.id, status: "cancelled" })
+
+      const moved = await waiting("moved")
+      const lease = new AbortController()
+      const left = finishedIntegrationActionJob(moved.id, lease.signal)
+      lease.abort(new WorkflowLeaseLostError())
+      await expect(left).rejects.toBeInstanceOf(WorkflowLeaseLostError)
+      expect(await getIntegrationActionJob(moved.id)).toMatchObject({
+        status: "awaiting_approval",
+      })
+
+      // The next executor waits for the same job and gets its result.
+      const next = finishedIntegrationActionJob(moved.id, new AbortController().signal)
+      await approveIntegrationActionJob(moved.id)
+      expect(await next).toMatchObject({ id: moved.id, status: "succeeded" })
+      expect(handler).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it("keeps cancellation terminal when a handler ignores abort and resolves late", async () => {
     const entered = deferred<void>()
     const release = deferred<void>()
@@ -784,14 +950,16 @@ describe("Integration action runner", () => {
         expect(cancelIntegrationActionJobRecord).not.toHaveBeenCalled()
         await jest.advanceTimersByTimeAsync(1)
         expect(context.signal.aborted).toBe(true)
-        expect(cancelIntegrationActionJobRecord).toHaveBeenCalledTimes(1)
-        expect(cancelIntegrationActionJobRecord).toHaveBeenCalledWith(
-          job.id,
-          { error: "Action cancelled or timed out" },
-          claimed!.claimToken
-        )
+        for (const call of jest.mocked(cancelIntegrationActionJobRecord).mock.calls)
+          expect(call).toEqual([
+            job.id,
+            { error: "Action cancelled or timed out" },
+            claimed!.claimToken,
+          ])
         await jest.mocked(cancelIntegrationActionJobRecord).mock.results[0].value
-        expect(settled).toBe(false)
+        // The job ends here; the handler it left behind is still waiting.
+        await expect(execution).resolves.toMatchObject({ status: "cancelled" })
+        expect(settled).toBe(true)
         const cancelled = await getIntegrationActionJob(job.id)
         expect(cancelled).toMatchObject({
           status: "cancelled",
@@ -2636,6 +2804,47 @@ describe("Integration action runner", () => {
           runId: "wr_2",
         })
       ).resolves.toMatchObject({ status: "awaiting_approval" })
+    })
+
+    it("keeps the receipt of the answer a held job took, and not of the one that came second", async () => {
+      outboundSettings = enforceGithub
+      const actualDb =
+        jest.requireActual<typeof import("@/lib/db/integrations")>("@/lib/db/integrations")
+      const handler = jest.fn(async () => ({ commented: true }))
+      const account = await setupGithub(handler)
+      const human = async () =>
+        (await receipts())
+          .filter((r) => r.decision.authority === "human")
+          .map((r) => r.decision.outcome)
+
+      // The refusal is stored while the approval is on its way.
+      const refused = await executeIntegrationAction("github-delivery", comment(account.id, "k1"))
+      jest
+        .mocked(updateIntegrationActionJob)
+        .mockImplementationOnce(async (jobId, patch, condition) => {
+          await cancelIntegrationActionJob(jobId, { actor: "person" })
+          return actualDb.updateIntegrationActionJob(jobId, patch, condition)
+        })
+      await expect(
+        approveIntegrationActionJob(refused.id, { actor: "person" })
+      ).resolves.toMatchObject({ status: "cancelled" })
+      expect(await human()).toEqual(["deny"])
+      expect(handler).not.toHaveBeenCalled()
+
+      // And the other way round: it has run by the time the refusal is stored.
+      await getDb().actionReviewReceipts.clear()
+      const released = await executeIntegrationAction("github-delivery", comment(account.id, "k2"))
+      jest
+        .mocked(cancelIntegrationActionJobRecord)
+        .mockImplementationOnce(async (jobId, patch, token) => {
+          await approveIntegrationActionJob(jobId, { actor: "person" })
+          return actualDb.cancelIntegrationActionJobRecord(jobId, patch, token)
+        })
+      await expect(
+        cancelIntegrationActionJob(released.id, { actor: "person" })
+      ).resolves.toMatchObject({ status: "succeeded" })
+      expect(await human()).toEqual(["allow"])
+      expect(handler).toHaveBeenCalledTimes(1)
     })
 
     it("withdraws a held job's push when its plugin cancels it, without a person's refusal", async () => {

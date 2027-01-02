@@ -101,6 +101,8 @@ import {
 import { classifyIntegrationResponse } from "@/lib/external-services/routing"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
+import { isLeaseLostError } from "@/lib/workflow/runtime/run-lease"
+import { raceWithAbortSignal } from "@cognia/primitives/with-timeout"
 import {
   getIntegrationActionHandler,
   getRegisteredIntegration,
@@ -173,8 +175,8 @@ import {
  * code.
  */
 export type IntegrationActionCaller =
-  | { kind: "tool-call"; sessionId?: string; executionRunId?: string }
-  | { kind: "workflow"; workflowId: string; runId: string }
+  | { kind: "tool-call"; sessionId?: string; executionRunId?: string; signal?: AbortSignal }
+  | { kind: "workflow"; workflowId: string; runId: string; signal?: AbortSignal }
   /**
    * A person confirmed this exact write by hand (a writeback or publish
    * dialog). Its human receipt is the write's authority; the outbound policy
@@ -197,6 +199,8 @@ export interface IntegrationJobAnswer {
   actor?: "person"
   /** A person allowed the recipients for the rest of the request. */
   forRequest?: boolean
+  /** The caller that waits for the approved job. Stopping it cancels the job. */
+  signal?: AbortSignal
 }
 
 const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"])
@@ -1736,6 +1740,8 @@ async function executeAuthorizedIntegrationAction(
       ? callerCredentialContext
       : (hostCredentialContext ?? callerCredentialContext)
   const callerPluginId = pluginId
+  const signal = caller && "signal" in caller ? caller.signal : undefined
+  signal?.throwIfAborted()
   let botBinding: IntegrationActionJob["botBinding"]
   let botAuthorization: Extract<IntegrationAuthorization, { kind: "bot" }> | undefined
   if (input.binding) {
@@ -2029,19 +2035,87 @@ async function executeAuthorizedIntegrationAction(
     kind: `action.${input.actionId}.queued`,
     outcome: "allowed",
   })
-  return runIntegrationActionJob(job.id)
+  return runForCaller(job.id, signal)
 }
 
 /**
- * The receipt of a person's answer to a held job, and the job's outbound
- * record without the hold. A refusal fences the recipients for the rest of
- * the request (ADR-0239).
+ * A caller that is stopped takes its job with it. A workflow run that only
+ * moved to another executor still wants the job, and waits for it there.
+ */
+function cancelWithCaller(jobId: string, signal: AbortSignal | undefined): () => void {
+  if (!signal) return () => {}
+  const stop = () => {
+    if (isLeaseLostError(signal.reason)) return
+    cancelIntegrationActionJob(jobId).catch((error: unknown) =>
+      loggers.plugin.error("Integration action cancellation failed", { jobId, error })
+    )
+  }
+  if (signal.aborted) stop()
+  else signal.addEventListener("abort", stop, { once: true })
+  return () => signal.removeEventListener("abort", stop)
+}
+
+async function runForCaller(
+  jobId: string,
+  signal: AbortSignal | undefined
+): Promise<IntegrationActionJob> {
+  const release = cancelWithCaller(jobId, signal)
+  try {
+    return await runIntegrationActionJob(jobId)
+  } finally {
+    release()
+  }
+}
+
+/**
+ * The job once it has ended, however long a person or the service takes. The
+ * stored row decides, so an answer given in another window or after a restart
+ * counts. Stopping `signal` cancels the job.
+ */
+export async function finishedIntegrationActionJob(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<IntegrationActionJob> {
+  const release = cancelWithCaller(jobId, signal)
+  let detach = () => {}
+  let subscription: { unsubscribe: () => void } | undefined
+  try {
+    return await new Promise((resolve, reject) => {
+      const leave = () => {
+        if (isLeaseLostError(signal?.reason)) reject(signal.reason)
+      }
+      detach = () => signal?.removeEventListener("abort", leave)
+      signal?.addEventListener("abort", leave)
+      leave()
+      subscription = liveQuery(() => getIntegrationActionJob(jobId)).subscribe({
+        next: (job) => {
+          if (!job) reject(new Error(`Integration action job "${jobId}" was not found`))
+          else if (isIntegrationActionJobTerminal(job.status)) resolve(job)
+        },
+        error: reject,
+      })
+    })
+  } finally {
+    subscription?.unsubscribe()
+    detach()
+    release()
+  }
+}
+
+/**
+ * What a person's answer to a held job changes on the job, and the receipt of
+ * that answer. A refusal fences the recipients for the rest of the request
+ * (ADR-0239). Two answers can race, so the receipt is recorded only once the
+ * job took this one: see {@link recordAnswer}.
  */
 async function answerHold(
   job: IntegrationActionJob,
   answer: "approved" | "denied",
   forRequest: boolean | undefined
-): Promise<Pick<IntegrationActionJob, "outbound" | "authorizedBy">> {
+): Promise<{
+  change: Pick<IntegrationActionJob, "outbound" | "authorizedBy">
+  receipt: IntegrationReceipt
+}> {
   const { held: _held, ...outbound } = job.outbound!
   const receipt = heldJobAnswerReceipt({
     outbound,
@@ -2050,19 +2124,30 @@ async function answerHold(
     answer,
     ...(forRequest ? { forRequest: true } : {}),
   })
-  await recordIntegrationReceipt(receipt)
   return {
-    outbound,
-    ...(answer === "approved"
-      ? {
-          authorizedBy: {
-            receiptId: receipt.request.requestId,
-            authority: "human" as const,
-            grantScope: receipt.decision.grant?.scope ?? "once",
-          },
-        }
-      : {}),
+    receipt,
+    change: {
+      outbound,
+      ...(answer === "approved"
+        ? {
+            authorizedBy: {
+              receiptId: receipt.request.requestId,
+              authority: "human" as const,
+              grantScope: receipt.decision.grant?.scope ?? "once",
+            },
+          }
+        : {}),
+    },
   }
+}
+
+/** Record an answer when `job`, as the conditional write returned it, is the one that took it. */
+async function recordAnswer(
+  job: IntegrationActionJob,
+  answer: Awaited<ReturnType<typeof answerHold>> | undefined
+): Promise<void> {
+  if (answer && job.outbound === answer.change.outbound)
+    await recordIntegrationReceipt(answer.receipt)
 }
 
 /**
@@ -2078,10 +2163,12 @@ export async function approveIntegrationActionJob(
   if (!job) throw new Error(`Integration action job "${jobId}" was not found`)
   if (job.status !== "awaiting_approval") return job
   let hold: Partial<IntegrationActionJob> = {}
+  let answered: Awaited<ReturnType<typeof answerHold>> | undefined
   if (job.outbound?.held) {
     if (answer.actor !== "person") return job
     withdrawHeldIntegrationJob(jobId)
-    hold = await answerHold(job, "approved", answer.forRequest)
+    answered = await answerHold(job, "approved", answer.forRequest)
+    hold = answered.change
   } else if (answer.actor === "person" && !job.authorizedBy) {
     hold = { authorizedBy: { authority: "human", grantScope: "once" } }
   }
@@ -2099,10 +2186,11 @@ export async function approveIntegrationActionJob(
       },
     }
   )
+  await recordAnswer(approved, answered)
   // Secondary windows do not have plugin handlers. The owner drain picks up
   // this durable approval; racing answers cannot queue a terminal job again.
   return approved.status === "queued" && (await isIntegrationRuntimeOwner())
-    ? runIntegrationActionJob(jobId)
+    ? runForCaller(jobId, answer.signal)
     : approved
 }
 
@@ -2339,6 +2427,7 @@ export async function runIntegrationActionJob(
       signal: controller.signal,
       authenticatedRequest: async <T>(input: string, init?: IntegrationRequestInit) => {
         if (controller.signal.aborted) throw new Error("Action cancelled or timed out")
+        init?.signal?.throwIfAborted()
         await assertServiceWrite()
         let verifiedBotAccount: VerifiedBotAccount | undefined
         if (job.botBinding) {
@@ -2390,7 +2479,9 @@ export async function runIntegrationActionJob(
           hostBound: true,
           ...(READ_METHODS.has(method) ? {} : { onRemoteWrite: trackWrite(writes) }),
           verifiedBotAccount,
-          signal: controller.signal,
+          signal: init?.signal
+            ? AbortSignal.any([controller.signal, init.signal])
+            : controller.signal,
           beforeSend: async () => {
             await assertServiceWrite()
             await assertActiveClaim(!READ_METHODS.has(method))
@@ -2425,11 +2516,17 @@ export async function runIntegrationActionJob(
     // Keep persisted/approved input immutable. This value comes only from the host publication.
     if (!(await released())) await assertPersonalEgress(jobCredentialContext(job.id))
     await assertServiceWrite()
-    const output = await withPluginJobExecutionContext(job.pluginId, job.id, () =>
-      handler(
-        approvedHeadSha ? { ...job.input, expectedHeadSha: approvedHeadSha } : job.input,
-        context
-      )
+    // A handler that ignores its signal must not keep the account's slot. What
+    // it still does is without effect here: every request it could send checks
+    // the signal, and nothing reads its result.
+    const output = await raceWithAbortSignal(
+      withPluginJobExecutionContext(job.pluginId, job.id, () =>
+        handler(
+          approvedHeadSha ? { ...job.input, expectedHeadSha: approvedHeadSha } : job.input,
+          context
+        )
+      ),
+      controller.signal
     )
     if (controller.signal.aborted) return cancelClaim("Action cancelled or timed out")
     const outputValidation = action.outputSchema
@@ -2562,17 +2659,17 @@ export async function cancelIntegrationActionJob(
   if (!job) throw new Error(`Integration action job "${jobId}" was not found`)
   if (isIntegrationActionJobTerminal(job.status)) return cancelIntegrationActionJobRecord(jobId)
   let hold: Partial<IntegrationActionJob> = {}
+  let answered: Awaited<ReturnType<typeof answerHold>> | undefined
   if (job.outbound?.held) {
     withdrawHeldIntegrationJob(jobId)
-    hold =
-      answer.actor === "person"
-        ? await answerHold(job, "denied", false)
-        : { outbound: { ...job.outbound, held: undefined } }
+    if (answer.actor === "person") answered = await answerHold(job, "denied", false)
+    hold = answered?.change ?? { outbound: { ...job.outbound, held: undefined } }
   }
   const cancelled = await cancelIntegrationActionJobRecord(jobId, {
     ...hold,
     error: "Cancelled by user",
   })
+  await recordAnswer(cancelled, answered)
   if (cancelled.status === "cancelled") {
     runningControllers.get(jobId)?.abort()
   }

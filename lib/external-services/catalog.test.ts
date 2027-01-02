@@ -3,6 +3,7 @@ import type { PluginServiceDef } from "@cognia/plugin-contract/types/plugin/plug
 
 import {
   __resetExternalServiceCatalogForTesting,
+  getExternalCapability,
   listExternalCapabilities,
   registerExternalCapabilities,
   registerExternalServices,
@@ -67,6 +68,42 @@ describe("external service capability catalog", () => {
     expect(listExternalCapabilities()).toEqual([other, next])
     registerExternalCapabilities("plugin-a", "design", "semantic", [], "replace")
     expect(listExternalCapabilities()).toEqual([other])
+  })
+
+  it("looks a capability up without reading those of other services", () => {
+    let foreignReads = 0
+    registerExternalServices("demo", [
+      { ...service, id: "mine" },
+      { ...service, id: "other" },
+    ])
+    const entry = (serviceId: string, capabilityId: string): ExternalCapability => ({
+      pluginId: "demo",
+      serviceId,
+      providerId: "semantic",
+      capabilityId,
+      kind: "action",
+      risk: "read",
+      surfaces: ["chat"],
+    })
+    const foreign = Array.from({ length: 50 }, (_, i) => entry("other", `c${i}`))
+    registerExternalCapabilities("demo", "other", "semantic", foreign)
+    registerExternalCapabilities("demo", "mine", "semantic", [entry("mine", "list")])
+    for (const capability of foreign)
+      Object.defineProperty(capability, "surfaces", {
+        get: () => {
+          foreignReads += 1
+          return ["chat"]
+        },
+      })
+
+    expect(
+      listExternalCapabilities({ pluginId: "demo", serviceId: "mine", surface: "chat" })
+    ).toEqual([entry("mine", "list")])
+    expect(getExternalCapability(entry("mine", "list"))).toEqual(entry("mine", "list"))
+    expect(getExternalCapability(entry("other", "missing"))).toBeUndefined()
+    expect(foreignReads).toBe(0)
+    unregisterExternalServicesByPlugin("demo")
+    expect(listExternalCapabilities()).toEqual([])
   })
 
   it("registers provider capabilities and removes them with plugin lifecycle", () => {

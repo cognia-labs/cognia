@@ -19,44 +19,45 @@ import type { PluginManifest, PluginTool } from "@cognia/plugin-contract/types/p
 import {
   approveIntegrationActionJob,
   executeIntegrationAction,
+  finishedIntegrationActionJob,
 } from "@/lib/integrations/action-runner"
+import { listServiceConnections } from "@/lib/db/external-services"
 import { getIntegrationAccount } from "@/lib/db/integrations"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import { authorizeExternalCapability } from "@/lib/external-services/grants"
 
 jest.mock("@/lib/db/integrations", () => ({
   getIntegrationAccount: jest.fn(async () => undefined),
+  isIntegrationActionJobTerminal:
+    jest.requireActual("@/lib/db/integrations").isIntegrationActionJobTerminal,
 }))
 jest.mock("@/lib/plugin/auth/connection-manager", () => ({ getConnectionManager: jest.fn() }))
 
 jest.mock("@/lib/integrations/action-runner", () => ({
   executeIntegrationAction: jest.fn(),
   approveIntegrationActionJob: jest.fn(),
+  finishedIntegrationActionJob: jest.fn(),
 }))
 jest.mock("@/lib/db/external-services", () => ({
-  listServiceConnections: jest.fn(async () => [
-    {
-      id: "conn-1",
-      serviceId: "svc",
-      providerId: "prov",
-      providerRef: { kind: "integration", accountId: "acct-1" },
-    },
-  ]),
+  listServiceConnections: jest.fn(),
   listCapabilityGrants: jest.fn(async () => []),
 }))
 jest.mock("@/lib/external-services/catalog", () => ({
-  listExternalServices: () => [
-    {
+  listExternalServices: () =>
+    ["svc", "other-svc"].map((id) => ({
       definition: {
-        id: "svc",
-        providers: [{ id: "prov", kind: "integration", contributionId: "example" }],
+        id,
+        providers: ["example", "second"].map((contributionId) => ({
+          id: contributionId === "example" ? "prov" : "second-prov",
+          kind: "integration",
+          contributionId,
+        })),
       },
-    },
-  ],
-  listExternalCapabilities: () => [],
+    })),
+  getExternalCapability: () => undefined,
 }))
 jest.mock("@/lib/external-services/grants", () => ({
-  authorizeExternalCapability: jest.fn(async () => ({ decision: "allow" })),
+  authorizeExternalCapability: jest.fn(),
   extractCapabilityResourceScopes: () => ({ ok: true, scopes: [] }),
 }))
 
@@ -67,6 +68,18 @@ describe("Integration manifest bridge", () => {
     __resetRegistryForTesting()
     __resetPluginCatalogForTesting()
     jest.mocked(getIntegrationAccount).mockResolvedValue(undefined)
+    jest.mocked(authorizeExternalCapability).mockReturnValue({
+      decision: "allow",
+      reason: "read-default",
+    })
+    jest.mocked(listServiceConnections).mockResolvedValue([
+      {
+        id: "conn-1",
+        serviceId: "svc",
+        providerId: "prov",
+        providerRef: { kind: "integration", accountId: "acct-1" },
+      },
+    ] as never)
   })
 
   it("passes consumer identity and current connection revision to bridge authorization", async () => {
@@ -207,7 +220,9 @@ describe("Integration manifest bridge", () => {
     } as PluginManifest
     const job = { id: "job-1", status: "awaiting_approval" }
     jest.mocked(executeIntegrationAction).mockResolvedValue(job as never)
-    jest.mocked(approveIntegrationActionJob).mockResolvedValue(job as never)
+    jest
+      .mocked(approveIntegrationActionJob)
+      .mockResolvedValue({ ...job, status: "succeeded" } as never)
     const tools: Array<{ execute: (args: unknown, context: unknown) => Promise<unknown> }> = []
     await registerIntegrationsForPlugin(
       "example-delivery",
@@ -219,30 +234,248 @@ describe("Integration manifest bridge", () => {
       }
     )
 
+    const { signal } = new AbortController()
     await tools[0].execute(
       { accountId: "acct-1", issueId: "1" },
-      { sessionId: "s1", invocationId: "invocation-1", executionRunId: "exact-run" }
+      { sessionId: "s1", invocationId: "invocation-1", executionRunId: "exact-run", signal }
     )
     expect(executeIntegrationAction).toHaveBeenLastCalledWith(
       "example-delivery",
       expect.objectContaining({ source: "chat", idempotencyKey: "invocation-1:issue.comment" }),
-      { kind: "tool-call", sessionId: "s1", executionRunId: "exact-run" }
+      { kind: "tool-call", sessionId: "s1", executionRunId: "exact-run", signal }
     )
     // The bridge's own automatic approval; a held job ignores it.
-    expect(approveIntegrationActionJob).toHaveBeenLastCalledWith("job-1")
+    expect(approveIntegrationActionJob).toHaveBeenLastCalledWith("job-1", { signal })
 
     await getExecutor("example-delivery.action.issue.comment" as never, 1)!.execute({
       params: { accountId: "acct-1", issueId: "1" },
       workflowId: "wf-1",
       runId: "wr-1",
       stepId: "step-1",
+      signal,
     } as never)
     expect(executeIntegrationAction).toHaveBeenLastCalledWith(
       "example-delivery",
       expect.objectContaining({ source: "workflow", idempotencyKey: "wr-1:step-1" }),
-      { kind: "workflow", workflowId: "wf-1", runId: "wr-1" }
+      { kind: "workflow", workflowId: "wf-1", runId: "wr-1", signal }
     )
+    expect(approveIntegrationActionJob).toHaveBeenLastCalledWith("job-1", { signal })
     await unregisterIntegrationsForPlugin("example-delivery")
+  })
+
+  describe("as a workflow step", () => {
+    const action = (id: string, inputSchema: Record<string, unknown> = { type: "object" }) => ({
+      id,
+      label: id,
+      handler: "act",
+      inputSchema,
+      risk: "write" as const,
+      idempotency: "none" as const,
+    })
+    const integration = (id: string, actions: ReturnType<typeof action>[]) => ({
+      id,
+      label: id,
+      authStrategies: [],
+      resourceKinds: [],
+      eventTypes: [],
+      actions,
+    })
+    const tools: PluginTool[] = []
+    const register = (integrations: PluginManifest["integrations"]) => {
+      tools.length = 0
+      return registerIntegrationsForPlugin(
+        "example-delivery",
+        { id: "example-delivery", integrations } as unknown as PluginManifest,
+        { act: jest.fn() },
+        (tool) => {
+          tools.push(tool)
+          return () => undefined
+        }
+      )
+    }
+    const log = jest.fn()
+    const run = (
+      kind: string,
+      params: Record<string, unknown>,
+      step: Record<string, unknown> = {}
+    ) =>
+      getExecutor(`example-delivery.${kind}` as never, 1)!.execute({
+        params,
+        workflowId: "wf-1",
+        runId: "wr-1",
+        stepId: "send",
+        signal: new AbortController().signal,
+        log,
+        ...step,
+      } as never)
+    const answer = (job: Record<string, unknown>) =>
+      jest.mocked(executeIntegrationAction).mockResolvedValue({ id: "job-1", ...job } as never)
+    const sent = () => jest.mocked(executeIntegrationAction).mock.calls.map(([, input]) => input)
+
+    beforeEach(() => answer({ status: "succeeded", output: { ok: true } }))
+    afterEach(() => unregisterIntegrationsForPlugin("example-delivery"))
+
+    it("has a result only when its job succeeded", async () => {
+      await register([integration("example", [action("send")])])
+      const send = () => run("action.send", { accountId: "acct-1" })
+      await expect(send()).resolves.toMatchObject({ output: { output: { ok: true } } })
+
+      answer({ status: "failed", error: "No such channel" })
+      await expect(send()).rejects.toMatchObject({
+        message: "example: send: it failed (No such channel)",
+        retryable: false,
+      })
+      answer({ status: "cancelled", error: "Cancelled by user" })
+      await expect(send()).rejects.toThrow("it was cancelled")
+      answer({ status: "deadlettered", remoteOutcome: "unknown", error: "Connection lost" })
+      await expect(send()).rejects.toMatchObject({
+        message: expect.stringContaining("not known whether the service applied it"),
+        retryable: false,
+      })
+      expect(finishedIntegrationActionJob).not.toHaveBeenCalled()
+    })
+
+    it.each(["awaiting_approval", "retry_wait", "queued", "running"])(
+      "waits for a job that is %s",
+      async (status) => {
+        await register([integration("example", [action("send")])])
+        answer({ status })
+        jest
+          .mocked(approveIntegrationActionJob)
+          .mockResolvedValue({ id: "job-1", status: "awaiting_approval" } as never)
+        jest
+          .mocked(finishedIntegrationActionJob)
+          .mockResolvedValueOnce({ id: "job-1", status: "succeeded" } as never)
+          .mockResolvedValueOnce({ id: "job-1", status: "cancelled" } as never)
+        const { signal } = new AbortController()
+        const send = () => run("action.send", { accountId: "acct-1" }, { signal })
+        await expect(send()).resolves.toMatchObject({ output: { status: "succeeded" } })
+        expect(finishedIntegrationActionJob).toHaveBeenLastCalledWith("job-1", signal)
+        expect(log).toHaveBeenLastCalledWith("info", expect.any(String), { jobId: "job-1" })
+        await expect(send()).rejects.toThrow("it was cancelled")
+      }
+    )
+
+    it("does each round of a loop once, and finds the same job when a round runs again", async () => {
+      await register([integration("example", [action("send")])])
+      for (const stepKey of ["outer[0]/inner[0]/send", "outer[0]/inner[1]/send", undefined])
+        await run("action.send", { accountId: "acct-1" }, { stepKey })
+      await run("action.send", { accountId: "acct-1" }, { stepKey: "outer[0]/inner[1]/send" })
+      expect(sent().map(({ idempotencyKey }) => idempotencyKey)).toEqual([
+        "wr-1:outer[0]/inner[0]/send",
+        "wr-1:outer[0]/inner[1]/send",
+        "wr-1:send",
+        "wr-1:outer[0]/inner[1]/send",
+      ])
+      // Nothing is sent twice by running the step again, and a job that waits
+      // for a person is not cut short by the step's own deadline.
+      expect(getExecutor("example-delivery.action.send" as never, 1)).toMatchObject({
+        retryable: true,
+        timeoutMs: 0,
+      })
+    })
+
+    it("gives two integrations of one plugin their own node for the same action", async () => {
+      await register([
+        integration("example", [action("list")]),
+        integration("second", [action("list"), action("close")]),
+      ])
+      jest.mocked(listServiceConnections).mockResolvedValue(
+        ["acct-1", "acct-2"].map((accountId, index) => ({
+          id: accountId,
+          serviceId: "svc",
+          providerId: index ? "second-prov" : "prov",
+          providerRef: { kind: "integration", accountId },
+        })) as never
+      )
+      await run("action.list", { accountId: "acct-1" })
+      await run("action.second.list", { accountId: "acct-2" })
+      await run("action.close", { accountId: "acct-2" })
+      expect(sent().map(({ integrationId, actionId }) => `${integrationId}.${actionId}`)).toEqual([
+        "example.list",
+        "second.list",
+        "second.close",
+      ])
+      expect(
+        getPluginCatalogSnapshot()
+          .filter(({ pluginId }) => pluginId === "example-delivery")
+          .map(({ kind }) => kind)
+          .sort()
+      ).toEqual([
+        "example-delivery.action.close",
+        "example-delivery.action.list",
+        "example-delivery.action.second.list",
+      ])
+      await expect(
+        register([
+          integration("example", [action("list"), action("second.list")]),
+          integration("second", [action("list")]),
+        ])
+      ).rejects.toThrow("has the workflow node name of another action")
+    })
+
+    it("passes on input fields that have the name of a Host field", async () => {
+      const inputSchema = {
+        type: "object",
+        properties: { accountId: { type: "number" }, idempotencyKey: { type: "string" } },
+        required: ["accountId"],
+      }
+      await register([integration("example", [action("invoice", inputSchema)])])
+      const args = {
+        integrationAccountId: "acct-1",
+        integrationIdempotencyKey: "mine",
+        accountId: 42,
+        idempotencyKey: "theirs",
+      }
+      await tools[0].execute(args, { config: {} })
+      await run("action.invoice", args)
+      expect(sent()).toEqual(
+        Array(2).fill(
+          expect.objectContaining({
+            accountId: "acct-1",
+            idempotencyKey: "mine",
+            input: { accountId: 42, idempotencyKey: "theirs" },
+          })
+        )
+      )
+      expect(tools[0].definition.parametersSchema).toMatchObject({
+        properties: {
+          ...inputSchema.properties,
+          integrationAccountId: { type: "string" },
+          integrationIdempotencyKey: { type: "string" },
+        },
+        required: ["integrationAccountId", "accountId"],
+      })
+      await expect(run("action.invoice", { accountId: 42 })).rejects.toThrow(
+        "requires integrationAccountId"
+      )
+    })
+
+    it("is covered by any service that offers the integration, whichever comes first", async () => {
+      await register([integration("example", [action("send")])])
+      const connection = (serviceId: string, status: string) => ({
+        id: serviceId,
+        serviceId,
+        providerId: "prov",
+        status,
+        providerRef: { kind: "integration", accountId: "acct-1" },
+      })
+      const rows = [connection("svc", "suspended"), connection("other-svc", "connected")]
+      jest
+        .mocked(authorizeExternalCapability)
+        .mockImplementation(({ connection: { status } }) =>
+          status === "connected"
+            ? { decision: "allow", reason: "read-default" }
+            : { decision: "deny", reason: "connection-unavailable" }
+        )
+      const send = () => run("action.send", { accountId: "acct-1" })
+      jest.mocked(listServiceConnections).mockResolvedValue(rows as never)
+      await expect(send()).resolves.toBeDefined()
+      jest.mocked(listServiceConnections).mockResolvedValue([...rows].reverse() as never)
+      await expect(send()).resolves.toBeDefined()
+      jest.mocked(listServiceConnections).mockResolvedValue([rows[0]] as never)
+      await expect(send()).rejects.toThrow("connection-unavailable")
+    })
   })
 
   async function chatAction(
