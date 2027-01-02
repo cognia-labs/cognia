@@ -41,7 +41,15 @@
     "readOperations": "Read operations",
     "writeOperations": "Write operations",
     "identityConflict": "This account is already connected through another sign-in provider. Use the existing connection.",
-    "failed": "The connection could not be loaded or updated. Please try again.",
+    "failed": "The connection could not be updated. Please try again.",
+    "unread": {
+      "feishu": "Feishu accounts could not be checked. Their status may be out of date.",
+      "google": "Google accounts could not be checked. Their status may be out of date.",
+      "accounts": "The connected accounts could not be read.",
+      "access": "Which plugins have access to these accounts could not be read.",
+      "plugins": "Plugin names could not be read."
+    },
+    "retry": "Try again",
     "loading": "Loading connections…",
     "status": {
       "connected": "Connected",

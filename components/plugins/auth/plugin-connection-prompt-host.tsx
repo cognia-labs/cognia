@@ -66,7 +66,9 @@ export function PluginConnectionPromptHost() {
         key={request.id}
         pluginName={request.pluginName}
         candidates={request.candidates}
+        unavailable={request.unavailable}
         onDismiss={onDismiss}
+        onReconnect={() => resolveConnectionPrompt(request.id, { kind: "reconnect" })}
         onSelect={(ref) => resolveConnectionPrompt(request.id, { kind: "selected", ref })}
       />
     ) : (

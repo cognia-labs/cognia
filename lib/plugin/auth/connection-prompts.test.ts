@@ -50,6 +50,37 @@ it("removes a cancelled configuration prompt without disturbing the active reque
   }
 })
 
+it("takes a new sign-in as the answer only when a chosen account needs one", async () => {
+  let state!: ConnectionPromptState
+  const dispose = subscribeConnectionPrompts((value) => {
+    state = value
+  })
+  const picker = { kind: "picker" as const, pluginId: "p", pluginName: "P", candidates: [] }
+  const chosen = {
+    ref: "ref" as AuthConnectionRef,
+    providerId: "vendor",
+    accountLabel: "Account",
+    principalKind: "user" as const,
+    issuer: "https://issuer.test",
+    scopes: [],
+    status: "needs-reauth" as const,
+    revision: 1,
+  }
+  try {
+    const plain = requestConnectionPrompt(picker)
+    resolveConnectionPrompt(state.current!.id, { kind: "reconnect" })
+    expect(state.current).not.toBeNull()
+    resolveConnectionPrompt(state.current!.id, { kind: "dismissed" })
+    await expect(plain).resolves.toEqual({ kind: "dismissed" })
+
+    const again = requestConnectionPrompt({ ...picker, unavailable: chosen })
+    resolveConnectionPrompt(state.current!.id, { kind: "reconnect" })
+    await expect(again).resolves.toEqual({ kind: "reconnect" })
+  } finally {
+    dispose()
+  }
+})
+
 it("refuses configuration results for a non-configuration prompt", async () => {
   let state!: ConnectionPromptState
   const dispose = subscribeConnectionPrompts((value) => {

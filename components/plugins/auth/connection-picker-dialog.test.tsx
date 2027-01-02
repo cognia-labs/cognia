@@ -27,6 +27,7 @@ it("shows the account, issuer, organization and scopes and selects the opaque re
         pluginName="Calendar"
         candidates={[connection]}
         onSelect={onSelect}
+        onReconnect={() => {}}
         onDismiss={() => {}}
       />
     </NextIntlClientProvider>
@@ -38,6 +39,27 @@ it("shows the account, issuer, organization and scopes and selects the opaque re
   expect(onSelect).toHaveBeenCalledWith("ref")
 })
 
+it("names the account chosen earlier and offers to sign in to it again", async () => {
+  const onReconnect = jest.fn()
+  const onSelect = jest.fn()
+  render(
+    <NextIntlClientProvider locale="en" messages={{ plugins: { auth: en } }}>
+      <ConnectionPickerDialog
+        pluginName="Calendar"
+        candidates={[{ ...connection, ref: "other" as never, accountLabel: "Other" }]}
+        unavailable={{ ...connection, status: "needs-reauth" }}
+        onSelect={onSelect}
+        onReconnect={onReconnect}
+        onDismiss={() => {}}
+      />
+    </NextIntlClientProvider>
+  )
+  expect(screen.getByText(/Calendar uses Account, which needs a new sign-in/)).toBeVisible()
+  await userEvent.click(screen.getByRole("button", { name: "Sign in to Account again" }))
+  expect(onReconnect).toHaveBeenCalledTimes(1)
+  expect(onSelect).not.toHaveBeenCalled()
+})
+
 it("dismisses with Escape or the translated close button", async () => {
   const onDismiss = jest.fn()
   render(
@@ -46,6 +68,7 @@ it("dismisses with Escape or the translated close button", async () => {
         pluginName="Calendar"
         candidates={[connection]}
         onSelect={() => {}}
+        onReconnect={() => {}}
         onDismiss={onDismiss}
       />
     </NextIntlClientProvider>

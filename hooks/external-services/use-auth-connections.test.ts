@@ -72,6 +72,18 @@ it("does not mint Host discovery admission from a companion account list", async
 it("distinguishes a storage failure from an empty connection list", async () => {
   jest.mocked(listAuthConnections).mockRejectedValueOnce(new Error("storage unavailable"))
   const { result } = renderHook(useAuthConnections)
-  await waitFor(() => expect(result.current.failed).toBe(true))
+  await waitFor(() => expect(result.current.failed).toEqual(["accounts"]))
   expect(result.current.loading).toBe(false)
+})
+
+it("keeps the other accounts when one provider cannot be checked, until a retry succeeds", async () => {
+  const account = { id: "a", providerId: "vendor", ownerPluginId: null, status: "connected" }
+  jest.mocked(listLarkConnections).mockRejectedValueOnce(new Error("secret store locked"))
+  jest.mocked(listAuthConnections).mockResolvedValue([account] as never)
+  const { result } = renderHook(useAuthConnections)
+  await waitFor(() => expect(result.current.failed).toEqual(["feishu"]))
+  expect(result.current.rows.map(({ connection }) => connection.id)).toEqual(["a"])
+  act(() => result.current.retry())
+  await waitFor(() => expect(result.current.failed).toEqual([]))
+  expect(result.current.rows).toHaveLength(1)
 })

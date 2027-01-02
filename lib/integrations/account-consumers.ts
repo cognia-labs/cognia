@@ -62,9 +62,9 @@ async function plugins(account: UsedAccount): Promise<IntegrationAccountUse[]> {
   const projections = (await listServiceConnections({ pluginId: account.pluginId })).filter(
     ({ providerRef }) => providerRef.kind === "integration" && providerRef.accountId === account.id
   )
-  const grants = await Promise.all(projections.map(({ id }) => listCapabilityGrants(id)))
+  const grants = await listCapabilityGrants(projections.map(({ id }) => id))
   const ids = new Set(
-    grants.flat().flatMap(({ consumerPluginId }) => (consumerPluginId ? [consumerPluginId] : []))
+    grants.flatMap(({ consumerPluginId }) => (consumerPluginId ? [consumerPluginId] : []))
   )
   // GitHub's own integration only passes the account on to the others.
   if (account.pluginId === GITHUB_PLUGIN_ID) ids.delete(GITHUB_PLUGIN_ID)

@@ -6,7 +6,11 @@ import type {
   AuthPrincipalKind,
 } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import type { PluginIntegrationDef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
-import { getAuthConnection, listAuthConnections } from "@/lib/db/auth-connections"
+import {
+  getAuthConnection,
+  listAuthConnections,
+  type AuthConnectionRow,
+} from "@/lib/db/auth-connections"
 import {
   listConnectionBindings,
   putConnectionBinding,
@@ -26,6 +30,7 @@ import {
   authStrategyMatchesProvider,
   connectionAccess,
   connectionMetadata,
+  pluginReader,
 } from "./connection-access"
 import { getConnectionManager } from "./connection-manager"
 import { getProvider, listProviders } from "./auth-provider-registry"
@@ -165,7 +170,7 @@ export function createAuthConnectionsAPI(
   // Scoped in-memory selection cache for filtered queries (principalKind/method)
   // so a single plugin using both `user` and `bot` connections on the same
   // `providerId` does not clobber its persisted `[pluginId, providerId]` slot.
-  const filteredBindings = new Map<string, AuthConnectionRef>()
+  const filteredBindings = new Map<string, { providerId: string; ref: AuthConnectionRef }>()
   const filteredBindingKey = (
     providerId: string,
     principalKind?: AuthPrincipalKind,
@@ -202,8 +207,9 @@ export function createAuthConnectionsAPI(
     assertConnectionFilters(filter)
     const rows = await checked(() => listAuthConnections(filter.providerId))
     const result: AuthConnectionMetadata[] = []
+    const readPlugin = pluginReader()
     for (const row of rows) {
-      if (!(await visible(row, filter.service))) continue
+      if (!(await visible(row, filter.service, readPlugin))) continue
       const matched = await matchesIdentityFilter(row, filter)
       if (!matched.ok) continue
       const meta = connectionMetadata(row)
@@ -240,7 +246,7 @@ export function createAuthConnectionsAPI(
             request.principalKind,
             request.method
           )
-          if (filteredBindings.get(fKey) !== candidate.ref) continue
+          if (filteredBindings.get(fKey)?.ref !== candidate.ref) continue
           const current = await connected(candidate.ref)
           const matched = current ? await matchesIdentityFilter(current, request) : { ok: false }
           if (
@@ -258,6 +264,22 @@ export function createAuthConnectionsAPI(
           filteredBindings.delete(fKey)
         }
       }
+      // The account chosen earlier for what is asked now, when it cannot be used
+      // as it is. Only a person replaces it: another account acts as somebody else.
+      let unavailable: Awaited<ReturnType<typeof getAuthConnection>>
+      const isForRequest = async (row: AuthConnectionRow) =>
+        (request.providerId
+          ? row.providerId === request.providerId
+          : await visible(row, request.service)) && (await matchesIdentityFilter(row, request)).ok
+      if (hasIdentityFilter)
+        for (const [key, { providerId, ref }] of filteredBindings) {
+          if (key !== filteredBindingKey(providerId, request.principalKind, request.method))
+            continue
+          const row = await checked(() => getAuthConnection(ref))
+          if (!row || row.status === "revoked" || row.status === "tombstoned")
+            filteredBindings.delete(key)
+          else if (await isForRequest(row)) unavailable ??= row
+        }
       const bindings = await checked(() => listConnectionBindings(pluginId))
       const liveBindingByProvider = new Map<string, Awaited<ReturnType<typeof getAuthConnection>>>()
       for (const binding of bindings) {
@@ -288,9 +310,37 @@ export function createAuthConnectionsAPI(
             return meta
           }
         }
+        if (await isForRequest(row)) unavailable ??= row
       }
       let selected: AuthConnectionMetadata | undefined
-      if (candidates.length === 1) selected = candidates[0]
+      if (unavailable) {
+        if (!request.interactive) return undefined
+        const chosen = unavailable
+        const pluginName = await name()
+        const decision = await checked(() =>
+          requestConnectionPrompt({
+            kind: "picker",
+            pluginId,
+            pluginName,
+            candidates,
+            unavailable: connectionMetadata(chosen),
+          })
+        )
+        if (decision.kind === "selected")
+          selected = candidates.find((row) => row.ref === decision.ref)
+        else if (decision.kind === "reconnect") {
+          const ref = await checked(() =>
+            connectProvider({
+              providerId: chosen.providerId,
+              reconnect: chosen.id,
+              scopes: [...new Set([...chosen.scopes, ...scopes])],
+              credentialContext,
+            })
+          )
+          const row = ref === chosen.id ? await connected(ref) : undefined
+          if (row) selected = connectionMetadata(row)
+        }
+      } else if (candidates.length === 1) selected = candidates[0]
       else if (!candidates.length && request.interactive) {
         const providers = []
         for (const provider of listProviders()) {
@@ -397,7 +447,7 @@ export function createAuthConnectionsAPI(
         if (!stillAlive || stillAlive.revision !== current.revision) return undefined
         filteredBindings.set(
           filteredBindingKey(current.providerId, request.principalKind, request.method),
-          current.id
+          { providerId: current.providerId, ref: current.id }
         )
       } else {
         const bound = await checked(() =>
@@ -407,7 +457,7 @@ export function createAuthConnectionsAPI(
         if (hasIdentityFilter) {
           filteredBindings.set(
             filteredBindingKey(current.providerId, request.principalKind, request.method),
-            current.id
+            { providerId: current.providerId, ref: current.id }
           )
         }
       }

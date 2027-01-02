@@ -41,7 +41,15 @@
     "readOperations": "读取操作",
     "writeOperations": "写入操作",
     "identityConflict": "此账号已通过其他登录提供方连接。请使用已有连接。",
-    "failed": "无法加载或更新连接，请重试。",
+    "failed": "无法更新连接，请重试。",
+    "unread": {
+      "feishu": "无法检查飞书账号，其状态可能不是最新的。",
+      "google": "无法检查 Google 账号，其状态可能不是最新的。",
+      "accounts": "无法读取已连接的账号。",
+      "access": "无法读取哪些插件可以使用这些账号。",
+      "plugins": "无法读取插件名称。"
+    },
+    "retry": "重试",
     "loading": "正在加载连接…",
     "status": {
       "connected": "已连接",

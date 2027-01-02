@@ -346,7 +346,7 @@
       "goal": "Set a goal",
       "recordSkill": "Record a skill",
       "slashCommands": "Slash commands",
-      "externalServices": "External services ({count})",
+      "externalServices": "{count, plural, =0 {External services} other {External services (# connected)}}",
       "teamFiles": "Team files"
     },
     "attachments": {

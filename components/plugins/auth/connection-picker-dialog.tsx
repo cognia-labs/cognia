@@ -18,14 +18,19 @@ import {
 export interface ConnectionPickerDialogProps {
   pluginName: string
   candidates: AuthConnectionMetadata[]
+  /** The account chosen earlier, which needs a new sign-in before it can be used. */
+  unavailable?: AuthConnectionMetadata
   onSelect: (ref: AuthConnectionRef) => void
+  onReconnect: () => void
   onDismiss: () => void
 }
 
 export function ConnectionPickerDialog({
   pluginName,
   candidates,
+  unavailable,
   onSelect,
+  onReconnect,
   onDismiss,
 }: ConnectionPickerDialogProps) {
   const t = useTranslations("plugins.auth.connections")
@@ -39,7 +44,14 @@ export function ConnectionPickerDialog({
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{t("pickerTitle", { plugin: pluginName })}</DialogTitle>
-          <DialogDescription>{t("pickerDescription")}</DialogDescription>
+          <DialogDescription>
+            {unavailable
+              ? t("unavailableDescription", {
+                  plugin: pluginName,
+                  account: unavailable.accountLabel,
+                })
+              : t("pickerDescription")}
+          </DialogDescription>
         </DialogHeader>
         <div className="max-h-[60vh] space-y-2 overflow-y-auto">
           {candidates.map((connection) => (
@@ -74,6 +86,11 @@ export function ConnectionPickerDialog({
           <Button variant="outline" onClick={onDismiss}>
             {t("dismiss")}
           </Button>
+          {unavailable && (
+            <Button onClick={onReconnect}>
+              {t("signInAgain", { account: unavailable.accountLabel })}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

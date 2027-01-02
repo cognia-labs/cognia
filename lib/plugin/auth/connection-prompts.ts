@@ -25,7 +25,12 @@ type PromptInput =
       defaults: Record<string, string>
     }
   | { kind: "connect-error"; reason: "tenant-scope-required" | "identity-conflict" }
-  | { kind: "picker"; candidates: AuthConnectionMetadata[] }
+  | {
+      kind: "picker"
+      candidates: AuthConnectionMetadata[]
+      /** The account chosen earlier, which has to be signed in to again before use. */
+      unavailable?: AuthConnectionMetadata
+    }
   | { kind: "sign-in"; providerId: string; providerLabel: string; scopes: string[] }
   | { kind: "add-scopes"; connection: AuthConnectionMetadata; scopes: string[] }
   | {
@@ -106,7 +111,7 @@ export function resolveConnectionPrompt(id: string, result: ConnectionPromptResu
   } else if (result.kind === "sign-in") {
     if (current.kind !== "sign-in") return
   } else if (result.kind === "reconnect") {
-    if (current.kind !== "add-scopes") return
+    if (current.kind !== "add-scopes" && !(current.kind === "picker" && current.unavailable)) return
   } else if (result.kind === "approved") {
     if (current.kind !== "grant") return
   } else if (result.kind === "denied" && current.kind !== "grant" && current.kind !== "add-scopes")

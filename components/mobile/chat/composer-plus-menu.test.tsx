@@ -55,12 +55,9 @@ jest.mock("@/lib/docs-providers/registry", () => ({
 }))
 const hostProfileMock = jest.fn(() => "desktop")
 jest.mock("@/hooks/use-host-profile", () => ({ useHostProfile: () => hostProfileMock() }))
-const chatCapabilitiesMock = jest.fn((): unknown[] => [])
-jest.mock("@/lib/external-services/catalog", () => ({
-  ...jest.requireActual<typeof import("@/lib/external-services/catalog")>(
-    "@/lib/external-services/catalog"
-  ),
-  listExternalCapabilities: () => chatCapabilitiesMock(),
+const chatServicesMock = jest.fn(() => ({ offered: 0, connected: 0 }))
+jest.mock("@/hooks/external-services/use-chat-services", () => ({
+  useChatServices: () => chatServicesMock(),
 }))
 
 jest.mock("@/components/ui/drawer", () => ({
@@ -148,7 +145,7 @@ beforeEach(() => {
   selectionFeedbackMock.mockReset().mockResolvedValue({ kind: "ok" })
   docsProvidersMock.mockReset().mockReturnValue([])
   hostProfileMock.mockReset().mockReturnValue("desktop")
-  chatCapabilitiesMock.mockReset().mockReturnValue([])
+  chatServicesMock.mockReset().mockReturnValue({ offered: 0, connected: 0 })
   useChatStore.getState().setPermissionMode(null)
 })
 
@@ -517,14 +514,14 @@ describe("<ComposerPlusMenu /> groups", () => {
     expect(onInsert).toHaveBeenCalledWith("/")
   })
 
-  it("shows the external-services row only with a handler AND a reachable capability", async () => {
-    chatCapabilitiesMock.mockReturnValue([{ capabilityId: "a" }])
+  it("shows the external-services row only with a handler AND a service for chat", async () => {
+    chatServicesMock.mockReturnValue({ offered: 1, connected: 1 })
     await openMenu()
     expect(screen.queryByTestId("composer-plus-services")).not.toBeInTheDocument()
   })
 
   it("routes the external-services row to settings", async () => {
-    chatCapabilitiesMock.mockReturnValue([{ capabilityId: "a" }, { capabilityId: "b" }])
+    chatServicesMock.mockReturnValue({ offered: 2, connected: 0 })
     const onOpenExternalServices = jest.fn()
     const user = await openMenu({ onOpenExternalServices })
     await user.click(screen.getByTestId("composer-plus-services"))

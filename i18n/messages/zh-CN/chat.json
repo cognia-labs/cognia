@@ -346,7 +346,7 @@
       "goal": "设定目标",
       "recordSkill": "录制技能",
       "slashCommands": "斜杠命令",
-      "externalServices": "外部服务（{count}）",
+      "externalServices": "{count, plural, =0 {外部服务} other {外部服务（已连接 # 个）}}",
       "teamFiles": "团队文件"
     },
     "attachments": {

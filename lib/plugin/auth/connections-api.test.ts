@@ -38,6 +38,7 @@ import { createAuthConnectionsAPI } from "./connections-api"
 import { connectProvider } from "./connect"
 import { revokeConsumerAccess } from "./revoke-consumer-access"
 import { registerDerivedDataPurger } from "@/lib/external-services/derived-data-registry"
+import { invalidateBootCapability, markBootCapabilityReady } from "@/lib/boot/capabilities"
 import { sweepAccessTeardowns } from "@/lib/external-services/access-teardown"
 import {
   resolveConnectionPrompt,
@@ -93,6 +94,7 @@ function prompt(answer: (request: ConnectionPrompt) => void) {
   })
 }
 
+afterEach(() => invalidateBootCapability("plugin-runtime"))
 beforeEach(async () => {
   localStorage.clear()
   __resetAuthRegistryForTesting()
@@ -385,6 +387,86 @@ it("persists a picker choice and does not prompt non-interactively", async () =>
     dispose()
   }
   expect((await api().get({ providerId: "vendor" }))?.ref).toBe(second)
+})
+
+describe("when the account a person chose needs a new sign-in", () => {
+  let second: AuthConnectionRef
+  const chosen = async () => (await getConnectionBinding("consumer", "vendor"))?.connectionRef
+  const needsReauth = (id: AuthConnectionRef) =>
+    getDb().authConnections.update(id, { status: "needs-reauth" })
+  beforeEach(async () => {
+    await putConnectionBinding("consumer", "vendor", ref)
+    second = await addConnection("Second")
+    await needsReauth(ref)
+  })
+
+  it("answers nothing in the background and keeps the choice", async () => {
+    expect(await api().get({ providerId: "vendor" })).toBeUndefined()
+    expect(await api().get({ service: "auth.vendor", scopes: ["read"] })).toBeUndefined()
+    expect(await chosen()).toBe(ref)
+    await getDb().authConnections.update(ref, { status: "connected" })
+    expect((await api().get({ providerId: "vendor" }))?.ref).toBe(ref)
+  })
+
+  it("does the same when the chosen account lacks a scope another one has", async () => {
+    await getDb().authConnections.update(ref, { status: "connected", scopes: ["read"] })
+    expect(await api().get({ providerId: "vendor", scopes: ["write"] })).toBeUndefined()
+    expect(await chosen()).toBe(ref)
+  })
+
+  it("asks a person, who can sign in to it again, switch, or leave it", async () => {
+    const answers = [
+      { kind: "dismissed" as const },
+      { kind: "selected" as const, ref: second },
+      { kind: "reconnect" as const },
+    ]
+    const asked: ConnectionPrompt[] = []
+    const dispose = prompt((request) => {
+      asked.push(request)
+      resolveConnectionPrompt(request.id, answers[asked.length - 1])
+    })
+    jest.mocked(connectProvider).mockImplementationOnce(async ({ reconnect }) => {
+      await getDb().authConnections.update(reconnect!, { status: "connected" })
+      return reconnect!
+    })
+    const ask = () => api().get({ providerId: "vendor", interactive: true })
+    try {
+      expect(await ask()).toBeUndefined()
+      expect(await chosen()).toBe(ref)
+      expect((await ask())?.ref).toBe(second)
+      expect(await chosen()).toBe(second)
+      await putConnectionBinding("consumer", "vendor", ref)
+      expect((await ask())?.ref).toBe(ref)
+      expect(await chosen()).toBe(ref)
+    } finally {
+      dispose()
+    }
+    expect(asked).toHaveLength(3)
+    for (const request of asked)
+      expect(request).toMatchObject({
+        kind: "picker",
+        unavailable: { ref, status: "needs-reauth" },
+        candidates: [{ ref: second }],
+      })
+  })
+
+  it("lets a request for another kind of account go its own way", async () => {
+    await getDb().authConnections.update(second, { principalKind: "bot" })
+    expect((await api().get({ providerId: "vendor", principalKind: "bot" }))?.ref).toBe(second)
+  })
+})
+
+it("reads each plugin once for a list, however many accounts it has", async () => {
+  const reads = async () => {
+    jest.mocked(getPlugin).mockClear()
+    const rows = await api().list({ providerId: "vendor" })
+    return { rows: rows.length, reads: jest.mocked(getPlugin).mock.calls.length }
+  }
+  const one = await reads()
+  for (const name of ["Second", "Third", "Fourth"]) await addConnection(name)
+  expect(await reads()).toEqual({ rows: 4, reads: one.reads })
+  // Nothing is kept between two lists: a plugin may have changed.
+  expect(one.reads).toBeGreaterThan(0)
 })
 
 it("resolves a service to all of its visible providers", async () => {
@@ -760,6 +842,10 @@ it.each(["bot", "user"] as const)(
         surface: "calendar-picker",
         localAuthorization: LOCAL_PERSON_RUN,
       })
+      // At start, before the plugins' handlers are registered, it waits.
+      expect(await runIntegrationActionJob(job.id)).toMatchObject({ status: "queued" })
+      expect(proxyFetch).not.toHaveBeenCalled()
+      markBootCapabilityReady("plugin-runtime")
       const settled = await runIntegrationActionJob(job.id)
       if (principalKind === "user") {
         // ADR-0243: reading with a person's own credential marks the run, and a

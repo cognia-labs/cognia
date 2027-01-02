@@ -82,7 +82,14 @@ export async function listServiceConnections(
     status?: ServiceConnectionStatus
   } = {}
 ): Promise<ServiceConnection[]> {
-  const rows = await getDb().serviceConnections.toArray()
+  const table = getDb().serviceConnections
+  const rows = await (
+    filter.pluginId !== undefined
+      ? table.where("pluginId").equals(filter.pluginId)
+      : filter.status !== undefined
+        ? table.where("status").equals(filter.status)
+        : table
+  ).toArray()
   return rows
     .filter(
       (row) =>
@@ -278,11 +285,12 @@ export async function putCapabilityGrant(grant: CapabilityGrant): Promise<Capabi
   )
 }
 
+/** The grants of one connection, or of several in one read. */
 export async function listCapabilityGrants(
-  connectionId: string,
+  connectionId: string | string[],
   options: { includeExpired?: boolean; now?: string } = {}
 ): Promise<CapabilityGrant[]> {
-  const rows = await getDb().capabilityGrants.where("connectionId").equals(connectionId).toArray()
+  const rows = await getDb().capabilityGrants.where("connectionId").anyOf(connectionId).toArray()
   const now = options.now ?? nowIso()
   return rows.filter(
     (row) => options.includeExpired || row.expiresAt === undefined || row.expiresAt > now

@@ -106,7 +106,7 @@ import {
 import { cn } from "@/lib/utils"
 import { listAvailableDocsProviders } from "@/lib/docs-providers/registry"
 import { listEntityMentionSources } from "@/lib/chat/mentions/entity-sources"
-import { listExternalCapabilities } from "@/lib/external-services/catalog"
+import { useChatServices } from "@/hooks/external-services/use-chat-services"
 import { openRecorder } from "@/stores/skills/recorder-store"
 import { useRecorderAvailable } from "@/hooks/skills/use-skill-recorder"
 import { usePort } from "@/hooks/modules/use-port"
@@ -248,7 +248,7 @@ export function ComposerAttachMenu({
   useDocsProvidersRevision()
   const docsProviders = listAvailableDocsProviders()
   const entitySources = listEntityMentionSources()
-  const chatServices = listExternalCapabilities({ surface: "chat" })
+  const chatServices = useChatServices(open)
 
   /** Close, and put the panel back on the root for the next open. */
   const closeMenu = useCallback(() => {
@@ -551,10 +551,10 @@ export function ComposerAttachMenu({
                   chevron — a list of them would be a list of dead rows. The
                   count is the useful part (what this turn can reach), and the
                   row goes where you can change it. */}
-              {onOpenExternalServices && chatServices.length > 0 ? (
+              {onOpenExternalServices && chatServices.offered > 0 ? (
                 <PanelItem
                   icon={<PlugIcon className="size-4" />}
-                  label={t("attachMenu.externalServices", { count: chatServices.length })}
+                  label={t("attachMenu.externalServices", { count: chatServices.connected })}
                   onSelect={() => {
                     closeMenu()
                     onOpenExternalServices()

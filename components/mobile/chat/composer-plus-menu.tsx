@@ -100,7 +100,7 @@ import { listDocsProviders } from "@/lib/docs-providers/registry"
 import { docsProviderReach } from "@/lib/docs-providers/reach"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import { listEntityMentionSources } from "@/lib/chat/mentions/entity-sources"
-import { listExternalCapabilities } from "@/lib/external-services/catalog"
+import { useChatServices } from "@/hooks/external-services/use-chat-services"
 import { pickMultiplePhotos, pickPhoto } from "@/lib/capacitor/camera"
 import { selectionFeedback } from "@/lib/capacitor/haptics"
 import { showToast } from "@/lib/capacitor/toast"
@@ -252,7 +252,7 @@ export function ComposerPlusMenu({
   useDocsProvidersRevision()
   const docsProviders = listDocsProviders()
   const entitySources = listEntityMentionSources()
-  const chatServices = listExternalCapabilities({ surface: "chat" })
+  const chatServices = useChatServices(open)
 
   /** Close, and put the sheet back on the root for the next open. */
   const closeMenu = useCallback(() => {
@@ -753,10 +753,10 @@ export function ComposerPlusMenu({
                   testId="composer-plus-slash"
                 />
               ) : null}
-              {onOpenExternalServices && chatServices.length > 0 ? (
+              {onOpenExternalServices && chatServices.offered > 0 ? (
                 <PlusRow
                   icon={<PlugIcon className="size-4" />}
-                  label={tMenu("externalServices", { count: chatServices.length })}
+                  label={tMenu("externalServices", { count: chatServices.connected })}
                   onSelect={() => {
                     closeMenu()
                     onOpenExternalServices()

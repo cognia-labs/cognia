@@ -31,7 +31,7 @@ import { ConnectionRow } from "./connection-row"
 
 export function ConnectionsPanel() {
   const t = useTranslations("settings.externalServices")
-  const { rows, providers, loading, failed } = useAuthConnections()
+  const { rows, providers, loading, failed, retry } = useAuthConnections()
   const plugins = useLiveQuery(() => listPlugins(), [], [])
   const profile = useExternalServiceRuntimeProfile()
   const supportFor = (providerId: string, owner: string | null) => {
@@ -128,15 +128,27 @@ export function ConnectionsPanel() {
           ))}
         </div>
       </div>
-      {(failed || actionFailed) && (
+      {actionFailed && (
         <p role="alert" className="text-sm text-destructive">
           {identityConflict ? t("connections.identityConflict") : t("connections.failed")}
         </p>
       )}
+      {failed.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+          <ul className="space-y-1">
+            {failed.map((part) => (
+              <li key={part}>{t(`connections.unread.${part}`)}</li>
+            ))}
+          </ul>
+          <Button variant="outline" size="sm" onClick={retry}>
+            {t("connections.retry")}
+          </Button>
+        </div>
+      )}
       {runtimeFailure && <RuntimeSupportNotice support={runtimeFailure} />}
       {loading ? (
         <p className="text-sm text-muted-foreground">{t("connections.loading")}</p>
-      ) : !failed && rows.length === 0 ? (
+      ) : !failed.includes("accounts") && rows.length === 0 ? (
         <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
           {t("connections.empty")}
         </p>

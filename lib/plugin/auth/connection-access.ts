@@ -128,6 +128,16 @@ export async function authStrategyMatchesProvider(
   )
 }
 
+/** Reads each plugin once. For one pass over many rows, never to keep. */
+export function pluginReader(): typeof getPlugin {
+  const reads = new Map<string, ReturnType<typeof getPlugin>>()
+  return (id) => {
+    const read = reads.get(id) ?? getPlugin(id)
+    reads.set(id, read)
+    return read
+  }
+}
+
 /** Each public API supplies its permission fence, also across manifest lookups. */
 export function connectionAccess(pluginId: string, check: () => void) {
   async function checked<T>(task: () => Promise<T>): Promise<T> {
@@ -141,7 +151,8 @@ export function connectionAccess(pluginId: string, check: () => void) {
 
   async function visible(
     row: Pick<AuthConnectionRow, "providerId" | "ownerPluginId">,
-    service?: string
+    service?: string,
+    readPlugin: typeof getPlugin = getPlugin
   ): Promise<boolean> {
     check()
     const owner = getAuthProviderOwner(row.providerId)
@@ -149,10 +160,10 @@ export function connectionAccess(pluginId: string, check: () => void) {
     const services =
       owner === null
         ? Object.fromEntries(hostProviderServices.get(row.providerId) ?? [])
-        : serviceMap((await checked(() => getPlugin(owner)))?.manifest.providesServices)
+        : serviceMap((await checked(() => readPlugin(owner)))?.manifest.providesServices)
     if (service !== undefined && services[service] === undefined) return false
     if (owner === pluginId) return true
-    const consumer = await checked(() => getPlugin(pluginId))
+    const consumer = await checked(() => readPlugin(pluginId))
     return Object.entries(services).some(
       ([id, version]) =>
         (service === undefined || id === service) && acceptsService(consumer?.manifest, id, version)

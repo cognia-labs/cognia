@@ -244,6 +244,21 @@ it("reports an action failure without displaying provider exceptions", async () 
   expect(screen.queryByText("private-provider-detail")).not.toBeInTheDocument()
 })
 
+it("keeps the accounts it could read, names what it could not, and tries again", async () => {
+  jest.mocked(listCapabilityGrants).mockRejectedValueOnce(new Error("private-detail"))
+  mount()
+  expect(await screen.findByText("Person")).toBeVisible()
+  const alert = screen.getByRole("alert")
+  expect(alert).toHaveTextContent(en.connections.unread.access)
+  expect(alert).not.toHaveTextContent(en.connections.unread.accounts)
+  expect(screen.queryByText("private-detail")).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Sign in to Vendor" })).toBeEnabled()
+
+  await userEvent.click(screen.getByRole("button", { name: en.connections.retry }))
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument())
+  expect(screen.getByText("Person")).toBeVisible()
+})
+
 it("has matching Settings translation keys in both locales", () => {
   function keys(value: object, prefix = ""): string[] {
     return Object.entries(value).flatMap(([key, item]) =>
