@@ -39,6 +39,22 @@ tauri::generate_handler![
   assert.deepEqual([...commands].sort(), ["first_command", "second_command"])
 })
 
+test("the local debug probe and the commands after it remain subject to IPC checks", () => {
+  const src = `
+tauri::generate_handler![
+    automation::commands::automation_consent_pending,
+    #[cfg(debug_assertions)]
+    automation::commands::automation_e2e_consent_probe,
+    automation::commands::automation_ask_person,
+];
+`
+  assert.deepEqual(
+    [...parseRegisteredCommands(src)],
+    ["automation_consent_pending", "automation_e2e_consent_probe", "automation_ask_person"]
+  )
+  assert.doesNotMatch(extractGenerateHandlerBlock(src), /#\[cfg/)
+})
+
 test("commented-out entries are not registered", () => {
   const src = `
 tauri::generate_handler![

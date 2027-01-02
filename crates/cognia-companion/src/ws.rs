@@ -1412,16 +1412,20 @@ mod tests {
     fn too_old_since_fires_resync_required() {
         let bus = EventBus::new();
 
-        // Fill the ring past capacity so old entries are evicted.
         for _ in 0..(crate::event_bus::BUFFER_CAPACITY + 1) {
             bus.publish("ev".into(), json!({}));
         }
-        // since=1 has been evicted.
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
 
+        let SubscribeResult::Ok { replay, .. } = bus.subscribe(Some(1), now_ms) else {
+            panic!("the full suffix after the last acknowledged frame is still available");
+        };
+        assert_eq!(replay.len(), crate::event_bus::BUFFER_CAPACITY);
+        assert_eq!(replay.first().unwrap().seq, 2);
+        bus.publish("ev".into(), json!({}));
         let result = bus.subscribe(Some(1), now_ms);
         assert!(
             matches!(result, SubscribeResult::ResyncRequired),

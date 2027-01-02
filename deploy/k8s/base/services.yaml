@@ -1,10 +1,11 @@
-# Shared services: signaling (stateless) + share (sqlite state).
+# Shared services: signaling (process-local rooms) + share (sqlite state).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: signaling
 spec:
   replicas: 1
+  strategy: { type: Recreate }
   selector:
     matchLabels:
       app: signaling
@@ -27,6 +28,14 @@ spec:
           env:
             - name: PORT
               value: "7892"
+            - name: SIGNALING_TRUST_PROXY_HEADERS
+              value: "xff"
+            - name: SIGNALING_MAX_CONN_PER_IP
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: signalingMaxConnPerIp
+                  optional: true
             # Exact HTTPS split-origin WebSocket allowlist; unset permits only
             # same-origin browsers (native clients omit Origin and remain allowed).
             - name: SIGNALING_ALLOWED_ORIGINS

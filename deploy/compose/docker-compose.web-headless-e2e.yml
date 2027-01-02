@@ -12,6 +12,8 @@ services:
       PORT: "4010"
     volumes:
       - ../../tests/real-e2e:/fixture:ro
+    ports:
+      - "127.0.0.1:4010:4010"
     healthcheck:
       test:
         [
@@ -29,10 +31,13 @@ services:
     profiles: [web-headless-e2e]
     image: node:22-alpine
     command: ["node", "/fixture/oidc-fixture.mjs"]
+    networks:
+      default:
+        aliases: [oidc-fixture.localhost]
     environment:
       PORT: "4020"
-      ISSUER: http://oidc-fixture:4020/oidc
-      ALLOWED_ORIGIN: https://cognia.localhost
+      ISSUER: http://oidc-fixture.localhost:4020/oidc
+      ALLOWED_ORIGIN: ${COGNIA_WEB_ORIGIN:-https://cognia.localhost}
     volumes:
       - ../../tests/real-e2e/oidc-fixture.mjs:/fixture/oidc-fixture.mjs:ro
     ports:
@@ -79,7 +84,7 @@ services:
     volumes:
       - cognia_secondary_data:/data
     ports:
-      - "27891:27890"
+      - "127.0.0.1:27891:27890"
     security_opt:
       - seccomp=./seccomp/cognia-userns.json
     healthcheck:
@@ -98,22 +103,34 @@ services:
         condition: service_healthy
       oidc-fixture:
         condition: service_healthy
+      collab-server:
+        condition: service_healthy
     environment:
       COGNIA_DATA_DIR: /data
       COGNIA_MASTER_KEY: ${COGNIA_OIDC_MEMBER_MASTER_KEY:-}
-      COGNIA_PUBLIC_URL: https://127.0.0.1:27892
+      COGNIA_PUBLIC_URL: https://member.cognia.localhost:27892
+      COGNIA_DEPLOYMENT_MODE: multi-tenant
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}-member
+      COGNIA_HOST_PUBLIC_KEY: ed25519:web-headless-member
+      COGNIA_COLLAB_ORG_ID: org_e2e-member
+      COGNIA_ORG_DATA_ENABLED: "true"
+      COGNIA_EXECUTION: disabled
       COGNIA_SIGNALING_URL: ${COGNIA_SIGNALING_URL:-ws://signaling:7892/signaling}
       COGNIA_PUBLIC_SIGNALING_URL: ${COGNIA_PUBLIC_SIGNALING_URL:-}
       COGNIA_ALLOWED_WEB_ORIGINS: ${COGNIA_ALLOWED_WEB_ORIGINS:-}
       COGNIA_ALLOW_PRIVATE_NETWORK: ${COGNIA_ALLOW_PRIVATE_NETWORK:-false}
-      COGNIA_LOGTO_ISSUER: http://oidc-fixture:4020/oidc
+      COGNIA_LOGTO_ISSUER: http://oidc-fixture.localhost:4020/oidc
       COGNIA_LOGTO_AUDIENCE: https://cognia.localhost/api
       COGNIA_LOGTO_WEB_CLIENT_ID: web-headless-member
+      COGNIA_LOGTO_NATIVE_CLIENT_ID: native-headless-member
       COGNIA_LOGTO_REQUIRED_SCOPES: brain:rpc
+      COGNIA_COLLAB_URL: http://collab-server:8080
+      COGNIA_COLLAB_SERVICE_CREDENTIAL: ${COGNIA_OIDC_MEMBER_COLLAB_SERVICE_CREDENTIAL:-}
+      COGNIA_WEB_ORIGIN: ${COGNIA_WEB_ORIGIN:-https://cognia.localhost}
     volumes:
       - cognia_oidc_member_data:/data
     ports:
-      - "27892:27890"
+      - "127.0.0.1:27892:27890"
     security_opt:
       - seccomp=./seccomp/cognia-userns.json
     healthcheck:
@@ -132,22 +149,34 @@ services:
         condition: service_healthy
       oidc-fixture:
         condition: service_healthy
+      collab-server:
+        condition: service_healthy
     environment:
       COGNIA_DATA_DIR: /data
       COGNIA_MASTER_KEY: ${COGNIA_OIDC_OWNER_MASTER_KEY:-}
-      COGNIA_PUBLIC_URL: https://127.0.0.1:27893
+      COGNIA_PUBLIC_URL: https://owner.cognia.localhost:27893
+      COGNIA_DEPLOYMENT_MODE: multi-tenant
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}-owner
+      COGNIA_HOST_PUBLIC_KEY: ed25519:web-headless-owner
+      COGNIA_COLLAB_ORG_ID: org_e2e-owner
+      COGNIA_ORG_DATA_ENABLED: "true"
+      COGNIA_EXECUTION: disabled
       COGNIA_SIGNALING_URL: ${COGNIA_SIGNALING_URL:-ws://signaling:7892/signaling}
       COGNIA_PUBLIC_SIGNALING_URL: ${COGNIA_PUBLIC_SIGNALING_URL:-}
       COGNIA_ALLOWED_WEB_ORIGINS: ${COGNIA_ALLOWED_WEB_ORIGINS:-}
       COGNIA_ALLOW_PRIVATE_NETWORK: ${COGNIA_ALLOW_PRIVATE_NETWORK:-false}
-      COGNIA_LOGTO_ISSUER: http://oidc-fixture:4020/oidc
+      COGNIA_LOGTO_ISSUER: http://oidc-fixture.localhost:4020/oidc
       COGNIA_LOGTO_AUDIENCE: https://cognia.localhost/api
       COGNIA_LOGTO_WEB_CLIENT_ID: web-headless-owner
+      COGNIA_LOGTO_NATIVE_CLIENT_ID: native-headless-owner
       COGNIA_LOGTO_REQUIRED_SCOPES: brain:rpc,brain:admin
+      COGNIA_COLLAB_URL: http://collab-server:8080
+      COGNIA_COLLAB_SERVICE_CREDENTIAL: ${COGNIA_OIDC_OWNER_COLLAB_SERVICE_CREDENTIAL:-}
+      COGNIA_WEB_ORIGIN: ${COGNIA_WEB_ORIGIN:-https://cognia.localhost}
     volumes:
       - cognia_oidc_owner_data:/data
     ports:
-      - "27893:27890"
+      - "127.0.0.1:27893:27890"
     security_opt:
       - seccomp=./seccomp/cognia-userns.json
     healthcheck:
@@ -197,22 +226,22 @@ services:
       COGNIA_PUBLIC_SIGNALING_URL: ${COGNIA_PUBLIC_SIGNALING_URL:-}
       COGNIA_ALLOWED_WEB_ORIGINS: ${COGNIA_ALLOWED_WEB_ORIGINS:-}
       COGNIA_ALLOW_PRIVATE_NETWORK: ${COGNIA_ALLOW_PRIVATE_NETWORK:-false}
-      COGNIA_LOGTO_ISSUER: http://oidc-fixture:4020/oidc
+      COGNIA_LOGTO_ISSUER: http://oidc-fixture.localhost:4020/oidc
       COGNIA_LOGTO_AUDIENCE: https://cognia.localhost/api
       COGNIA_LOGTO_WEB_CLIENT_ID: web-headless-cloud
       COGNIA_LOGTO_NATIVE_CLIENT_ID: native-headless-cloud
       COGNIA_LOGTO_SOCIAL_PROVIDERS: github,feishu-web
       COGNIA_COLLAB_URL: http://collab-server:8080
-      # Resolves each OIDC device to its person and org standing; its SHA-256
-      # is collab-server's COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256.
+      # The collaboration server matches the digest, deployment and organization
+      # against COLLAB_MULTI_TENANT_HOST_CREDENTIALS.
       COGNIA_COLLAB_SERVICE_CREDENTIAL: ${COGNIA_CLOUD_COLLAB_SERVICE_CREDENTIAL:-}
-      COGNIA_PUBLIC_COLLAB_URL: https://cognia.localhost/collab
-      COGNIA_WEB_ORIGIN: https://cognia.localhost
+      COGNIA_PUBLIC_COLLAB_URL: ${COGNIA_WEB_ORIGIN:-https://cognia.localhost}/collab
+      COGNIA_WEB_ORIGIN: ${COGNIA_WEB_ORIGIN:-https://cognia.localhost}
     volumes:
       - cognia_cloud_data:/data
       - ../../tests/real-e2e/persons-provider-profiles.json:/fixture/persons-provider-profiles.json:ro
     ports:
-      - "27894:27890"
+      - "127.0.0.1:27894:27890"
     security_opt:
       - seccomp=./seccomp/cognia-userns.json
     healthcheck:
@@ -225,15 +254,17 @@ services:
 
   # collab-server verifies the same fixture tokens and lets the first person
   # claim the deployment. The credential's clear value travels to Playwright
-  # as COGNIA_REAL_BOOTSTRAP_CREDENTIAL. No Logto M2M credential here: the
-  # organization mirror is Unconfigured, and bootstrap tolerates that.
+  # as COGNIA_REAL_BOOTSTRAP_CREDENTIAL.
   collab-server:
     environment:
-      COLLAB_OIDC_ISSUER: http://oidc-fixture:4020/oidc
+      COLLAB_LOGTO_ENDPOINT: http://oidc-fixture:4020
+      COLLAB_LOGTO_M2M_CLIENT_ID: fixture-collab
+      COLLAB_LOGTO_M2M_CLIENT_SECRET: fixture-only
+      COLLAB_OIDC_ISSUER: http://oidc-fixture.localhost:4020/oidc
       COLLAB_OIDC_AUDIENCE: https://cognia.localhost/api
       COLLAB_ACCOUNT_BOOTSTRAP_ENABLED: "true"
       COLLAB_ACCOUNT_BOOTSTRAP_CREDENTIAL_SHA256: ${COLLAB_ACCOUNT_BOOTSTRAP_CREDENTIAL_SHA256:-}
-      COLLAB_ALLOWED_ORIGINS: https://cognia.localhost
+      COLLAB_ALLOWED_ORIGINS: ${COGNIA_WEB_ORIGIN:-https://cognia.localhost}
     depends_on:
       oidc-fixture:
         condition: service_healthy

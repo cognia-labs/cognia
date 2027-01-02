@@ -1853,7 +1853,7 @@ mod tests {
         let (_installed, _) = crate::person_partition::person_test_support::Installed::new(vec![person.clone()]);
         let mut principal = device("person-brain"); principal.tenant_id = person.local_account_id;
         let provider = Fake { result:0, calls:AtomicUsize::new(0), workspaces:Mutex::new(vec![]) };
-        for command in ["agent_send", "agent_interrupt", "person_model_ticket_mint"] {
+        for command in ["agent_send", "agent_interrupt", "person_model_ticket_mint", "person_model_title_complete"] {
             decide_with_person_fleet(DeploymentMode::MultiTenant, false, false, &provider,
                 "agent.run", Some(command), &principal, None, true).await.unwrap();
         }

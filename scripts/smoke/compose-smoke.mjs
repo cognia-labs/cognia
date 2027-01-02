@@ -7,13 +7,15 @@
  * stack is already up (`docker compose up -d --wait`); this script only drives
  * and asserts. Exit 0 on success, 1 otherwise.
  *
- * Tiers (each a superset of the prior):
+ * The server tier includes services. TLS and IM each extend server.
+ * Cloud and persons run independently.
  *   --tier services  (default)  signaling + share only. No secrets beyond
  *                               SHARE_UPLOAD_SECRET.
  *   --tier server               + cognia-server (pair → chat → agent → webhook).
  *                               Added by ADR-0059 W6 (D6).
  *   --tier tls                  + Caddy front door. Added by F2 (D7).
  *   --tier im                   + a configured OneBot reverse-WS event → brain
+ *                               AI turn → outbound action. Added by F6/H8.
  *   --tier cloud               a multi-tenant gateway + collab-server: the
  *                              account plane (claim, invite, accept). Needs
  *                              COGNIA_CLOUD_SERVER_URL (default
@@ -32,9 +34,11 @@
  *                              seeded with cognia-collab-bootstrap (Logto org
  *                              id included) and the OIDC fixture. Env: see
  *                              PERSONS_* below.
- *                               AI turn → outbound action. Added by F6/H8.
  *
  * Env knobs:
+ *   COGNIA_SMOKE_CHAT  fixture for the local Anthropic fixture, or real
+ *                      with COGNIA_SMOKE_CHAT_MODEL and a Host-sealed key
+ *   COGNIA_SMOKE_CHAT_FIXTURE_URL  optional loopback fixture origin
  *   SIGNALING_URL   default http://localhost:7892
  *   SHARE_URL       default http://localhost:8787
  *   SHARE_UPLOAD_SECRET   required for the share write/delete roundtrip
@@ -54,12 +58,15 @@ import http from "node:http"
 import https from "node:https"
 import { readFileSync } from "node:fs"
 import { execFile as execFileCb } from "node:child_process"
+import { finished } from "node:stream/promises"
 import { promisify } from "node:util"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import path from "node:path"
 
 import {
+  authorizationHeaders,
+  createDeviceSession,
   deviceProof,
   hostStateAction,
   newDeviceKeys,
@@ -68,6 +75,7 @@ import {
   registerDevice,
   sessionStateChannel,
   signInDevice,
+  socketTicket,
 } from "./lib/host-device.mjs"
 import { checkWebEdgeContract } from "./web-edge-contract.mjs"
 
@@ -113,16 +121,21 @@ function check(cond, msg) {
   }
 }
 
+function smokeFetch(url, init = {}) {
+  return fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) })
+}
+
 /** Poll an HTTP endpoint until it responds ok or the deadline passes. */
 async function waitForHealthz(base, { tries = 30, intervalMs = 1000 } = {}) {
   for (let i = 0; i < tries; i++) {
+    const started = Date.now()
     try {
-      const res = await fetch(`${base}/healthz`)
+      const res = await smokeFetch(`${base}/healthz`, { signal: AbortSignal.timeout(intervalMs) })
       if (res.ok) return await res.json()
     } catch {
       // not up yet
     }
-    await delay(intervalMs)
+    if (i + 1 < tries) await delay(Math.max(0, intervalMs - (Date.now() - started)))
   }
   fatal(`${base}/healthz did not become healthy in ${tries * intervalMs}ms`)
 }
@@ -145,7 +158,7 @@ async function shareRoundtrip() {
     checksum: "deadbeef",
   }
   // Create
-  const created = await fetch(`${SHARE_URL}/v1/share`, {
+  const created = await smokeFetch(`${SHARE_URL}/v1/share`, {
     method: "POST",
     headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
     body: JSON.stringify({ envelope, ttlSeconds: 300 }),
@@ -155,7 +168,7 @@ async function shareRoundtrip() {
   check(typeof code === "string" && code.length === 12, `share code is 12 chars (got ${code})`)
 
   // Read (public)
-  const read = await fetch(`${SHARE_URL}/v1/share/${code}`)
+  const read = await smokeFetch(`${SHARE_URL}/v1/share/${code}`)
   check(read.status === 200, `GET /v1/share/${code} → 200 (got ${read.status})`)
   const readBody = await read.json()
   check(
@@ -164,36 +177,84 @@ async function shareRoundtrip() {
   )
 
   // Delete (owner)
-  const del = await fetch(`${SHARE_URL}/v1/share/${code}`, {
+  const del = await smokeFetch(`${SHARE_URL}/v1/share/${code}`, {
     method: "DELETE",
     headers: { "X-Owner-Token": ownerToken },
   })
   check(del.status === 200 || del.status === 204, `DELETE → 2xx (got ${del.status})`)
-  const gone = await fetch(`${SHARE_URL}/v1/share/${code}`)
+  const gone = await smokeFetch(`${SHARE_URL}/v1/share/${code}`)
   check(gone.status === 404, `GET after delete → 404 (got ${gone.status})`)
 }
 
-function signalingWs(label, url = `${SIGNALING_URL.replace(/^http/, "ws")}/signaling`) {
+function socketInbox() {
+  const frames = []
+  const readers = new Set()
+  let closed = false
+  return {
+    push(frame) {
+      const reader = readers.values().next().value
+      if (reader) reader(frame)
+      else if (!closed) frames.push(frame)
+    },
+    next(ms) {
+      if (frames.length) return Promise.resolve(frames.shift())
+      if (closed) return Promise.resolve(null)
+      return new Promise((resolve) => {
+        const finish = (value) => {
+          readers.delete(finish)
+          clearTimeout(timer)
+          resolve(value)
+        }
+        const timer = setTimeout(() => finish(null), ms)
+        readers.add(finish)
+      })
+    },
+    close() {
+      closed = true
+      for (const reader of readers) reader(null)
+    },
+  }
+}
+
+export function jsonSocket(label, url = `${SIGNALING_URL.replace(/^http/, "ws")}/signaling`) {
   const ws = new WebSocket(url)
-  const inbox = []
-  const waiters = []
-  ws.addEventListener("message", (e) => {
-    inbox.push(JSON.parse(e.data.toString()))
-    while (waiters.length && inbox.length) waiters.shift()(inbox.shift())
+  const inbox = socketInbox()
+  ws.addEventListener("message", (event) => {
+    try {
+      inbox.push(JSON.parse(event.data.toString()))
+    } catch {
+      inbox.close()
+      ws.close()
+    }
   })
+  const close = () => {
+    inbox.close()
+    ws.close()
+  }
   return {
     label,
-    open: () =>
-      new Promise((res, rej) => {
-        ws.addEventListener("open", () => res(), { once: true })
-        ws.addEventListener("error", () => rej(new Error(`ws[${label}] error`)), { once: true })
+    open: (timeoutMs = 10_000) =>
+      new Promise((resolve, reject) => {
+        const fail = (reason) => {
+          clearTimeout(timer)
+          inbox.close()
+          reject(new Error(`ws[${label}] ${reason}`))
+        }
+        const timer = setTimeout(() => fail("open timed out"), timeoutMs)
+        ws.addEventListener(
+          "open",
+          () => {
+            clearTimeout(timer)
+            resolve()
+          },
+          { once: true }
+        )
+        ws.addEventListener("error", () => fail("error"), { once: true })
+        ws.addEventListener("close", () => fail("closed"), { once: true })
       }),
     send: (f) => ws.send(JSON.stringify(f)),
-    next: (ms = 2000) =>
-      inbox.length
-        ? Promise.resolve(inbox.shift())
-        : Promise.race([new Promise((r) => waiters.push(r)), delay(ms).then(() => null)]),
-    close: () => ws.close(),
+    next: (ms = 2000) => inbox.next(ms),
+    close,
   }
 }
 
@@ -278,30 +339,33 @@ async function signalingSubscribe(room, role, challenge) {
   }
 }
 
-async function signalingRelay() {
-  const a = signalingWs("A")
-  const b = signalingWs("B")
-  // Attach both listeners before either connection can finish opening.
-  await Promise.all([a.open(), b.open()])
-  const [aChallenge, bChallenge, room] = await Promise.all([a.next(), b.next(), signalingRoom()])
-  check(aChallenge?.kind === "challenge", "A received challenge")
-  check(bChallenge?.kind === "challenge", "B received challenge")
-  a.send(await signalingSubscribe(room, "desktop", aChallenge.challenge))
-  const aSubbed = await a.next()
-  check(aSubbed?.kind === "subscribed", "A subscribed")
-  b.send(await signalingSubscribe(room, "mobile", bChallenge.challenge))
-  await b.next()
-  const payload = JSON.stringify({ ciphertext: "opaque" })
-  b.send({ kind: "relay", rendezvousId: room.descriptor.roomId, payload })
-  // A receives peerJoined then relay (order: drain until relay).
-  let relayed = null
-  for (let i = 0; i < 4 && !relayed; i++) {
-    const f = await a.next()
-    if (f?.kind === "relay") relayed = f
+async function signalingRelay({ openTimeoutMs = 10_000 } = {}) {
+  const a = jsonSocket("A")
+  const b = jsonSocket("B")
+  try {
+    await Promise.all([a.open(openTimeoutMs), b.open(openTimeoutMs)])
+    const [aChallenge, bChallenge, room] = await Promise.all([a.next(), b.next(), signalingRoom()])
+    if (aChallenge?.kind !== "challenge" || bChallenge?.kind !== "challenge")
+      throw new Error("both signaling peers must receive a challenge")
+    a.send(await signalingSubscribe(room, "desktop", aChallenge.challenge))
+    const aSubbed = await a.next()
+    check(aSubbed?.kind === "subscribed", "A subscribed")
+    b.send(await signalingSubscribe(room, "mobile", bChallenge.challenge))
+    const bSubbed = await b.next()
+    check(bSubbed?.kind === "subscribed", "B subscribed")
+    const payload = JSON.stringify({ ciphertext: "opaque" })
+    b.send({ kind: "relay", rendezvousId: room.descriptor.roomId, payload })
+    // A receives peerJoined then relay (order: drain until relay).
+    let relayed = null
+    for (let i = 0; i < 4 && !relayed; i++) {
+      const f = await a.next()
+      if (f?.kind === "relay") relayed = f
+    }
+    check(relayed?.payload === payload, "A received B's relayed payload")
+  } finally {
+    a.close()
+    b.close()
   }
-  check(relayed?.payload === payload, "A received B's relayed payload")
-  a.close()
-  b.close()
 }
 
 async function metricsShape() {
@@ -309,7 +373,7 @@ async function metricsShape() {
     [SIGNALING_URL, "signaling_uptime_seconds"],
     [SHARE_URL, "share_"],
   ]) {
-    const res = await fetch(`${base}/metrics`)
+    const res = await smokeFetch(`${base}/metrics`)
     check(res.ok, `${base}/metrics → 200`)
     const text = await res.text()
     check(text.includes(fragment), `${base}/metrics contains "${fragment}"`)
@@ -362,59 +426,76 @@ const HEADLESS_CATALOG = JSON.parse(
  * that can reach the container's loopback.
  */
 async function composeExec(argv, { timeoutMs = 60_000 } = {}) {
-  const prefix = process.env.COGNIA_SMOKE_EXEC
-    ? process.env.COGNIA_SMOKE_EXEC.split(/\s+/).filter(Boolean)
+  const override = process.env.COGNIA_SMOKE_EXEC?.trim()
+  const prefix = override
+    ? override.split(/\s+/)
     : [
         "docker",
         "compose",
-        "-f",
-        COMPOSE_FILE,
-        "--profile",
-        "server",
+        ...(!process.env.COMPOSE_FILE || process.env.COMPOSE_FILE_PATH ? ["-f", COMPOSE_FILE] : []),
+        ...(process.env.COMPOSE_PROFILES ? [] : ["--profile", "server"]),
         "exec",
         "-T",
         "cognia-server",
       ]
-  const { stdout } = await execFile(prefix[0], [...prefix.slice(1), ...argv], {
-    timeout: timeoutMs,
-    maxBuffer: 4 * 1024 * 1024,
-  })
-  return stdout
+  try {
+    const { stdout } = await execFile(prefix[0], [...prefix.slice(1), ...argv], {
+      cwd: override ? undefined : path.join(REPO_ROOT, "deploy/compose"),
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    return stdout
+  } catch (error) {
+    throw new Error(`${argv[0]} failed (${error.code ?? error.signal ?? "unknown"})`)
+  }
+}
+
+async function withRateLimit(send, signal) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted()
+    const response = await send()
+    signal.throwIfAborted()
+    if (response.status !== 429 || attempt >= 5) return response
+    const problem = await response
+      .clone()
+      .json()
+      .catch(() => null)
+    signal.throwIfAborted()
+    if (problem?.code !== "rate_limited") return response
+    const seconds = Number(
+      problem?.details?.retryAfterSeconds ?? response.headers.get("retry-after") ?? 1
+    )
+    if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 60) return response
+    await response.body?.cancel()
+    await delay(seconds * 1000, undefined, { signal })
+  }
+}
+
+function deviceFetch(url, init = {}) {
+  const signal = init.signal ?? AbortSignal.timeout(30_000)
+  return withRateLimit(() => smokeFetch(url, { ...init, signal }), signal)
 }
 
 /**
  * Canonical DPoP RPC against the published port (`auth.baseUrl` when the
  * device belongs to another Host, as in the persons tier).
  */
-async function rpc(name, args, auth) {
+async function rpc(name, args, auth, signal = AbortSignal.timeout(60_000)) {
   const path = `/api/_rpc/${name}`
-  const descriptor = COMMANDS.get(name)
-  const headers = {
-    Authorization: `Bearer ${auth.accessToken}`,
-    "Content-Type": "application/json",
-  }
-  if (descriptor?.idempotency === "required") headers["Idempotency-Key"] = randomUUID()
-  const send = async () =>
-    fetch(`${auth.baseUrl ?? SERVER_URL}${path}`, {
+  const headers = { "Content-Type": "application/json" }
+  if (COMMANDS.get(name)?.idempotency === "required") headers["Idempotency-Key"] = randomUUID()
+  const res = await withRateLimit(async () => {
+    const current = auth.session ? await auth.session.auth() : auth
+    return smokeFetch(`${current.baseUrl ?? SERVER_URL}${path}`, {
       method: "POST",
-      headers: {
-        ...headers,
-        DPoP: await deviceProof(auth.privateKey, auth.accessJti, "POST", path),
-      },
+      headers: { ...headers, ...(await authorizationHeaders(current, "POST", path)) },
       body: JSON.stringify(args ?? {}),
+      signal,
     })
-  let res = await send()
-  let envelope = await res.json().catch(() => null)
-  // The Host meters each device's remote calls; wait out a 429 as a client
-  // would, with the same idempotency key and a fresh proof per attempt.
-  for (let attempt = 0; res.status === 429 && attempt < 5; attempt++) {
-    const seconds = Number(
-      envelope?.details?.retryAfterSeconds ?? res.headers.get("retry-after") ?? 1
-    )
-    await new Promise((resolve) => setTimeout(resolve, Math.max(1, seconds) * 1000))
-    res = await send()
-    envelope = await res.json().catch(() => null)
-  }
+  }, signal)
+  const envelope = await res.json().catch(() => null)
+  signal.throwIfAborted()
   // The device plane answers `{requestId, result}`; errors are problem
   // documents without it. Unwrap the way the real client does
   // (lib/tauri/transport-companion.ts), so callers read the result itself.
@@ -432,6 +513,9 @@ async function containerRpc(name, args, token) {
 }
 
 async function containerRpcResponse(name, args, token) {
+  const port = (process.env.COGNIA_SMOKE_EXEC?.trim() && process.env.COGNIA_PORT) || "27890"
+  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
+    throw new Error("COGNIA_PORT must be an internal port between 1 and 65535")
   const idempotency =
     COMMANDS.get(name)?.idempotency === "required" ? ["-H", `Idempotency-Key: ${randomUUID()}`] : []
   const out = await composeExec([
@@ -439,7 +523,7 @@ async function containerRpcResponse(name, args, token) {
     "-sk",
     "-X",
     "POST",
-    `https://127.0.0.1:27890/internal/_rpc/${name}`,
+    `https://127.0.0.1:${port}/internal/_rpc/${name}`,
     "-H",
     `Authorization: Bearer ${token}`,
     "-H",
@@ -488,31 +572,25 @@ async function headlessContractGuards(health) {
 }
 
 async function waitForServerHealthz() {
-  for (let i = 0; i < 60; i++) {
-    try {
-      const res = await fetch(`${SERVER_URL}/healthz`)
-      if (res.ok) return await res.json()
-    } catch {
-      // not up yet
-    }
-    await delay(2000)
-  }
-  fatal(`${SERVER_URL}/healthz did not become healthy in 120s`)
+  return waitForHealthz(SERVER_URL, { tries: 60, intervalMs: 2000 })
 }
 
 /** Readiness includes bootstrap completion and required runtimes, unlike bridge hello. */
 export async function waitForBrainReady({ tries = 60, intervalMs = 2000 } = {}) {
   let lastChecks
   for (let i = 0; i < tries; i++) {
+    const started = Date.now()
     try {
-      const res = await fetch(`${SERVER_URL}/readyz`)
+      const res = await smokeFetch(`${SERVER_URL}/readyz`, {
+        signal: AbortSignal.timeout(intervalMs),
+      })
       const body = await res.json()
       if (res.ok && body?.status === "ready") return body
       lastChecks = body?.checks
     } catch {
       // The HTTP server or its brain may still be starting.
     }
-    await delay(intervalMs)
+    if (i + 1 < tries) await delay(Math.max(0, intervalMs - (Date.now() - started)))
   }
   throw new Error(
     `host required runtimes never became ready (/readyz): ${JSON.stringify(lastChecks ?? {})}`
@@ -537,7 +615,9 @@ async function pairDevice() {
   check(!!payload, "pair subcommand printed a cgnp3 or cgnp4 payload")
   if (!payload) return null
   check(payload.mode === "owner-invitation", "pair payload uses Owner invitation mode")
-  const config = await fetch(`${SERVER_URL}/api/auth/config`).then((response) => response.json())
+  const config = await smokeFetch(`${SERVER_URL}/api/auth/config`).then((response) =>
+    response.json()
+  )
   check(config.hostId === payload.host, "auth config Host matches the pair payload")
   const keys = await newDeviceKeys()
   const deviceId = randomUUID()
@@ -548,6 +628,7 @@ async function pairDevice() {
     deviceId,
     displayName: "compose-smoke",
     keys,
+    fetchImpl: deviceFetch,
   })
   check(
     registered.status === 200,
@@ -563,6 +644,7 @@ async function pairDevice() {
     tenantId: payload.tenant,
     deviceId,
     privateKey: keys.auth.privateKey,
+    fetchImpl: deviceFetch,
   })
   check(signedIn.status === 200, `POST /api/auth/token → 200 (got ${signedIn.status})`)
   if (!signedIn.auth) return null
@@ -580,7 +662,7 @@ async function pairDevice() {
 
 async function dataPlaneRoundtrip(jwt) {
   const pull = await rpc("sync_pull", { table: "sessions", since: 0 }, jwt)
-  check(pull.status === 200, `sync_pull → 200 (got ${pull.status}: ${JSON.stringify(pull.body)})`)
+  check(pull.status === 200, `sync_pull → 200 (got ${pull.status})`)
   check(Array.isArray(pull.body?.rows), "sync_pull delta has rows[] (answered by the brain)")
 
   // message_send only appends to a session the host already has, so create
@@ -588,10 +670,7 @@ async function dataPlaneRoundtrip(jwt) {
   const sessionId = await createHostSession(jwt)
   const marker = `smoke-${Date.now()}`
   const send = await rpc("message_send", { session_id: sessionId, content: marker }, jwt)
-  check(
-    send.status === 200,
-    `message_send → 200 (got ${send.status}: ${JSON.stringify(send.body)})`
-  )
+  check(send.status === 200, `message_send → 200 (got ${send.status})`)
   const read = await rpc("message_get_by_session", { session_id: sessionId }, jwt)
   check(
     // One page (ADR-0175 B3): `items`, each a StoredMessage whose text lives
@@ -599,8 +678,9 @@ async function dataPlaneRoundtrip(jwt) {
     read.body?.items?.some((row) =>
       row.parts?.some((part) => part?.type === "text" && part.text === marker)
     ),
-    `message_send round-trips through the brain's Dexie (got ${read.status}: ${JSON.stringify(read.body).slice(0, 300)})`
+    `message_send round-trips through the brain's Dexie (got ${read.status})`
   )
+  return sessionId
 }
 
 /**
@@ -621,7 +701,10 @@ async function issueAdminLease(operations, jwt) {
       { requestId: code, approve: true },
       token
     )
-    check(answered.status === 200, `host_consent_respond approved ${code} (got ${answered.status})`)
+    check(
+      answered.status === 200,
+      `host_consent_respond approved the request (got ${answered.status})`
+    )
     lease = await rpc("host_admin_lease_issue", { operations, ttlSeconds: 300 }, jwt)
   }
   check(
@@ -677,62 +760,146 @@ async function createHostSession(jwt) {
   return sessionId
 }
 
-async function chatTurn(jwt) {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    skip("ANTHROPIC_API_KEY unset — sidecar chat turn not exercised")
+function fullComposeSuite(env) {
+  return env.COMPOSE_FILE?.includes("docker-compose.web-headless-e2e.yml")
+}
+
+function serverChatOptions(env) {
+  if (!env.COGNIA_SMOKE_CHAT && !fullComposeSuite(env)) return undefined
+  const options = {
+    provider: "anthropic",
+    toolSurface: "none",
+    execution: { specVersion: 2, runtimeAdapter: "ai-sdk", route: { kind: "direct" } },
+  }
+  if (env.COGNIA_SMOKE_CHAT === "fixture") {
+    const url = URL.parse(env.COGNIA_SMOKE_CHAT_FIXTURE_URL ?? "http://anthropic-fixture:4010")
+    if (
+      !url ||
+      url.protocol !== "http:" ||
+      url.username ||
+      url.password ||
+      url.pathname !== "/" ||
+      url.search ||
+      url.hash ||
+      (url.host !== "anthropic-fixture:4010" &&
+        !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+    ) {
+      throw new Error("The chat fixture URL must be the Compose fixture or a loopback HTTP origin")
+    }
+    return {
+      ...options,
+      model: "claude-e2e",
+      providerCredentials: { protocol: "anthropic", baseURL: url.origin },
+    }
+  }
+  if (env.COGNIA_SMOKE_CHAT !== "real") throw new Error("COGNIA_SMOKE_CHAT must be fixture or real")
+  const model = env.COGNIA_SMOKE_CHAT_MODEL?.trim()
+  if (!model) throw new Error("Real chat requires COGNIA_SMOKE_CHAT_MODEL")
+  return { ...options, model }
+}
+
+export async function chatTurn(auth, sessionId, env = process.env) {
+  const options = serverChatOptions(env)
+  if (!options) {
+    skip("Set COGNIA_SMOKE_CHAT=fixture or real to exercise the sidecar chat turn")
     return
   }
-  // Push the key into the headless ApiKeyState, then send. The sidecar is
-  // spawned by cognia-server on first send (R7/R8).
-  const setKey = await rpc("claude_set_api_key", { key: process.env.ANTHROPIC_API_KEY }, jwt)
-  check(setKey.status === 200, "claude_set_api_key accepted")
-  const sendRes = await rpc(
-    "agent_send",
-    { session_id: "smoke-chat", prompt: "Reply with the single word: pong" },
-    jwt
+  if (env.COGNIA_SMOKE_CHAT === "real") {
+    const sources = await collectRpcItems("host_secret_list", {}, auth)
+    if (!sources.some((row) => row.kind === "provider" && row.name === "anthropic"))
+      throw new Error("Real chat requires an existing Host-sealed Anthropic credential")
+  }
+  const baseUrl = auth.baseUrl ?? SERVER_URL
+  const { ticket, status } = await socketTicket({
+    auth: { ...auth, baseUrl },
+    fetchImpl: deviceFetch,
+  })
+  if (!ticket) throw new Error(`chat socket ticket failed (HTTP ${status})`)
+  const channel = "claude://message"
+  const stream = jsonSocket(
+    "chat",
+    `${baseUrl.replace(/^http/, "ws")}/ws/events?ticket=${encodeURIComponent(ticket)}`
   )
-  check(sendRes.status === 200, `agent_send → 200 (got ${sendRes.status})`)
+  const receive = async (deadline, phase) => {
+    const remaining = deadline - Date.now()
+    const message = remaining > 0 && (await stream.next(remaining))
+    if (!message) throw new Error(`chat socket closed or timed out during ${phase}`)
+    return message.type === "event_batch" ? message.frames : [message]
+  }
+  try {
+    await stream.open()
+    const readyBy = Date.now() + 10_000
+    const ready = await receive(readyBy, "stream readiness")
+    if (!ready.some((frame) => frame.type === "stream_ready"))
+      throw new Error("chat stream is not ready")
+    stream.send({ type: "subscribe", mode: "add", channels: [channel] })
+    let subscribed
+    while (!subscribed)
+      subscribed = (await receive(readyBy, "subscription")).find(
+        (frame) => frame.type === "subscribed"
+      )
+    if (!subscribed.channels?.includes(channel) || subscribed.rejected?.length)
+      throw new Error("Host refused chat subscription")
 
-  const ticketPath = "/api/auth/socket-ticket"
-  const ticketResponse = await fetch(`${SERVER_URL}${ticketPath}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${jwt.accessToken}`,
-      DPoP: await deviceProof(jwt.privateKey, jwt.accessJti, "POST", ticketPath),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ channel: "events" }),
-  })
-  const { ticket } = await ticketResponse.json()
-  check(ticketResponse.ok && typeof ticket === "string", "chat event socket ticket issued")
-
-  // Watch canonical /ws/events with the single-use path-bound ticket.
-  const sawEvent = await new Promise((resolve) => {
-    const ws = new WebSocket(
-      `${SERVER_URL.replace(/^http/, "ws")}/ws/events?ticket=${encodeURIComponent(ticket)}`
+    const messageId = randomUUID()
+    const prompt = "Reply with the single word: pong"
+    const deadline = Date.now() + 90_000
+    const signal = AbortSignal.timeout(90_000)
+    const sent = await rpc(
+      "agent_send",
+      { session_id: sessionId, message_id: messageId, prompt, options },
+      auth,
+      signal
     )
-    const timer = setTimeout(() => {
-      ws.close()
-      resolve(false)
-    }, 90_000)
-    ws.addEventListener("message", (e) => {
-      try {
-        const frame = JSON.parse(e.data.toString())
-        if (frame.type === "claude://message" && frame.payload?.sessionId === "smoke-chat") {
-          clearTimeout(timer)
-          ws.close()
-          resolve(true)
-        }
-      } catch {
-        // ignore
+    if (sent.status !== 200)
+      throw new Error(`agent_send failed (HTTP ${sent.status}, ${problemCode(sent.body)})`)
+    let ended = false
+    while (!ended) {
+      for (const frame of await receive(deadline, "agent turn")) {
+        const payload = frame.payload
+        if (frame.type !== channel || payload?.sessionId !== sessionId) continue
+        if (
+          payload.type === "error" ||
+          payload.interrupted ||
+          payload.error ||
+          payload.event?.is_error ||
+          payload.result?.is_error
+        )
+          throw new Error(`chat turn failed (${problemCode(payload)})`)
+        if (payload.type === "session_ended") ended = true
       }
-    })
-    ws.addEventListener("error", () => {
-      clearTimeout(timer)
-      resolve(false)
-    })
-  })
-  check(sawEvent, "sidecar chat turn produced claude://message frames for the session")
+    }
+    const persistedBy = Math.min(deadline, Date.now() + 10_000)
+    do {
+      const rows = await collectRpcItems(
+        "message_get_by_session",
+        { session_id: sessionId },
+        auth,
+        rpc,
+        signal
+      )
+      const user = rows.some(
+        (m) => m.role === "user" && m.id === messageId && partsText(m.parts) === prompt
+      )
+      const assistant = rows.some((m) => {
+        if (m.role !== "assistant") return false
+        const text = partsText(m.parts).trim()
+        return env.COGNIA_SMOKE_CHAT === "fixture"
+          ? text === FIXTURE_REPLY
+          : text.toLowerCase() === "pong"
+      })
+      if (user && assistant) {
+        log(
+          "  ok: the sidecar finished and the Host persisted the user's message and assistant reply"
+        )
+        return
+      }
+      await delay(200, undefined, { signal })
+    } while (Date.now() < persistedBy)
+    throw new Error("The Host did not persist the sent message and expected assistant reply")
+  } finally {
+    stream.close()
+  }
 }
 
 async function externalAgentTurn() {
@@ -808,7 +975,7 @@ async function webhookIngressShape() {
   // Webhook deliveries are metered on their own ingress bucket
   // (middleware::connector_ingress_rate_limit), so the pairing this run just
   // did from the same address must not have spent it: no 429 here.
-  const res = await fetch(`${SERVER_URL}/connectors/webhook/telegram/ghost`, {
+  const res = await smokeFetch(`${SERVER_URL}/connectors/webhook/telegram/ghost`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: "{}",
@@ -841,19 +1008,13 @@ function encodeWebSocketFrame(opcode, payload = Buffer.alloc(0)) {
 }
 
 /** Minimal authenticated WebSocket client for the OneBot smoke stub. */
-function openOneBotStub(adapterId, bearer) {
+export function openOneBotStub(adapterId, bearer, openTimeoutMs = 10_000) {
   const url = new URL(`/connectors/ws/onebot/${encodeURIComponent(adapterId)}`, SERVER_URL)
   const client = url.protocol === "https:" ? https : http
   const key = randomBytes(16).toString("base64")
   let socket
   let buffer = Buffer.alloc(0)
-  const inbox = []
-  const waiters = []
-
-  const push = (message) => {
-    if (waiters.length) waiters.shift()(message)
-    else inbox.push(message)
-  }
+  const inbox = socketInbox()
   const consume = () => {
     while (buffer.length >= 2) {
       const opcode = buffer[0] & 0x0f
@@ -880,18 +1041,19 @@ function openOneBotStub(adapterId, bearer) {
       if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4]
       if (opcode === 0x1) {
         try {
-          push(JSON.parse(payload.toString("utf8")))
+          inbox.push(JSON.parse(payload.toString("utf8")))
         } catch {
           // Ignore non-JSON text frames; OneBot actions are JSON objects.
         }
       } else if (opcode === 0x8) {
-        push(null)
+        inbox.close()
       } else if (opcode === 0x9) {
         socket.write(encodeWebSocketFrame(0xa, payload))
       }
     }
   }
 
+  let timer
   const opened = new Promise((resolve, reject) => {
     const request = client.request(url, {
       method: "GET",
@@ -904,37 +1066,40 @@ function openOneBotStub(adapterId, bearer) {
         "Sec-WebSocket-Version": "13",
       },
     })
+    timer = setTimeout(() => request.destroy(new Error("OneBot upgrade timed out")), openTimeoutMs)
     request.once("upgrade", (_response, upgraded, head) => {
       socket = upgraded
       socket.on("data", (chunk) => {
         buffer = Buffer.concat([buffer, chunk])
         consume()
       })
-      socket.once("error", reject)
+      socket.once("error", inbox.close)
+      socket.once("close", inbox.close)
       if (head.length) {
         buffer = Buffer.concat([buffer, head])
         consume()
       }
       resolve()
     })
-    request.once("response", (response) =>
+    request.once("response", (response) => {
+      response.destroy()
       reject(new Error(`OneBot WebSocket upgrade returned HTTP ${response.statusCode}`))
-    )
+    })
     request.once("error", reject)
     request.end()
-  })
+  }).finally(() => clearTimeout(timer))
 
   return {
     opened,
     send: (value) => socket.write(encodeWebSocketFrame(0x1, JSON.stringify(value))),
-    next: (timeoutMs = 120_000) =>
-      inbox.length
-        ? Promise.resolve(inbox.shift())
-        : Promise.race([
-            new Promise((resolve) => waiters.push(resolve)),
-            delay(timeoutMs).then(() => null),
-          ]),
-    close: () => socket?.end(encodeWebSocketFrame(0x8)),
+    next: (timeoutMs = 120_000) => inbox.next(timeoutMs),
+    close: () => {
+      inbox.close()
+      if (socket && !socket.destroyed) {
+        socket.end(encodeWebSocketFrame(0x8))
+        socket.destroySoon()
+      }
+    },
   }
 }
 
@@ -960,39 +1125,42 @@ async function tierIm() {
   if (failures) return
 
   const stub = openOneBotStub(adapterId, bearer)
-  await stub.opened
-  stub.send({
-    time: Math.floor(Date.now() / 1000),
-    self_id: 10001,
-    post_type: "message",
-    message_type: "private",
-    sub_type: "friend",
-    message_id: Date.now(),
-    user_id: 20002,
-    message: [{ type: "text", data: { text: "Reply with the single word: pong" } }],
-    raw_message: "Reply with the single word: pong",
-    sender: { user_id: 20002, nickname: "compose-smoke" },
-  })
-
   let outbound = null
-  const deadline = Date.now() + 120_000
-  while (Date.now() < deadline && !outbound) {
-    const action = await stub.next(Math.max(1, deadline - Date.now()))
-    if (!action) break
-    if (action.action === "send_private_msg") outbound = action
+  try {
+    await stub.opened
     stub.send({
-      status: "ok",
-      retcode: 0,
-      data:
-        action.action === "get_login_info"
-          ? { user_id: 10001, nickname: "cognia-smoke" }
-          : action.action === "get_version_info"
-            ? { app_name: "cognia-smoke", app_version: "1" }
-            : { message_id: Date.now() },
-      echo: action.echo,
+      time: Math.floor(Date.now() / 1000),
+      self_id: 10001,
+      post_type: "message",
+      message_type: "private",
+      sub_type: "friend",
+      message_id: Date.now(),
+      user_id: 20002,
+      message: [{ type: "text", data: { text: "Reply with the single word: pong" } }],
+      raw_message: "Reply with the single word: pong",
+      sender: { user_id: 20002, nickname: "compose-smoke" },
     })
+
+    const deadline = Date.now() + 120_000
+    while (Date.now() < deadline && !outbound) {
+      const action = await stub.next(Math.max(1, deadline - Date.now()))
+      if (!action) break
+      if (action.action === "send_private_msg") outbound = action
+      stub.send({
+        status: "ok",
+        retcode: 0,
+        data:
+          action.action === "get_login_info"
+            ? { user_id: 10001, nickname: "cognia-smoke" }
+            : action.action === "get_version_info"
+              ? { app_name: "cognia-smoke", app_version: "1" }
+              : { message_id: Date.now() },
+        echo: action.echo,
+      })
+    }
+  } finally {
+    stub.close()
   }
-  stub.close()
   check(outbound?.params?.user_id === 20002, "OneBot reply targets the inbound private chat")
   check(
     JSON.stringify(outbound?.params?.message ?? "")
@@ -1005,7 +1173,8 @@ async function tierIm() {
 /** DPoP device identity from tier 2, reused by tier 3's proxied-WS assertion. */
 let tier2Auth = null
 
-async function tierServer() {
+export async function tierServer(env = process.env) {
+  serverChatOptions(env)
   log("tier: server")
   // Self-signed TLS on the published port — scoped to this process; the
   // trust anchor for real clients is the pinned fingerprint (Capacitor) or
@@ -1029,8 +1198,8 @@ async function tierServer() {
     fatal("pairing failed — cannot continue tier 2")
   }
   tier2Auth = auth
-  await dataPlaneRoundtrip(auth)
-  await chatTurn(auth)
+  const sessionId = await dataPlaneRoundtrip(auth)
+  await chatTurn(auth, sessionId, env)
   await externalAgentTurn()
   await webhookIngressShape()
 }
@@ -1102,7 +1271,7 @@ async function tierTls() {
   )
 
   // 2. Plain HTTPS through the proxy reaches the backend.
-  const health = await fetch(`${CADDY_URL}/healthz`)
+  const health = await smokeFetch(`${CADDY_URL}/healthz`)
   check(health.ok, `GET ${CADDY_URL}/healthz → 200 (got ${health.status})`)
 
   // 2b. The static export behind the same front door: missing files are real
@@ -1113,7 +1282,7 @@ async function tierTls() {
   await probeShareDeployment(CADDY_URL)
   log("  ok: public share reader and API use the Caddy origin")
 
-  const authConfigResponse = await fetch(`${CADDY_URL}/api/auth/config`)
+  const authConfigResponse = await smokeFetch(`${CADDY_URL}/api/auth/config`)
   const authConfig = await authConfigResponse.json()
   const expectedSignalingUrl = `${CADDY_URL.replace(/^http/, "ws")}/signaling`
   check(authConfigResponse.ok, "Caddy exposes /api/auth/config")
@@ -1128,7 +1297,7 @@ async function tierTls() {
     return
   }
   const ticketPath = "/api/auth/socket-ticket"
-  const ticketResponse = await fetch(`${CADDY_URL}${ticketPath}`, {
+  const ticketResponse = await smokeFetch(`${CADDY_URL}${ticketPath}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${tier2Auth.accessToken}`,
@@ -1161,23 +1330,27 @@ async function tierTls() {
 
   // 4. The registered mobile role authenticates through Caddy and observes
   // the headless desktop role connected through the compose-internal URL.
-  const signaling = signalingWs("mobile-via-caddy", authConfig.signaling.url)
-  await signaling.open()
-  const challenge = await signaling.next()
-  check(challenge?.kind === "challenge", "mobile signaling received a challenge through Caddy")
-  signaling.send(await signalingSubscribe(tier2Auth.signalingRoom, "mobile", challenge.challenge))
-  const subscribed = await signaling.next(10_000)
-  check(subscribed?.kind === "subscribed", "mobile signaling authenticated through Caddy")
-  let desktopConnected = subscribed?.peers?.some((peer) => peer?.proof?.role === "desktop") ?? false
-  if (!desktopConnected) {
-    const joined = await signaling.next(10_000)
-    desktopConnected = joined?.kind === "peerJoined" && joined?.peer?.proof?.role === "desktop"
+  const signaling = jsonSocket("mobile-via-caddy", authConfig.signaling.url)
+  try {
+    await signaling.open()
+    const challenge = await signaling.next()
+    check(challenge?.kind === "challenge", "mobile signaling received a challenge through Caddy")
+    signaling.send(await signalingSubscribe(tier2Auth.signalingRoom, "mobile", challenge.challenge))
+    const subscribed = await signaling.next(10_000)
+    check(subscribed?.kind === "subscribed", "mobile signaling authenticated through Caddy")
+    let desktopConnected =
+      subscribed?.peers?.some((peer) => peer?.proof?.role === "desktop") ?? false
+    if (!desktopConnected) {
+      const joined = await signaling.next(10_000)
+      desktopConnected = joined?.kind === "peerJoined" && joined?.peer?.proof?.role === "desktop"
+    }
+    check(
+      desktopConnected,
+      "mobile signaling sees the headless desktop peer on the internal endpoint"
+    )
+  } finally {
+    signaling.close()
   }
-  check(
-    desktopConnected,
-    "mobile signaling sees the headless desktop peer on the internal endpoint"
-  )
-  signaling.close()
 }
 
 // ---------------------------------------------------------------------------
@@ -1190,7 +1363,7 @@ const CLOUD_SERVER_URL = process.env.COGNIA_CLOUD_SERVER_URL ?? "https://localho
 const COLLAB_URL = (process.env.COLLAB_URL ?? "http://localhost:8080").replace(/\/+$/, "")
 
 async function cloudJson(url, init = {}) {
-  const response = await fetch(url, init)
+  const response = await smokeFetch(url, init)
   const text = await response.text()
   let body = null
   try {
@@ -1365,80 +1538,107 @@ const PERSONS_PEOPLE =
   process.env.COGNIA_SMOKE_PERSONS ?? "smoke-ada:usr_smoke-ada,smoke-bob:usr_smoke-bob"
 /**
  * Which of the two is a plain org member (the other is an owner), for the
- * org-administration checks (P6a, AC32). Unset skips the member refusal.
+ * org-administration checks (P6a, AC32). Defaults to the second subject.
  */
 const PERSONS_MEMBER = process.env.COGNIA_SMOKE_PERSONS_MEMBER ?? ""
 /**
  * `userId` of an org member seeded in the collaboration plane who never uses
  * the Host, for the check that the usage report lists everyone (P6 item 13).
- * Unset skips that check.
+ * Required by the full Compose suite and optional on other deployments.
  */
 const PERSONS_UNUSED_MEMBER = process.env.COGNIA_SMOKE_PERSONS_UNUSED_MEMBER ?? ""
 /**
  * The display name the Host's deployment profile gives the persons model, for
- * the check that it reaches the member's manifest. Unset skips that check.
+ * the check that it reaches the member's manifest. Required by the full
+ * Compose suite and optional on other deployments.
  */
 const PERSONS_MODEL_NAME = process.env.COGNIA_SMOKE_PERSONS_MODEL_NAME ?? ""
 
 /**
  * Whether the Host runs member agents in a gVisor sandbox pool (P6e). Only a
  * Host with `runsc` and a conforming pool can; elsewhere the sandboxed agent
- * turn is reported as skipped. Set to `1` to run it.
+ * turn is refused. Set to `1` to require a successful agent turn.
  */
 const PERSONS_SANDBOX = process.env.COGNIA_SMOKE_PERSONS_SANDBOX === "1"
 
-export function parsePersons(spec) {
+export function parsePersons(spec, env = {}) {
   const people = spec
     .split(",")
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => {
-      const [subject, userId] = entry.split(":")
-      if (!subject || !userId)
+      const [subject, userId, extra] = entry.split(":")
+      if (!subject || !userId || extra !== undefined)
         throw new Error(`COGNIA_SMOKE_PERSONS entry "${entry}" is not subject:userId`)
       return { subject, userId }
     })
   if (people.length !== 2) throw new Error("COGNIA_SMOKE_PERSONS must name exactly two people")
+  if (people[0].subject === people[1].subject || people[0].userId === people[1].userId)
+    throw new Error("COGNIA_SMOKE_PERSONS requires distinct subjects and user IDs")
+  if (fullComposeSuite(env)) {
+    const unused = env.COGNIA_SMOKE_PERSONS_UNUSED_MEMBER?.trim()
+    if (!unused) throw new Error("The Compose suite requires COGNIA_SMOKE_PERSONS_UNUSED_MEMBER")
+    if (people.some(({ userId }) => userId === unused))
+      throw new Error("The unused member must be distinct from both paired users")
+    if (!env.COGNIA_SMOKE_PERSONS_MODEL_NAME?.trim())
+      throw new Error("The Compose suite requires COGNIA_SMOKE_PERSONS_MODEL_NAME")
+  }
   return people
 }
 
-/** The in-container `cognia-server` for the persons Host (operator side). */
-async function personsExec(argv) {
-  const prefix = process.env.COGNIA_SMOKE_PERSONS_EXEC
-    ? process.env.COGNIA_SMOKE_PERSONS_EXEC.split(/\s+/).filter(Boolean)
-    : [
-        "docker",
-        "compose",
-        "-f",
-        path.join(REPO_ROOT, "deploy/compose/docker-compose.yml"),
-        "-f",
-        path.join(REPO_ROOT, "deploy/compose/docker-compose.web-headless-e2e.yml"),
-        "--profile",
-        "web-headless-e2e",
-        "exec",
-        "-T",
-        "cognia-server-cloud",
-      ]
-  const { stdout } = await execFile(prefix[0], [...prefix.slice(1), ...argv], {
-    timeout: 120_000,
-    maxBuffer: 4 * 1024 * 1024,
-  })
-  return stdout
+export function personsExecPrefix(env = process.env) {
+  if (env.COGNIA_SMOKE_PERSONS_EXEC?.trim())
+    return env.COGNIA_SMOKE_PERSONS_EXEC.trim().split(/\s+/)
+  return [
+    "docker",
+    "compose",
+    ...(env.COMPOSE_FILE
+      ? []
+      : ["-f", "docker-compose.yml", "-f", "docker-compose.web-headless-e2e.yml"]),
+    ...(env.COMPOSE_PROFILES
+      ? []
+      : ["server", "tls", "collab", "web-headless-e2e"].flatMap((profile) => [
+          "--profile",
+          profile,
+        ])),
+    "exec",
+    "-T",
+    "cognia-server-cloud",
+  ]
 }
 
-async function personsJson(url, init = {}) {
-  const response = await fetch(url, init)
-  const text = await response.text()
+/** The in-container `cognia-server` for the persons Host (operator side). */
+async function personsExec(argv, input) {
+  const [command, ...prefix] = personsExecPrefix()
+  const env = { ...process.env }
+  delete env.COGNIA_SMOKE_PERSONS_API_KEY
+  const processResult = execFile(command, [...prefix, ...argv], {
+    env,
+    cwd: process.env.COGNIA_SMOKE_PERSONS_EXEC?.trim()
+      ? undefined
+      : path.join(REPO_ROOT, "deploy/compose"),
+    timeout: 120_000,
+    killSignal: "SIGKILL",
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  const inputStream = processResult.child.stdin
   try {
-    return { status: response.status, body: text ? JSON.parse(text) : null }
-  } catch {
-    return { status: response.status, body: text }
+    const written = finished(inputStream)
+    inputStream.end(input)
+    const [{ stdout }] = await Promise.all([processResult, written])
+    return JSON.parse(stdout)
+  } catch (error) {
+    throw new Error(`${argv.slice(0, 3).join(" ")} failed (${error.code ?? "invalid JSON"})`)
   }
+}
+
+export function orgOperator(operation, key) {
+  return personsExec(["cognia-server", ...operation, "--org", PERSONS_ORG_ID], key)
 }
 
 /** Register one OIDC device for `person` and sign it in: a device auth for {@link rpc}. */
 async function pairPerson(person, audience) {
-  const minted = await personsJson(PERSONS_TOKEN_URL, {
+  const minted = await cloudJson(PERSONS_TOKEN_URL, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -1463,27 +1663,28 @@ async function pairPerson(person, audience) {
     deviceId,
     displayName: `smoke-${person.subject}`,
     keys,
+    fetchImpl: deviceFetch,
   })
   check(
     registered.status === 200,
     registered.status === 200
       ? `${person.subject} registers an OIDC device`
-      : `${person.subject} registers an OIDC device (got ${registered.status}: ${JSON.stringify(registered.body)})`
+      : `${person.subject} registers an OIDC device (got ${registered.status}: ${registered.body?.code ?? "registration failed"})`
   )
   if (registered.status !== 200) return null
-  const signedIn = await signInDevice({
+  const credentials = {
     baseUrl: PERSONS_SERVER_URL,
     tenantId: PERSONS_LOGTO_ORG,
     deviceId,
     privateKey: keys.auth.privateKey,
-  })
+    fetchImpl: deviceFetch,
+  }
+  const signedIn = await signInDevice(credentials)
   check(signedIn.status === 200, `${person.subject} signs the device in (got ${signedIn.status})`)
   if (!signedIn.auth) return null
   return {
-    baseUrl: PERSONS_SERVER_URL,
-    privateKey: keys.auth.privateKey,
-    accessToken: signedIn.auth.accessToken,
-    accessJti: signedIn.auth.accessJti,
+    ...signedIn.auth,
+    session: createDeviceSession({ ...credentials, auth: signedIn.auth }),
   }
 }
 
@@ -1493,34 +1694,102 @@ async function partitionHostState(person) {
   const scope = manifest.body?.hostStateScope
   check(
     manifest.status === 200 && manifest.body?.personPartition === true,
-    `${person.subject}: host_feature_manifest declares a person partition (got ${manifest.status}: ${JSON.stringify(manifest.body).slice(0, 200)})`
+    `${person.subject}: host_feature_manifest declares a person partition (got ${manifest.status}: ${manifest.body?.code ?? "manifest"})`
   )
   check(
     scope?.accountId === person.accountId,
     `${person.subject}: HostState scope is the person's own partition ${person.accountId} (got ${scope?.accountId})`
   )
+  if (
+    manifest.status !== 200 ||
+    !manifest.body?.personPartition ||
+    scope?.accountId !== person.accountId
+  )
+    return null
   const status = await rpc("host_state_status", scope, person.auth)
   check(
     status.status === 200 && typeof status.body?.hostId === "string",
-    `${person.subject}: host_state_status → 200 (got ${status.status}: ${JSON.stringify(status.body?.details ?? status.body).slice(0, 900)})`
+    `${person.subject}: host_state_status → 200 (got ${status.status}: ${status.body?.code ?? "status"})`
   )
-  return scope && status.status === 200 ? { scope, status: status.body } : null
+  return status.status === 200 && typeof status.body?.hostId === "string"
+    ? { scope, status: status.body }
+    : null
 }
 
 /** Submit actions WITHOUT an admin lease, as a partition client does. */
-async function submitPartition(person, state, actions) {
-  const submit = await rpc("host_state_submit", { ...state.scope, actions }, person.auth)
-  check(
-    submit.status === 200 && Array.isArray(submit.body?.results),
-    `${person.subject}: host_state_submit without a Host admin lease → 200 (got ${submit.status}: ${JSON.stringify(submit.body).slice(0, 300)})`
+export async function submitPartition(
+  person,
+  state,
+  actions,
+  { request = rpc, outcome = "applied", signal } = {}
+) {
+  const submit = await request(
+    "host_state_submit",
+    { ...state.scope, actions },
+    person.auth,
+    signal
   )
-  return submit.body?.results ?? []
+  const results = submit.body?.results
+  if (
+    submit.status !== 200 ||
+    !Array.isArray(results) ||
+    results.length !== actions.length ||
+    results.some(
+      (result, i) => result?.actionId !== actions[i].actionId || result?.outcome !== outcome
+    )
+  )
+    throw new Error(
+      `${person.subject}: host_state_submit expected ${outcome} receipts (HTTP ${submit.status}, ${results?.[0]?.rejection?.code ?? "missing or conflicting receipt"})`
+    )
+  return results
+}
+
+function problemCode(body) {
+  return typeof body?.code === "string" && /^[a-z0-9_.:-]{1,80}$/i.test(body.code)
+    ? body.code
+    : "invalid_response"
+}
+
+export async function collectRpcItems(
+  command,
+  args,
+  auth,
+  request = rpc,
+  signal = AbortSignal.timeout(60_000)
+) {
+  const { collectPages, isPage } = await import("../../lib/tauri/companion-paging.ts")
+  return collectPages(
+    async (pageToken) => {
+      const page = await request(
+        command,
+        pageToken === undefined ? args : { ...args, pageToken },
+        auth,
+        signal
+      )
+      if (page.status !== 200 || !isPage(page.body))
+        throw new Error(
+          `${command} returned no page (HTTP ${page.status}, ${problemCode(page.body)})`
+        )
+      return page.body
+    },
+    { requireComplete: true }
+  )
 }
 
 async function sessionIds(person) {
-  const listed = await rpc("session_list", {}, person.auth)
-  check(listed.status === 200, `${person.subject}: session_list → 200 (got ${listed.status})`)
-  return new Set((listed.body?.items ?? []).map((row) => row.id))
+  const sessions = await collectRpcItems("session_list", {}, person.auth)
+  return new Set(sessions.map((row) => row.id))
+}
+
+export async function characterNames(person, request = rpc) {
+  const { status, body } = await request(
+    "sync_pull",
+    { table: "characters", since: 0 },
+    person.auth
+  )
+  if (status !== 200 || !Array.isArray(body?.rows) || body.has_more)
+    throw new Error(`${person.subject}: incomplete character sync_pull (HTTP ${status})`)
+  return body.rows.map((row) => row.name ?? row.data?.name)
 }
 
 const FIXTURE_REPLY = "[web-headless-e2e] deterministic assistant reply"
@@ -1538,9 +1807,8 @@ const PERSONS_MODEL = process.env.COGNIA_SMOKE_PERSONS_PROVIDER
   : { provider: "anthropic", model: "claude-e2e", apiKey: "", real: false }
 
 /**
- * How long a turn the gateway refuses outright may take to fail. Retries of
- * the refusal (the AI SDK's three attempts, Claude Code's own backoff) blow
- * through these; a sandboxed agent first has to start, hence the larger one.
+ * From submitting the message to observing its refusal, including Host queue
+ * and polling time. A sandboxed agent first has to start.
  */
 const PERSONS_REFUSAL_MAX_MS = 5_000
 const PERSONS_AGENT_REFUSAL_MAX_MS = 45_000
@@ -1550,13 +1818,21 @@ const PERSONS_AGENT_REFUSAL_MAX_MS = 45_000
  * gateway admitted before a new cap settles its reservation afterwards, so a
  * "before" read taken earlier counts tokens the capped turn never spent.
  */
-async function personsSettledUsage(owner, person, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs
+export async function personsSettledUsage(owner, person, timeoutMs = 30_000, request = rpc) {
+  const signal = AbortSignal.timeout(timeoutMs)
   for (;;) {
-    const usage = await rpc("org_member_usage_get", {}, owner.auth)
-    const row = (usage.body?.members ?? []).find((member) => member.userId === person.userId)
-    if (!row || row.reservedTokens === 0 || Date.now() > deadline) return usage
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    const usage = await request("org_member_usage_get", {}, owner.auth, signal)
+    const row = usage.body?.members?.find((member) => member.userId === person.userId)
+    if (
+      usage.status !== 200 ||
+      !Number.isSafeInteger(row?.spentTokens) ||
+      row.spentTokens < 0 ||
+      !Number.isSafeInteger(row.reservedTokens) ||
+      row.reservedTokens < 0
+    )
+      throw new Error(`org_member_usage_get has no valid member usage (HTTP ${usage.status})`)
+    if (row.reservedTokens === 0) return row.spentTokens
+    await delay(250, undefined, { signal })
   }
 }
 
@@ -1564,36 +1840,28 @@ function personsOrgKey() {
   return PERSONS_MODEL.apiKey || `smoke-${PERSONS_MODEL.provider}-${randomUUID()}`
 }
 
-/** Whether a turn's persisted messages carry a model reply. */
+function assistantReply(message) {
+  if (message?.role !== "assistant") return false
+  const text = partsText(message.parts)
+  return PERSONS_MODEL.real ? text.trim().length > 0 : text.includes(FIXTURE_REPLY)
+}
+
 function personsReplied(turn) {
-  if (!PERSONS_MODEL.real) return turn.text.includes(FIXTURE_REPLY)
-  return turn.messages.some(
-    (message) =>
-      message?.role === "assistant" &&
-      (message.parts ?? []).some(
-        (part) => part?.type === "text" && typeof part.text === "string" && part.text.trim()
-      )
+  return turn.messages.some(assistantReply)
+}
+
+function noReply(turn) {
+  return !turn.messages.some(
+    (message) => message?.role === "assistant" && partsText(message.parts).trim()
   )
 }
 
-/** The assistant text a turn left in the transcript. */
-function personsReplyText(turn) {
-  return turn.messages
-    .filter((message) => message?.role === "assistant")
-    .flatMap((message) => message.parts ?? [])
-    .filter((part) => part?.type === "text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("\n")
-}
-
-/** Enqueue one message on a fresh chat session and wait for its turn to settle. */
 /**
  * One member turn in a fresh conversation. `modelPick`, when given, is sent
  * as a `session.model` intent between the create and the message, the way a
  * member's model menu switches a conversation on the Host.
  */
-async function personsTurn(person, seed, text, waitSeconds = 30, modelPick) {
-  const startedAt = Date.now()
+export async function personsTurn(person, seed, text, waitSeconds = 30, modelPick) {
   const sessionId = `smoke-chat-${person.subject}-${randomUUID()}`
   const [created] = await submitPartition(person, person.state, [
     hostStateAction(person.state.scope, person.state.status, sessionId, 1, {
@@ -1626,32 +1894,95 @@ async function personsTurn(person, seed, text, waitSeconds = 30, modelPick) {
     { kind: "message.enqueue", messageId: randomUUID(), text, attachments: [] },
     1
   )
+  const startedAt = Date.now()
   const [enqueued] = await submitPartition(person, person.state, [enqueue])
+  const enqueuedAt = Date.now()
   check(
-    enqueued && enqueued.outcome !== "rejected",
+    enqueued?.outcome === "applied",
     `${person.subject}: message.enqueue is accepted (got ${JSON.stringify(enqueued)})`
   )
-  let messages = []
-  for (let attempt = 0; attempt < waitSeconds; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-    const page = await rpc("message_get_by_session", { session_id: sessionId }, person.auth)
-    messages = page.body?.items ?? page.body ?? []
-    const text = JSON.stringify(messages)
-    if (text.includes(FIXTURE_REPLY) || /"(error|failed|errorCode)"/.test(text)) break
-    const fate = await personsTurnFate(person, enqueue)
-    if (fate.operation?.status === "failed" || fate.turn?.endsWith("-error")) break
-    if (fate.turn === "completed" && personsReplied({ messages, text })) break
-  }
-  const { operation, turn, turnErrorCode, queued } = await personsTurnFate(person, enqueue)
+  const { messages, fates, terminalAt } = await waitForTurns(
+    person,
+    sessionId,
+    [enqueue],
+    waitSeconds
+  )
   return {
     sessionId,
-    queued,
     messages,
-    text: JSON.stringify(messages),
-    operation,
-    turn,
-    turnErrorCode,
-    elapsedMs: Date.now() - startedAt,
+    ...fates[0],
+    elapsedMs: terminalAt - startedAt,
+    enqueueMs: enqueuedAt - startedAt,
+    settlementMs: terminalAt - enqueuedAt,
+  }
+}
+
+async function sessionSnapshot(person, channel, signal) {
+  const read = await rpc(
+    "host_state_snapshot",
+    { ...person.state.scope, channel },
+    person.auth,
+    signal
+  )
+  if (read.status !== 200 || !read.body?.state)
+    throw new Error(`${person.subject}: missing session snapshot (HTTP ${read.status})`)
+  return read.body.state
+}
+
+async function duringFirstReply(person, sessionId, text, inspect) {
+  const messageId = randomUUID()
+  const fixture = !PERSONS_MODEL.real
+  const signal = AbortSignal.timeout(fixture ? 35_000 : 60_000)
+  const first = hostStateAction(
+    person.state.scope,
+    person.state.status,
+    sessionId,
+    2,
+    {
+      kind: "message.enqueue",
+      messageId,
+      text: fixture ? `${text} [e2e-hold:${messageId}]` : text,
+      attachments: [],
+    },
+    1
+  )
+  const control = async (method) => {
+    const res = await smokeFetch(`http://127.0.0.1:4010/e2e/person-reply/${messageId}`, {
+      method,
+      redirect: "error",
+      signal: method === "DELETE" ? AbortSignal.timeout(3_000) : signal,
+    })
+    if (method === "GET" && res.status === 202) return false
+    if (res.status !== 204) throw new Error(`reply fixture ${method} failed (HTTP ${res.status})`)
+    return true
+  }
+  if (fixture) await control("PUT")
+  try {
+    await submitPartition(person, person.state, [first], { signal })
+    if (fixture) {
+      while (!(await control("GET"))) await delay(100, undefined, { signal })
+    }
+    let state = await sessionSnapshot(person, first.channel, signal)
+    if (fixture) {
+      while (!state.activeTurn && state.turn === "queued") {
+        await delay(100, undefined, { signal })
+        state = await sessionSnapshot(person, first.channel, signal)
+      }
+      if (
+        state.turn !== "running" ||
+        !state.activeTurn?.turnId ||
+        state.queue?.length !== 0 ||
+        !state.operations?.some(
+          (op) => op.actionId === first.actionId && op.status === "acknowledged"
+        )
+      )
+        throw new Error(
+          `${person.subject}: first turn was not running while the provider withheld its reply`
+        )
+    }
+    return [first, await inspect(state, first, signal)]
+  } finally {
+    if (fixture) await control("DELETE")
   }
 }
 
@@ -1661,7 +1992,7 @@ async function personsTurn(person, seed, text, waitSeconds = 30, modelPick) {
  * Before, every replica wrote the channel's "New conversation" back over the
  * preview on each confirmed update.
  */
-async function personsFirstMessageTitle(person, seed) {
+export async function personsFirstMessageTitle(person, seed) {
   const sessionId = `smoke-title-${person.subject}-${randomUUID()}`
   const [created] = await submitPartition(person, person.state, [
     hostStateAction(person.state.scope, person.state.status, sessionId, 1, {
@@ -1673,67 +2004,41 @@ async function personsFirstMessageTitle(person, seed) {
     created?.outcome === "applied",
     `${person.subject}: untitled session created (got ${JSON.stringify(created)})`
   )
-  // A topic, not a title: the model's title then reads unlike the message.
   const text = "Explain   in one sentence why the sky looks blue at noon but red at sunset"
-  const enqueue = hostStateAction(
-    person.state.scope,
-    person.state.status,
-    sessionId,
-    2,
-    { kind: "message.enqueue", messageId: randomUUID(), text, attachments: [] },
-    1
-  )
-  const [enqueued] = await submitPartition(person, person.state, [enqueue])
-  check(
-    enqueued && enqueued.outcome !== "rejected",
-    `${person.subject}: first message of the untitled session is accepted (got ${JSON.stringify(enqueued)})`
-  )
-  const snapshot = await rpc(
-    "host_state_snapshot",
-    {
-      accountId: person.state.scope.accountId,
-      runtimeTargetId: person.state.scope.runtimeTargetId,
-      channel: enqueue.channel,
-    },
-    person.auth
-  )
-  // `instantSessionTitle` in lib/chat/placeholder-title.ts.
   const expected = text.replace(/\s+/g, " ").trim().slice(0, 40)
+  const [enqueue] = await duringFirstReply(person, sessionId, text, (state) => {
+    check(
+      state.title === expected,
+      `${person.subject}: the Host names an untitled conversation from its first message`
+    )
+  })
+  const settled = await waitForTurns(person, sessionId, [enqueue], 60)
   check(
-    snapshot.body?.state?.title === expected,
-    `${person.subject}: the Host names an untitled conversation from its first message (got ${JSON.stringify(snapshot.body?.state?.title)})`
+    personsReplied(settled) && settled.fates[0].turn === "completed",
+    `${person.subject}: the untitled session persists the first assistant reply`
   )
-  // Once the first turn completes, the org's model writes the conversation's
-  // title (plan §9b item 18). The fixture's canned reply titles nothing worth
-  // telling apart from the preview, so only a real model is held to it.
-  if (!PERSONS_MODEL.real) {
-    skip(`${person.subject}: model-written title (needs COGNIA_SMOKE_PERSONS_PROVIDER)`)
+  let titled
+  const signal = AbortSignal.timeout(PERSONS_MODEL.real ? 60_000 : 15_000)
+  try {
+    for (;;) {
+      titled = (await sessionSnapshot(person, enqueue.channel, signal)).title
+      if (typeof titled === "string" && titled && titled !== expected) break
+      await delay(500, undefined, { signal })
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error
+    check(false, `${person.subject}: timed out waiting for the generated conversation title`)
     return
   }
-  let titled
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const read = await rpc(
-      "host_state_snapshot",
-      {
-        accountId: person.state.scope.accountId,
-        runtimeTargetId: person.state.scope.runtimeTargetId,
-        channel: enqueue.channel,
-      },
-      person.auth
-    )
-    titled = read.body?.state?.title
-    if (typeof titled === "string" && titled && titled !== expected) break
-    await delay(1000)
-  }
-  // Not a cut of the message: that is all the preview, or a truncation, is.
   const typed = text.replace(/\s+/g, " ").trim().toLowerCase()
   check(
     typeof titled === "string" &&
       titled.trim().length > 0 &&
       titled !== expected &&
       !typed.startsWith(titled.trim().toLowerCase()) &&
-      titled.length <= 80,
-    `${person.subject}: the org's model titles the conversation after its first turn (got ${JSON.stringify(titled)})`
+      titled.length <= 48 &&
+      (PERSONS_MODEL.real || titled === FIXTURE_REPLY),
+    `${person.subject}: the org's model replaces the preview with the generated title`
   )
 }
 
@@ -1742,7 +2047,7 @@ async function personsFirstMessageTitle(person, seed) {
  * first turn runs: what a member's device does now that the Host offers it no
  * steering. The Host queues the second and runs it when the first settles.
  */
-async function personsFollowUp(person, seed, waitSeconds = 60) {
+export async function personsFollowUp(person, seed, waitSeconds = 60) {
   const sessionId = `smoke-follow-${person.subject}-${randomUUID()}`
   const [created] = await submitPartition(person, person.state, [
     hostStateAction(person.state.scope, person.state.status, sessionId, 1, {
@@ -1755,89 +2060,195 @@ async function personsFollowUp(person, seed, waitSeconds = 60) {
     created?.outcome === "applied",
     `${person.subject}: follow-up session created (got ${JSON.stringify(created)})`
   )
-  const send = (clientSeq, text, baseRevision) =>
-    hostStateAction(
-      person.state.scope,
-      person.state.status,
-      sessionId,
-      clientSeq,
-      { kind: "message.enqueue", messageId: randomUUID(), text, attachments: [] },
-      baseRevision
+  const [first, second] = await duringFirstReply(
+    person,
+    sessionId,
+    "first message: reply with one short sentence",
+    async (running, first, signal) => {
+      const second = hostStateAction(
+        person.state.scope,
+        person.state.status,
+        sessionId,
+        3,
+        {
+          kind: "message.enqueue",
+          messageId: randomUUID(),
+          text: "second message, sent while the first runs: reply with one short sentence",
+          attachments: [],
+        },
+        running.revision
+      )
+      await submitPartition(person, person.state, [second], { signal })
+      if (!PERSONS_MODEL.real) {
+        const state = await sessionSnapshot(person, first.channel, signal)
+        const queued = state.queue?.[0]
+        if (
+          state.turn !== "running" ||
+          state.activeTurn?.turnId !== running.activeTurn.turnId ||
+          state.queue?.length !== 1 ||
+          queued?.actionId !== second.actionId ||
+          queued.messageId !== second.action.messageId ||
+          queued.text !== second.action.text
+        )
+          throw new Error(
+            `${person.subject}: expected one queued follow-up behind the same active turn`
+          )
+        log(`${person.subject}: the follow-up is queued while the first reply is held`)
+      }
+      return second
+    }
+  )
+  const actions = [first, second]
+  const settled = await waitForTurns(person, sessionId, actions, waitSeconds)
+  const { messages, fates } = settled
+  const sent = messages.filter((message) => message.role === "user")
+  const replies = messages.filter((message) => message.role === "assistant")
+  if (
+    sent.length !== actions.length ||
+    !actions.every(
+      ({ action }, i) => sent[i].id === action.messageId && partsText(sent[i].parts) === action.text
+    ) ||
+    replies.length !== actions.length ||
+    !replies.every((message) =>
+      PERSONS_MODEL.real
+        ? assistantReply(message)
+        : partsText(message.parts).trim() === FIXTURE_REPLY
+    ) ||
+    !fates.every(
+      ({ operation, turn, queued }) =>
+        operation?.status === "acknowledged" && turn === "completed" && !queued.length
     )
-  const first = send(2, "first message: reply with one short sentence", 1)
-  const [firstReceipt] = await submitPartition(person, person.state, [first])
-  const snapshot = await rpc(
-    "host_state_snapshot",
-    {
-      accountId: person.state.scope.accountId,
-      runtimeTargetId: person.state.scope.runtimeTargetId,
-      channel: first.channel,
-    },
-    person.auth
   )
-  const second = send(
-    3,
-    "second message, sent while the first runs: reply with one short sentence",
-    snapshot.body?.state?.revision
+    throw new Error(
+      `${person.subject}: invalid follow-up transcript or receipts (sent ${sent.length}, replies ${replies.length})`
+    )
+  log(
+    `${person.subject}: both turns acknowledged with exactly two stored user messages and replies`
   )
-  const [secondReceipt] = await submitPartition(person, person.state, [second])
-  check(
-    firstReceipt?.outcome !== "rejected" && secondReceipt?.outcome !== "rejected",
-    `${person.subject}: both messages are accepted (got ${JSON.stringify([firstReceipt, secondReceipt])})`
-  )
-  let messages = []
-  let fates = []
-  for (let attempt = 0; attempt < waitSeconds; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 1000))
-    fates = [await personsTurnFate(person, first), await personsTurnFate(person, second)]
-    if (fates.some((fate) => fate.operation?.status === "failed")) break
-    const page = await rpc("message_get_by_session", { session_id: sessionId }, person.auth)
-    messages = page.body?.items ?? page.body ?? []
-    const replies = messages.filter((message) => message?.role === "assistant").length
-    if (replies >= 2 && fates.every((fate) => fate.operation?.status === "acknowledged")) break
-  }
-  return { messages, fates }
 }
 
-/** The enqueue's fate and the turn's end state, as a partition client sees them. */
-async function personsTurnFate(person, action) {
-  const snapshot = await rpc(
-    "host_state_snapshot",
-    {
-      accountId: person.state.scope.accountId,
-      runtimeTargetId: person.state.scope.runtimeTargetId,
-      channel: action.channel,
-    },
-    person.auth
-  )
-  const state = snapshot.body?.state
-  return {
-    operation: (state?.operations ?? []).find((item) => item.actionId === action.actionId),
-    turn: state?.turn,
-    turnErrorCode: state?.turnErrorCode,
-    queued: (state?.queue ?? []).map((item) => item.actionId),
+export async function waitForTurns(person, sessionId, actions, waitSeconds, request = rpc) {
+  const signal = AbortSignal.timeout(waitSeconds * 1000)
+  let progress = "waiting for a session snapshot"
+  try {
+    for (;;) {
+      const snapshot = await request(
+        "host_state_snapshot",
+        {
+          ...person.state.scope,
+          channel: actions[0].channel,
+        },
+        person.auth,
+        signal
+      )
+      const state = snapshot.body?.state
+      if (
+        snapshot.status !== 200 ||
+        !Array.isArray(state?.operations) ||
+        !Array.isArray(state.queue)
+      )
+        throw new Error(
+          `${person.subject}: host_state_snapshot has no session state (HTTP ${snapshot.status})`
+        )
+      const queued = state.queue.map((item) => item.actionId)
+      const fates = actions.map(({ actionId }) => ({
+        operation: state.operations.find((item) => item.actionId === actionId),
+        turn: state.turn,
+        turnErrorCode: state.turnErrorCode,
+        queued,
+      }))
+      progress = `${state.turn}, operations ${fates.map(({ operation }) => operation?.status ?? "missing").join(", ")}, queue ${queued.length}`
+      const acknowledged = fates.every(({ operation }) => operation?.status === "acknowledged")
+      const failed =
+        (acknowledged && state.turn?.endsWith("-error")) ||
+        fates.some(({ operation }) =>
+          ["failed", "expired", "superseded"].includes(operation?.status)
+        )
+      const completed = state.turn === "completed" && !queued.length && acknowledged
+      if (failed || completed) {
+        const terminalAt = Date.now()
+        const messages = await collectRpcItems(
+          "message_get_by_session",
+          { session_id: sessionId },
+          person.auth,
+          request,
+          signal
+        )
+        if (failed || messages.filter(assistantReply).length >= actions.length)
+          return { messages, fates, terminalAt }
+      }
+      await delay(200, undefined, { signal })
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error
+    throw new Error(`${person.subject}: ${sessionId} timed out after ${waitSeconds}s (${progress})`)
   }
+}
+
+export async function cappedTurn(owner, person, turn, request = rpc, phase = "agent") {
+  const setCap = async (monthlyTokens) => {
+    const changed = await request(
+      "org_member_usage_cap_set",
+      { userId: person.userId, monthlyTokens },
+      owner.auth
+    )
+    if (changed.status !== 200)
+      throw new Error(`org_member_usage_cap_set failed (HTTP ${changed.status})`)
+    const result = await request("org_member_usage_get", {}, owner.auth)
+    const row = result.body?.members?.find(({ userId }) => userId === person.userId)
+    const applied =
+      monthlyTokens === "default"
+        ? row?.capSource === "default"
+        : row?.capSource === "override" && row.monthlyTokens === monthlyTokens
+    if (result.status !== 200 || !applied)
+      throw new Error(
+        `org_member_usage_cap_set did not apply ${monthlyTokens} (HTTP ${result.status})`
+      )
+  }
+  try {
+    await setCap(1)
+    const before = await personsSettledUsage(owner, person, 30_000, request)
+    if (phase === "prompt") await setCap(before + 1)
+    const overCap = await turn()
+    const after = await personsSettledUsage(owner, person, 30_000, request)
+    check(after === before, `${person.subject} spends nothing over the cap (${before} → ${after})`)
+    const ticket = phase === "ticket"
+    const refused = ticket
+      ? overCap.turn === "idle" &&
+        overCap.operation?.status === "failed" &&
+        overCap.operation.errorCode === "member_usage_cap_reached"
+      : overCap.turn === "fatal-error" &&
+        overCap.operation?.status === "acknowledged" &&
+        overCap.turnErrorCode === "member_usage_cap_reached"
+    check(
+      refused && overCap.queued.length === 0 && noReply(overCap),
+      `${person.subject}'s ${phase} refusal leaves no reply or queued turn (${overCap.turn}, ${overCap.operation?.status}, ${overCap.operation?.errorCode ?? overCap.turnErrorCode})`
+    )
+    return overCap
+  } finally {
+    await setCap("default")
+  }
+}
+
+function checkRefusalTime(person, phase, turn, limitMs) {
+  const { elapsedMs, enqueueMs, settlementMs } = turn
+  check(
+    elapsedMs < limitMs,
+    `${person.subject}'s ${phase} refusal arrives within ${limitMs} ms (${elapsedMs} ms total, ${enqueueMs} ms enqueue, ${settlementMs} ms to observe settlement)`
+  )
 }
 
 async function personsChat(person, owner) {
   const seed = { provider: PERSONS_MODEL.provider, model: PERSONS_MODEL.model }
-  await rpc("org_model_credential_delete", { provider: PERSONS_MODEL.provider }, owner.auth)
   const keyless = await personsTurn(person, seed, "hello without a key")
   check(
     keyless.operation?.status === "failed" &&
-      keyless.operation.errorCode === "model_access_unavailable",
+      keyless.operation.errorCode === "model_access_unavailable" &&
+      noReply(keyless),
     `${person.subject}: a turn without an org key fails model_access_unavailable (got ${JSON.stringify(keyless.operation)})`
   )
-  const stored = await rpc(
-    "org_model_credential_set",
-    { provider: PERSONS_MODEL.provider, apiKey: personsOrgKey() },
-    owner.auth
-  )
-  check(
-    stored.status === 200,
-    `the owner stores a ${PERSONS_MODEL.provider} org key (got ${stored.status})`
-  )
-  const before = await rpc("org_member_usage_get", {}, owner.auth)
+  await storeOrgKey(PERSONS_MODEL.provider, personsOrgKey())
+  const before = await personsSettledUsage(owner, person)
   const reply = await personsTurn(person, seed, "hello with the org key")
   check(personsReplied(reply), `${person.subject} gets a model reply through the org key`)
   check(
@@ -1848,13 +2259,8 @@ async function personsChat(person, owner) {
     reply.operation?.status === "acknowledged" && reply.queued.length === 0,
     `${person.subject}'s delivered message settles acknowledged and leaves the queue (got ${JSON.stringify(reply.operation)}, queue ${JSON.stringify(reply.queued)})`
   )
-  const after = await rpc("org_member_usage_get", {}, owner.auth)
-  const spent = (body) =>
-    (body?.members ?? []).find((member) => member.userId === person.userId)?.spentTokens ?? 0
-  check(
-    spent(after.body) > spent(before.body),
-    `${person.subject}'s usage grows with the reply (${spent(before.body)} → ${spent(after.body)})`
-  )
+  const after = await personsSettledUsage(owner, person)
+  check(after > before, `${person.subject}'s usage grows with the reply (${before} → ${after})`)
   // A model the org's deployment does not serve is no model access, not a
   // malformed request; picking a served one on the Host (`session.model`)
   // makes the same conversation's next turn run.
@@ -1862,7 +2268,8 @@ async function personsChat(person, owner) {
   const refusedModel = await personsTurn(person, unserved, "hello on a model the org lacks")
   check(
     refusedModel.operation?.status === "failed" &&
-      refusedModel.operation.errorCode === "model_access_unavailable",
+      refusedModel.operation.errorCode === "model_access_unavailable" &&
+      noReply(refusedModel),
     `${person.subject}: an unserved model fails model_access_unavailable (got ${JSON.stringify(refusedModel.operation)})`
   )
   const switched = await personsTurn(person, unserved, "hello after picking a served model", 30, {
@@ -1874,15 +2281,7 @@ async function personsChat(person, owner) {
     `${person.subject}'s turn runs on the model picked through session.model (got ${switched.turn}, ${JSON.stringify(switched.operation)})`
   )
   await personsFirstMessageTitle(person, seed)
-  const followUp = await personsFollowUp(person, seed)
-  const replies = followUp.messages.filter((message) => message?.role === "assistant")
-  const sent = followUp.messages.filter((message) => message?.role === "user")
-  check(
-    replies.length >= 2 &&
-      sent.length >= 2 &&
-      followUp.fates.every((fate) => fate.operation?.status === "acknowledged"),
-    `${person.subject}: a message sent mid-turn runs as the next turn and both stay in the transcript (sent ${sent.length}, replies ${replies.length}, ${JSON.stringify(followUp.fates)})`
-  )
+  await personsFollowUp(person, seed)
   // The usage panel names people: the Host asks the org's collaboration plane.
   const named = await rpc("org_member_usage_get", {}, owner.auth)
   const namedRow = (named.body?.members ?? []).find((member) => member.userId === person.userId)
@@ -1916,112 +2315,76 @@ async function personsChat(person, owner) {
       "usage report lists a member who never used the Host (COGNIA_SMOKE_PERSONS_UNUSED_MEMBER unset)"
     )
   }
-  const capped = await rpc(
-    "org_member_usage_cap_set",
-    { userId: person.userId, monthlyTokens: 1 },
-    owner.auth
-  )
-  check(capped.status === 200, `the owner caps ${person.subject} at 1 token (got ${capped.status})`)
-  const capBefore = await personsSettledUsage(owner, person)
-  const overCap = await personsTurn(person, seed, "hello over the cap")
-  const capAfter = await personsSettledUsage(owner, person)
-  // AC34: the gateway refuses the reservation (429 member_usage_cap_reached)
-  // before any provider call, so nothing is spent and the turn ends in error.
-  check(!personsReplied(overCap), `${person.subject} gets no reply over the cap`)
-  check(
-    overCap.turn === "fatal-error",
-    `${person.subject}'s over-cap turn settles fatal-error (got ${overCap.turn})`
-  )
-  // The member's devices learn why, and the refusal is not retried: the
-  // gateway answers it before any provider call, so it fails at once.
-  check(
-    overCap.turnErrorCode === "member_usage_cap_reached",
-    `${person.subject}'s over-cap turn says member_usage_cap_reached (got ${overCap.turnErrorCode})`
-  )
-  check(
-    overCap.elapsedMs < PERSONS_REFUSAL_MAX_MS,
-    `${person.subject}'s over-cap turn fails without retrying (${overCap.elapsedMs} ms)`
-  )
-  check(
-    spent(capAfter.body) === spent(capBefore.body),
-    `${person.subject} spends nothing over the cap (${spent(capBefore.body)} → ${spent(capAfter.body)})`
-  )
-  await rpc(
-    "org_member_usage_cap_set",
-    { userId: person.userId, monthlyTokens: "default" },
-    owner.auth
-  )
+  for (const phase of ["ticket", "prompt"]) {
+    const overCap = await cappedTurn(
+      owner,
+      person,
+      () => personsTurn(person, seed, "This prompt needs more than a single token."),
+      rpc,
+      phase
+    )
+    checkRefusalTime(person, phase, overCap, PERSONS_REFUSAL_MAX_MS)
+  }
 }
 
-/**
- * A member's sandboxed agent turn (P6e, AC35-AC37): the session names an
- * allowed bundled agent (or takes the org default), the Host runs it in gVisor
- * in the member's personal workspace, and its model calls go through the org
- * key to the fixture (or the real org model). An agent the org does not allow never runs.
- */
 /**
  * Watch one person's `/ws/events` for `transcript://live`, which a client
  * must ask for by name, and keep every frame until `stop()`. `closed` names a
  * close the smoke did not ask for: the Host dropping the socket mid-turn
  * (a lagged subscriber is closed, and live frames are never replayed).
  */
-async function personsLiveWatch(person) {
-  const base = person.auth.baseUrl ?? PERSONS_SERVER_URL
-  const ticketPath = "/api/auth/socket-ticket"
-  const response = await fetch(`${base}${ticketPath}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${person.auth.accessToken}`,
-      DPoP: await deviceProof(person.auth.privateKey, person.auth.accessJti, "POST", ticketPath),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ channel: "events" }),
-  })
-  const answer = await response.json().catch(() => ({}))
-  const ticket = answer?.ticket
-  check(
-    response.ok && typeof ticket === "string",
-    `${person.subject}: event socket ticket issued (got ${response.status} ${response.ok ? "" : JSON.stringify(answer)})`
-  )
-  const frames = []
+export async function personsLiveWatch(person) {
+  const auth = person.auth.session ? await person.auth.session.auth() : person.auth
+  const { status, ticket } = await socketTicket({ auth, fetchImpl: deviceFetch })
+  if (!ticket) throw new Error(`${person.subject}: no event socket ticket (HTTP ${status})`)
+  const channel = "transcript://live"
   const ws = new WebSocket(
-    `${base.replace(/^http/, "ws")}/ws/events?ticket=${encodeURIComponent(ticket ?? "")}`
+    `${auth.baseUrl.replace(/^http/, "ws")}/ws/events?ticket=${encodeURIComponent(ticket)}`
   )
-  const subscribed = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), 10_000)
-    ws.addEventListener("open", () =>
-      ws.send(JSON.stringify({ type: "subscribe", mode: "add", channels: ["transcript://live"] }))
-    )
-    ws.addEventListener("message", (event) => {
-      let frame
-      try {
-        frame = JSON.parse(String(event.data))
-      } catch {
-        return
-      }
-      if (frame.type === "subscribed") {
-        clearTimeout(timer)
-        resolve(frame)
-      } else if (frame.type === "transcript://live") frames.push(frame.payload)
-    })
-    ws.addEventListener("error", () => {
-      clearTimeout(timer)
-      resolve(null)
-    })
-  })
-  check(
-    subscribed?.channels?.includes("transcript://live"),
-    `${person.subject} subscribes to transcript://live by name (got ${JSON.stringify(subscribed)})`
-  )
-  const watch = { frames, closed: null, stopped: false, stop: () => {} }
-  ws.addEventListener("close", (event) => {
-    if (!watch.stopped) watch.closed = `${event.code}${event.reason ? ` ${event.reason}` : ""}`
-  })
-  watch.stop = () => {
-    watch.stopped = true
-    ws.close()
+  const watch = {
+    frames: [],
+    closed: null,
+    stopped: false,
+    stop() {
+      watch.stopped = true
+      ws.close()
+    },
   }
-  return watch
+  let timer
+  try {
+    await new Promise((resolve, reject) => {
+      const fail = (reason) => {
+        if (watch.stopped) return
+        watch.closed = reason
+        reject(new Error(`${person.subject}: ${reason}`))
+      }
+      timer = setTimeout(() => fail("transcript subscribe timed out"), 10_000)
+      ws.addEventListener("close", () => fail("transcript socket closed"))
+      ws.addEventListener("error", () => fail("transcript socket failed"))
+      ws.addEventListener("message", (event) => {
+        try {
+          const message = JSON.parse(String(event.data))
+          for (const frame of message.type === "event_batch" ? message.frames : [message]) {
+            if (frame.type === "stream_ready") {
+              ws.send(JSON.stringify({ type: "subscribe", mode: "add", channels: [channel] }))
+            } else if (frame.type === "subscribed") {
+              if (!frame.channels?.includes(channel) || frame.rejected?.length)
+                fail("transcript subscribe refused")
+              else resolve()
+            } else if (frame.type === channel) watch.frames.push(frame.payload)
+          }
+        } catch {
+          fail("invalid transcript event")
+        }
+      })
+    })
+    return watch
+  } catch (error) {
+    watch.stop()
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** The text of a reply's parts, as a reader sees it. */
@@ -2032,52 +2395,107 @@ function partsText(parts) {
     .join("")
 }
 
-async function personsAgent(person, owner, other) {
-  const stored = await rpc(
-    "org_model_credential_set",
-    { provider: PERSONS_MODEL.provider, apiKey: personsOrgKey() },
-    owner.auth
+export async function memberAgentChoices(
+  person,
+  seed,
+  spent,
+  { request = rpc, operator = orgOperator, send = personsTurn } = {}
+) {
+  const manifest = await request("host_feature_manifest", {}, person.auth)
+  const facts = manifest.body?.personAgents
+  if (manifest.status !== 200 || !["none", "sandboxed"].includes(facts?.execution))
+    throw new Error(
+      `${person.subject}: host_feature_manifest omitted member agent availability (HTTP ${manifest.status})`
+    )
+  const claude = facts.allowedAgents?.find((agent) => agent.runtimeId === PERSONS_AGENT)
+  check(
+    claude?.available === true &&
+      facts.defaultAgent === null &&
+      claude.providers.includes(seed.provider) &&
+      facts.models?.[seed.provider]?.includes(seed.model) &&
+      facts.usage?.spentTokens >= spent,
+    `${person.subject}'s manifest lists their allowed agent, org model and current usage`
+  )
+  const keyed = (await operator(["org-credentials", "list"])).map((entry) => entry.provider)
+  check(
+    !JSON.stringify(facts).includes("usr_") &&
+      (claude?.providers ?? []).every((provider) => provider in (facts.models ?? {})) &&
+      Object.keys(facts.models ?? {}).every((provider) => keyed.includes(provider)),
+    `${person.subject}'s manifest names nobody else and no provider the org holds no key for`
   )
   check(
-    stored.status === 200,
-    `the owner stores a ${PERSONS_MODEL.provider} org key (got ${stored.status})`
+    (!PERSONS_MODEL_NAME ||
+      facts.modelNames?.[seed.provider]?.[seed.model] === PERSONS_MODEL_NAME) &&
+      Object.entries(facts.modelNames ?? {}).every(([provider, names]) =>
+        Object.keys(names).every((id) => facts.models?.[provider]?.includes(id))
+      ),
+    `${person.subject}'s manifest names only models served by this org`
   )
-  const allowOnly = await rpc(
-    "org_agent_policy_set",
-    { allowedAgents: ["claude-agent-acp"], defaultAgent: null },
-    owner.auth
-  )
-  check(allowOnly.status === 200, `the owner allows claude-agent-acp (got ${allowOnly.status})`)
-  const seed = { provider: PERSONS_MODEL.provider, model: PERSONS_MODEL.model }
-  const before = await rpc("org_member_usage_get", {}, owner.auth)
+  const refused = async (agentRuntimeId, code) => {
+    const turn = await send(person, { ...seed, agentRuntimeId }, "hello from an unavailable agent")
+    check(
+      turn.operation?.status === "failed" && turn.operation.errorCode === code && noReply(turn),
+      `${person.subject}: ${agentRuntimeId} is refused ${code} (got ${turn.operation?.errorCode})`
+    )
+  }
+  await refused("codex-acp", "org_agent_not_allowed")
+  if (facts.execution === "none") await refused(PERSONS_AGENT, "execution_isolation_unavailable")
+  return facts.execution
+}
+
+/**
+ * A member's sandboxed agent turn (P6e, AC35-AC37): the session names an
+ * allowed bundled agent (or takes the org default), the Host runs it in gVisor
+ * in the member's personal workspace, and its model calls go through the org
+ * key to the fixture (or the real org model). An agent the org does not allow never runs.
+ */
+async function personsAgent(person, owner, seed) {
+  const before = await personsSettledUsage(owner, person)
+  const execution = await memberAgentChoices(person, seed, before)
+  if (!PERSONS_SANDBOX) {
+    if (execution === "sandboxed")
+      skip("set COGNIA_SMOKE_PERSONS_SANDBOX=1 to execute sandboxed agents")
+    return
+  }
+  if (execution !== "sandboxed") throw new Error("the requested agent sandbox is unavailable")
   // The reply reaches the member's devices live while it is written, and
   // nobody else's (`transcript://live`).
   const live = await personsLiveWatch(person)
-  const witness = other ? await personsLiveWatch(other) : null
-  const named = await personsTurn(
-    person,
-    { ...seed, agentRuntimeId: "claude-agent-acp" },
-    "hello from a member agent",
-    180
-  )
-  check(
-    personsReplied(named) && named.turn === "completed",
-    `${person.subject}'s claude-agent-acp turn replies through the org key (turn ${named.turn}, op ${JSON.stringify(named.operation)})`
-  )
-  check(
-    named.operation?.status === "acknowledged",
-    `${person.subject}'s agent message settles acknowledged (got ${JSON.stringify(named.operation)})`
-  )
-  await new Promise((resolve) => setTimeout(resolve, 500))
-  live.stop()
-  witness?.stop()
+  let witness, named
+  try {
+    witness = await personsLiveWatch(owner)
+    named = await personsTurn(
+      person,
+      { ...seed, agentRuntimeId: PERSONS_AGENT },
+      "hello from a member agent",
+      180
+    )
+    check(
+      personsReplied(named) &&
+        named.turn === "completed" &&
+        named.operation?.status === "acknowledged",
+      `${person.subject}'s ${PERSONS_AGENT} turn replies and settles (turn ${named.turn}, op ${named.operation?.status})`
+    )
+    const deadline = Date.now() + 3000
+    while (
+      Date.now() < deadline &&
+      !live.closed &&
+      !witness.closed &&
+      !live.frames.some((frame) => frame.sessionId === named.sessionId && frame.state === "settled")
+    )
+      await delay(25)
+  } finally {
+    live.stop()
+    witness?.stop()
+  }
   const frames = live.frames.filter((frame) => frame.sessionId === named.sessionId)
   const settled = frames.find((frame) => frame.state === "settled")
   const kept = (Array.isArray(named.messages) ? named.messages : []).find(
     (message) => message?.id === settled?.messageId
   )
   check(
-    frames.length >= 2 &&
+    !live.closed &&
+      frames.length >= 2 &&
       frames[0].keyframe === true &&
       frames[0].state === "streaming" &&
       frames.every((frame, index) => index === 0 || frame.seq > frames[index - 1].seq) &&
@@ -2092,129 +2510,163 @@ async function personsAgent(person, owner, other) {
       partsText(settled.parts) === partsText(kept?.parts),
     `${person.subject}'s final live frame is the reply the Host kept`
   )
-  if (witness) {
+  check(
+    !witness.closed && witness.frames.every((frame) => frame.sessionId !== named.sessionId),
+    `${owner.subject}'s socket remains connected and receives none of ${person.subject}'s live frames`
+  )
+  const after = await personsSettledUsage(owner, person)
+  check(after > before, `${person.subject}'s agent usage is charged to them (${before} → ${after})`)
+  const usage = await rpc("host_feature_manifest", {}, person.auth)
+  check(
+    usage.status === 200 && usage.body?.personAgents?.usage?.spentTokens >= after,
+    `${person.subject}'s manifest accounts for their agent turn`
+  )
+  const withDefault = await orgOperator(agentPolicyCommand(true))
+  check(withDefault.defaultAgent === PERSONS_AGENT, "operator makes claude-agent-acp the default")
+  try {
+    const byDefault = await personsTurn(person, seed, "hello from the default agent", 180)
     check(
-      witness.frames.every((frame) => !String(frame.sessionId).includes(person.subject)),
-      `${other.subject} receives none of ${person.subject}'s live frames (got ${witness.frames.length})`
+      personsReplied(byDefault) && byDefault.turn === "completed",
+      `a session without an agent runs the org default (turn ${byDefault.turn}, op ${JSON.stringify(byDefault.operation)})`
     )
+  } finally {
+    await orgOperator(agentPolicyCommand(false))
   }
-  const after = await rpc("org_member_usage_get", {}, owner.auth)
-  const spent = (body) =>
-    (body?.members ?? []).find((member) => member.userId === person.userId)?.spentTokens ?? 0
-  check(
-    spent(after.body) > spent(before.body),
-    `${person.subject}'s agent usage is charged to them (${spent(before.body)} → ${spent(after.body)})`
-  )
-  const refused = await personsTurn(
-    person,
-    { ...seed, agentRuntimeId: "codex-acp" },
-    "hello from an agent the org did not allow",
-    30
-  )
-  check(
-    refused.operation?.status === "failed" &&
-      refused.operation.errorCode === "org_agent_not_allowed" &&
-      !personsReplied(refused),
-    `an agent the org does not allow is refused org_agent_not_allowed (got ${JSON.stringify(refused.operation)})`
-  )
-  // P6g: the member's own device learns the same facts from their manifest:
-  // the allowed agent, the model the org serves it with, and their own month.
-  const manifest = await rpc("host_feature_manifest", {}, person.auth)
-  const personAgents = manifest.body?.personAgents
-  const claude = personAgents?.allowedAgents?.find(
-    (agent) => agent.runtimeId === "claude-agent-acp"
-  )
-  check(
-    claude?.available === true &&
-      personAgents.execution === "sandboxed" &&
-      (personAgents.models?.[seed.provider] ?? []).includes(seed.model) &&
-      (personAgents.usage?.spentTokens ?? 0) >= spent(after.body),
-    `${person.subject}'s manifest lists their agent, its org model and their month (got ${JSON.stringify(personAgents)})`
-  )
-  // Every provider the org holds a key for may appear (tool-less chat runs on
-  // any of them); one without an org key never does.
-  const keyed = ((await rpc("org_model_credential_list", {}, owner.auth)).body ?? []).map(
-    (entry) => entry.provider
-  )
-  check(
-    !JSON.stringify(personAgents ?? {}).includes("usr_") &&
-      (claude?.providers ?? []).every((provider) => provider in (personAgents?.models ?? {})) &&
-      !Object.keys(personAgents?.models ?? {}).some((provider) => !keyed.includes(provider)),
-    `${person.subject}'s manifest names nobody else and no provider the org holds no key for`
-  )
-  // The deployment's name for the model travels to the member's menu (plan
-  // §9b item 16), and names only models the org serves.
-  if (PERSONS_MODEL_NAME) {
-    check(
-      personAgents?.modelNames?.[seed.provider]?.[seed.model] === PERSONS_MODEL_NAME &&
-        Object.entries(personAgents?.modelNames ?? {}).every(([provider, names]) =>
-          Object.keys(names).every((id) => (personAgents.models?.[provider] ?? []).includes(id))
-        ),
-      `${person.subject}'s manifest names ${seed.model} "${PERSONS_MODEL_NAME}" (got ${JSON.stringify(personAgents?.modelNames)})`
-    )
-  } else {
-    skip("model display names (COGNIA_SMOKE_PERSONS_MODEL_NAME unset)")
-  }
-  const withDefault = await rpc(
-    "org_agent_policy_set",
-    { allowedAgents: ["claude-agent-acp"], defaultAgent: "claude-agent-acp" },
-    owner.auth
-  )
-  check(
-    withDefault.status === 200,
-    `the owner makes claude-agent-acp the default (got ${withDefault.status})`
-  )
-  const byDefault = await personsTurn(person, seed, "hello from the default agent", 180)
-  check(
-    personsReplied(byDefault) && byDefault.turn === "completed",
-    `a session without an agent runs the org default (turn ${byDefault.turn}, op ${JSON.stringify(byDefault.operation)})`
-  )
-  await rpc(
-    "org_agent_policy_set",
-    { allowedAgents: ["claude-agent-acp"], defaultAgent: null },
-    owner.auth
-  )
   // Over the cap, the agent's own SDK must not retry the gateway's refusal,
   // and the member's devices learn why the turn ended.
-  const capped = await rpc(
-    "org_member_usage_cap_set",
-    { userId: person.userId, monthlyTokens: 1 },
-    owner.auth
+  const overCap = await cappedTurn(owner, person, () =>
+    personsTurn(
+      person,
+      { ...seed, agentRuntimeId: PERSONS_AGENT },
+      "hello from an agent over the cap",
+      180
+    )
   )
-  check(capped.status === 200, `the owner caps ${person.subject} at 1 token (got ${capped.status})`)
-  const capBefore = await personsSettledUsage(owner, person)
-  const overCap = await personsTurn(
-    person,
-    { ...seed, agentRuntimeId: "claude-agent-acp" },
-    "hello from an agent over the cap",
-    180
-  )
-  const capAfter = await personsSettledUsage(owner, person)
-  await rpc(
-    "org_member_usage_cap_set",
-    { userId: person.userId, monthlyTokens: "default" },
-    owner.auth
-  )
+  checkRefusalTime(person, "agent", overCap, PERSONS_AGENT_REFUSAL_MAX_MS)
+}
+
+const PERSONS_AGENT = "claude-agent-acp"
+const agentPolicyCommand = (withDefault) => [
+  "org-agents",
+  "set",
+  "--allow",
+  PERSONS_AGENT,
+  ...(withDefault ? ["--default", PERSONS_AGENT] : []),
+]
+
+async function storeOrgKey(provider, input, operator = orgOperator) {
+  const stored = await operator(["org-credentials", "set", "--provider", provider], input)
   check(
-    !personsReplied(overCap) &&
-      overCap.turn === "fatal-error" &&
-      overCap.turnErrorCode === "member_usage_cap_reached",
-    `${person.subject}'s agent turn over the cap ends member_usage_cap_reached (turn ${overCap.turn}, code ${overCap.turnErrorCode}, op ${JSON.stringify(overCap.operation)}, reply ${JSON.stringify(personsReplyText(overCap).slice(0, 200))})`
+    stored?.provider === provider &&
+      stored.setBy === "operator" &&
+      typeof stored.fingerprint === "string" &&
+      Boolean(stored.fingerprint) &&
+      !JSON.stringify(stored).includes(input),
+    `operator stores ${provider} credentials and receives metadata without the key`
   )
+  return stored
+}
+
+export async function verifyPersonsAdministration(
+  owner,
+  member,
+  request = rpc,
+  operator = orgOperator
+) {
+  const denied = (result) => result.status === 403 && result.body?.code === "host_surface_forbidden"
+  for (const device of [owner, member]) {
+    const key = `smoke-refused-${randomUUID()}`
+    for (const [name, args] of [
+      ["org_model_credential_list", {}],
+      ["org_model_credential_set", { provider: "openai", apiKey: key }],
+      ["org_model_credential_delete", { provider: "openai" }],
+      ["org_agent_policy_get", {}],
+      ["org_agent_policy_set", { allowedAgents: [PERSONS_AGENT], defaultAgent: PERSONS_AGENT }],
+    ]) {
+      const refused = await request(name, args, device.auth)
+      check(
+        denied(refused) && !JSON.stringify(refused.body ?? {}).includes(key),
+        `${device.subject}: operator-only ${name} is refused without echoing the key (got ${refused.status})`
+      )
+    }
+  }
+  const selected = await request("org_member_usage_get", { orgId: "org_someone-else" }, owner.auth)
+  check(denied(selected), `a device cannot select another org (got ${selected.status})`)
+  for (const [name, args] of [
+    ["org_member_usage_get", {}],
+    ["org_usage_cap_set", { defaultMonthlyTokens: null }],
+    ["org_member_usage_cap_set", { userId: member.userId, monthlyTokens: 1 }],
+  ]) {
+    const refused = await request(name, args, member.auth)
+    check(denied(refused), `${member.subject} (member): ${name} is refused (got ${refused.status})`)
+  }
+
+  const listedKeys = await operator(["org-credentials", "list"])
+  if (!Array.isArray(listedKeys)) throw new Error("Missing org credential list")
+  const smokeKey = `smoke-org-key-${randomUUID()}`
+  const stored = await storeOrgKey("openai", smokeKey, operator)
+  try {
+    const relisted = await operator(["org-credentials", "list"])
+    check(
+      relisted.some((row) => row.provider === "openai" && row.fingerprint === stored.fingerprint) &&
+        relisted.every((row) => !("apiKey" in row) && !("value" in row)) &&
+        !JSON.stringify(relisted).includes(smokeKey),
+      "org credential rows carry metadata only"
+    )
+    const policy = await operator(agentPolicyCommand(true))
+    const bundled = policy?.bundledAgents ?? []
+    check(
+      policy?.updatedBy === "operator" &&
+        policy.defaultAgent === PERSONS_AGENT &&
+        bundled.some((agent) => agent.runtimeId === PERSONS_AGENT && agent.available === true) &&
+        bundled.some((agent) => agent.runtimeId === "codex-acp"),
+      "operator sets the default agent and the org key makes it available"
+    )
+  } finally {
+    await operator(["org-credentials", "delete", "--provider", "openai"])
+  }
+  const remaining = await operator(["org-credentials", "list"])
+  const afterRemove = await operator(["org-agents", "get"])
   check(
-    overCap.elapsedMs < PERSONS_AGENT_REFUSAL_MAX_MS,
-    `${person.subject}'s agent turn over the cap fails without retrying (${overCap.elapsedMs} ms)`
+    !remaining.some((row) => row.provider === "openai") &&
+      afterRemove?.allowedAgents?.some(
+        (agent) => agent.runtimeId === PERSONS_AGENT && agent.available === remaining.length > 0
+      ),
+    "removing the key updates the allowed agent's availability"
   )
-  check(
-    spent(capAfter.body) === spent(capBefore.body),
-    `${person.subject}'s agent spends nothing over the cap (${spent(capBefore.body)} → ${spent(capAfter.body)})`
-  )
+  const cleared = await operator(agentPolicyCommand(false))
+  check(cleared?.defaultAgent === null, "operator clears the default for tool-less chat")
+
+  const capSet = await request("org_usage_cap_set", { defaultMonthlyTokens: 1_000_000 }, owner.auth)
+  try {
+    const usage = await request("org_member_usage_get", {}, owner.auth)
+    check(
+      capSet.status === 200 &&
+        usage.status === 200 &&
+        usage.body?.defaultMonthlyTokens === 1_000_000 &&
+        Array.isArray(usage.body.members),
+      `${owner.subject} (owner): default cap reads back (got ${capSet.status}/${usage.status})`
+    )
+  } finally {
+    const capCleared = await request(
+      "org_usage_cap_set",
+      { defaultMonthlyTokens: null },
+      owner.auth
+    )
+    const usage = await request("org_member_usage_get", {}, owner.auth)
+    check(
+      capCleared.status === 200 &&
+        usage.status === 200 &&
+        usage.body?.defaultMonthlyTokens === null,
+      "the default cap returns to unlimited"
+    )
+  }
 }
 
 async function tierPersons() {
   log("tier: persons")
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
-  const config = await personsJson(`${PERSONS_SERVER_URL}/api/auth/config`)
+  const config = await cloudJson(`${PERSONS_SERVER_URL}/api/auth/config`)
   check(
     config.status === 200 && config.body?.deploymentMode === "multi-tenant",
     `${PERSONS_SERVER_URL} is a multi-tenant Host (got ${config.status}: ${config.body?.deploymentMode})`
@@ -2224,10 +2676,15 @@ async function tierPersons() {
     check(false, "the Host announces its OIDC audience")
     return
   }
-  const people = parsePersons(PERSONS_PEOPLE).map((person) => ({
+  const people = parsePersons(PERSONS_PEOPLE, process.env).map((person) => ({
     ...person,
     accountId: partitionAccountId(PERSONS_ORG_ID, person.userId),
   }))
+  const member = PERSONS_MEMBER
+    ? people.find((person) => person.subject === PERSONS_MEMBER)
+    : people[1]
+  if (!member) throw new Error("COGNIA_SMOKE_PERSONS_MEMBER must be one of the two subjects")
+  const owner = people.find((person) => person !== member)
   for (const person of people) person.auth = await pairPerson(person, audience)
   if (people.some((person) => !person.auth)) return
   const [ada, bob] = people
@@ -2280,46 +2737,48 @@ async function tierPersons() {
     ada.auth
   )
   check(upsert.status === 200, `ada: character_upsert → 200 (got ${upsert.status})`)
-  const characterNames = async (person) =>
-    ((await rpc("sync_pull", { table: "characters", since: 0 }, person.auth)).body?.rows ?? []).map(
-      (row) => row.name ?? row.data?.name
-    )
   check((await characterNames(ada)).includes(marker), "ada's sync_pull returns her character")
   check(
     !(await characterNames(bob)).includes(marker),
     "bob's sync_pull does not return ada's character"
   )
 
-  // 3. Intentional dormancy (Rule 7): workspaces stay refused, and so does
-  //    chat on a Host older than P6c, which does not advertise tool-less chat.
+  // Workspace intents stay dormant. The fixture must advertise member chat.
   const manifest = await rpc("host_feature_manifest", {}, ada.auth)
   const toolLessChat = (manifest.body?.operations ?? []).some(
     (operation) => operation.feature === "claude.tool-less-chat" && operation.healthy === true
   )
-  const refused = await submitPartition(ada, ada.state, [
-    ...(toolLessChat
-      ? []
-      : [
-          hostStateAction(ada.state.scope, ada.state.status, ada.sessionId, 3, {
-            kind: "message.enqueue",
-            messageId: randomUUID(),
-            text: "hello",
-            attachments: [],
-          }),
-        ]),
-    hostStateAction(ada.state.scope, ada.state.status, ada.sessionId, 4, {
-      kind: "session.workspace",
-      projectId: "smoke-project",
-    }),
-  ])
+  const refused = await submitPartition(
+    ada,
+    ada.state,
+    [
+      ...(toolLessChat
+        ? []
+        : [
+            hostStateAction(ada.state.scope, ada.state.status, ada.sessionId, 3, {
+              kind: "message.enqueue",
+              messageId: randomUUID(),
+              text: "hello",
+              attachments: [],
+            }),
+          ]),
+      hostStateAction(ada.state.scope, ada.state.status, ada.sessionId, 4, {
+        kind: "session.workspace",
+        projectId: "smoke-project",
+      }),
+    ],
+    { outcome: "rejected" }
+  )
   if (!toolLessChat) {
     check(
-      JSON.stringify(refused[0] ?? null).includes("execution_isolation_unavailable"),
+      refused[0].outcome === "rejected" &&
+        refused[0].rejection?.code === "execution_isolation_unavailable",
       `message.enqueue is refused execution_isolation_unavailable (got ${JSON.stringify(refused[0])})`
     )
   }
   check(
-    JSON.stringify(refused.at(-1) ?? null).includes("workspace_unavailable"),
+    refused.at(-1).outcome === "rejected" &&
+      refused.at(-1).rejection?.code === "workspace_unavailable",
     `session.workspace is refused workspace_unavailable (got ${JSON.stringify(refused.at(-1))})`
   )
   const pet = await rpc(
@@ -2327,141 +2786,32 @@ async function tierPersons() {
     { text: "hi", locale: "en", idempotencyKey: randomUUID() },
     bob.auth
   )
-  // No headless brain has a pet: from P6c the person brain answers it like
-  // any headless Host; before, the Host refused it as model dormancy.
   check(
-    toolLessChat
-      ? JSON.stringify(pet.body ?? null).includes("headless-host")
-      : pet.status === 503 && JSON.stringify(pet.body).includes("model_access_unavailable"),
-    `pet_chat_send answers ${toolLessChat ? "headless-host" : "503 model_access_unavailable"} (got ${pet.status}: ${JSON.stringify(pet.body).slice(0, 200)})`
+    pet.status === 404 && pet.body?.code === "unknown_command",
+    `retired pet_chat_send is absent from the device contract (got ${pet.status})`
   )
 
-  // 4. Org administration (P6a/P6b, AC32): an owner writes on live standing
-  //    alone (no Host consent, no lease), reads metadata only, and a plain
-  //    member is refused.
-  const owner = people.find((person) => person.subject !== PERSONS_MEMBER)
-  const listedKeys = await rpc("org_model_credential_list", {}, owner.auth)
-  check(
-    listedKeys.status === 200 && Array.isArray(listedKeys.body),
-    `${owner.subject} (owner): org_model_credential_list → 200 (got ${listedKeys.status}: ${JSON.stringify(listedKeys.body).slice(0, 200)})`
-  )
-  const smokeKey = `smoke-org-key-${randomUUID()}`
-  const stored = await rpc(
-    "org_model_credential_set",
-    { provider: "openai", apiKey: smokeKey },
-    owner.auth
-  )
-  check(
-    stored.status === 200 &&
-      stored.body?.provider === "openai" &&
-      typeof stored.body?.fingerprint === "string" &&
-      !JSON.stringify(stored.body).includes(smokeKey),
-    `${owner.subject} (owner): org_model_credential_set → 200 with metadata and no key echo (got ${stored.status}: ${JSON.stringify(stored.body).slice(0, 200)})`
-  )
-  const relisted = await rpc("org_model_credential_list", {}, owner.auth)
-  check(
-    (relisted.body ?? []).some((row) => row.provider === "openai") &&
-      (relisted.body ?? []).every((row) => !("apiKey" in row) && !("value" in row)) &&
-      !JSON.stringify(relisted.body).includes(smokeKey),
-    "org credential rows carry metadata only"
-  )
-  const policy = await rpc(
-    "org_agent_policy_set",
-    { allowedAgents: ["claude-agent-acp"], defaultAgent: "claude-agent-acp" },
-    owner.auth
-  )
-  const bundled = policy.body?.bundledAgents ?? []
-  check(
-    policy.status === 200 &&
-      policy.body?.defaultAgent === "claude-agent-acp" &&
-      bundled.some((agent) => agent.runtimeId === "claude-agent-acp" && agent.available === true) &&
-      bundled.some((agent) => agent.runtimeId === "codex-acp"),
-    `${owner.subject} (owner): org_agent_policy_set → 200, lists every bundled agent, claude served by an org key (got ${policy.status}: ${JSON.stringify(policy.body).slice(0, 300)})`
-  )
-  const capSet = await rpc("org_usage_cap_set", { defaultMonthlyTokens: 1_000_000 }, owner.auth)
-  const usage = await rpc("org_member_usage_get", {}, owner.auth)
-  check(
-    capSet.status === 200 &&
-      usage.status === 200 &&
-      usage.body?.defaultMonthlyTokens === 1_000_000 &&
-      Array.isArray(usage.body?.members),
-    `${owner.subject} (owner): org_usage_cap_set + org_member_usage_get → 200 with the default cap (got ${capSet.status}/${usage.status}: ${JSON.stringify(usage.body).slice(0, 200)})`
-  )
-  const capCleared = await rpc("org_usage_cap_set", { defaultMonthlyTokens: null }, owner.auth)
-  check(
-    capCleared.status === 200,
-    `the default cap returns to unlimited (got ${capCleared.status})`
-  )
-  // Any org key serves a brokered agent, so the allowed agent stays
-  // available exactly while some other key remains.
-  const removed = await rpc("org_model_credential_delete", { provider: "openai" }, owner.auth)
-  const remaining = (await rpc("org_model_credential_list", {}, owner.auth)).body ?? []
-  const afterRemove = await rpc("org_agent_policy_get", {}, owner.auth)
-  check(
-    removed.status === 200 &&
-      !remaining.some((row) => row.provider === "openai") &&
-      (afterRemove.body?.allowedAgents ?? []).every(
-        (agent) => agent.available === remaining.length > 0
-      ),
-    `removing the key updates the allowed agent's availability (got ${removed.status}: ${JSON.stringify(afterRemove.body).slice(0, 200)})`
-  )
-  const selected = await rpc("org_model_credential_list", { orgId: "org_someone-else" }, owner.auth)
-  check(selected.status === 403, `a device cannot select another org (got ${selected.status})`)
-  if (PERSONS_MEMBER) {
-    const member = people.find((person) => person.subject === PERSONS_MEMBER)
-    const refusedList = await rpc("org_model_credential_list", {}, member.auth)
-    check(
-      refusedList.status === 403,
-      `${member.subject} (member): org_model_credential_list is refused (got ${refusedList.status})`
-    )
-    const refusedPolicy = await rpc(
-      "org_agent_policy_set",
-      { allowedAgents: ["claude-agent-acp"], defaultAgent: "claude-agent-acp" },
-      member.auth
-    )
-    check(
-      refusedPolicy.status === 403,
-      `${member.subject} (member): org_agent_policy_set is refused (got ${refusedPolicy.status})`
-    )
-    const refusedKey = await rpc(
-      "org_model_credential_set",
-      { provider: "openai", apiKey: "smoke-member-key" },
-      member.auth
-    )
-    check(
-      refusedKey.status === 403 && !JSON.stringify(refusedKey.body).includes("smoke-member-key"),
-      `${member.subject} (member): org_model_credential_set is refused without an echo (got ${refusedKey.status})`
-    )
-    const refusedUsage = await rpc("org_member_usage_get", {}, member.auth)
-    check(
-      refusedUsage.status === 403,
-      `${member.subject} (member): org_member_usage_get is refused (got ${refusedUsage.status})`
-    )
-  } else {
-    skip("COGNIA_SMOKE_PERSONS_MEMBER unset: member refusal not exercised")
-  }
-
-  // 4b. Tool-less member chat (P6c, AC33/AC34): a member's turn runs on an
-  //     org key through a partition ticket, is charged to that member, and
-  //     fails with a clear code without a key or over the cap.
-  //     With no default agent the org's members stay on tool-less chat.
-  await rpc(
-    "org_agent_policy_set",
-    { allowedAgents: ["claude-agent-acp"], defaultAgent: null },
-    owner.auth
-  )
-  if (toolLessChat) await personsChat(ada, owner)
-  else skip("the Host does not advertise tool-less member chat (pre-P6c)")
-
-  // 4c. Sandboxed member agents (P6e): needs gVisor and a conforming pool.
-  if (PERSONS_SANDBOX) await personsAgent(ada, owner, bob)
-  else skip("COGNIA_SMOKE_PERSONS_SANDBOX unset: sandboxed member agent turn not exercised")
+  await verifyPersonsAdministration(owner, member)
+  if (toolLessChat) {
+    const clearKey = () =>
+      orgOperator(["org-credentials", "delete", "--provider", PERSONS_MODEL.provider])
+    await clearKey()
+    try {
+      await personsChat(member, owner)
+      await personsAgent(member, owner, {
+        provider: PERSONS_MODEL.provider,
+        model: PERSONS_MODEL.model,
+      })
+    } finally {
+      await clearKey()
+    }
+  } else check(false, "the persons Host must advertise tool-less member chat")
 
   // 5. The operator sees one partition per person, then purges bob (AC27):
   //    his next request starts an empty partition and ada keeps hers.
   let listed = null
   try {
-    listed = JSON.parse(await personsExec(["cognia-server", "persons", "list"]))
+    listed = await personsExec(["cognia-server", "persons", "list"])
   } catch (error) {
     check(false, `cognia-server persons list answers JSON (${error.message})`)
   }
@@ -2471,7 +2821,7 @@ async function tierPersons() {
     `persons list shows both partitions (got ${[...listedIds].join(", ")})`
   )
   try {
-    await personsExec([
+    const removed = await personsExec([
       "cognia-server",
       "persons",
       "purge",
@@ -2480,11 +2830,14 @@ async function tierPersons() {
       "--user",
       bob.userId,
     ])
-    check(true, "cognia-server persons purge removes bob's partition")
+    check(
+      removed?.purged === true && removed.accountId === bob.accountId,
+      "cognia-server persons purge removes bob's partition"
+    )
   } catch (error) {
     check(false, `cognia-server persons purge removes bob's partition (${error.message})`)
   }
-  check(!(await sessionIds(bob)).has(bob.sessionId), "after purge bob rejoins an empty partition")
+  check((await sessionIds(bob)).size === 0, "after purge bob rejoins an empty partition")
   check((await sessionIds(ada)).has(ada.sessionId), "after bob's purge ada's partition is intact")
 }
 

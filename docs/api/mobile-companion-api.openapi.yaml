@@ -68184,6 +68184,13 @@ paths:
                   items:
                     type: string
                     minLength: 1
+                ephemeralSkillIds:
+                  type: array
+                  description: Skills selected for this user turn only. The host resolves the IDs against the room's available skills.
+                  items:
+                    type: string
+                    minLength: 1
+                    pattern: \S
                 templateRun:
                   type: object
                   description: Template provenance for the persisted user turn; never an authority or sender identity.
@@ -110001,7 +110008,15 @@ components:
       properties:
         accepted:
           type: boolean
-          description: The host accepted the turn and runs it detached; the outcome arrives as member sub-session events.
+          description: The host accepted the turn. A detached reply arrives as member sub-session events.
+        replyExpected:
+          type: boolean
+          description: False when the host stored the turn without starting a member.
+        settlementId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Opaque receipt matched to a room://turn-settled event if the detached turn finishes before any member event.
         notResent:
           type: array
           items:

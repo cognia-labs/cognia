@@ -1300,6 +1300,15 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     async fn partition_current(&self, _org: &str, _host: &str, _check: execution::PartitionCheck)
         -> Result<bool, StoreError> { Err(StoreError::Forbidden) }
 
+    async fn purge_partition(
+        &self,
+        _org: &str,
+        _host: &str,
+        _request: execution::PartitionPurge,
+    ) -> Result<&'static str, StoreError> {
+        Err(StoreError::Forbidden)
+    }
+
     /// A store without a persistent serialized ledger cannot admit a placement.
     async fn execution(&self, _org: &str, _host: &str, _request: execution::Request,
         _release: bool) -> Result<serde_json::Value, StoreError> {
@@ -5395,6 +5404,15 @@ impl Store for PgStore {
         execution::partition_current(self, org, host, check).await
     }
 
+    async fn purge_partition(
+        &self,
+        org: &str,
+        host: &str,
+        request: execution::PartitionPurge,
+    ) -> Result<&'static str, StoreError> {
+        execution::purge_partition(self, org, host, request).await
+    }
+
     async fn run_grant(&self, org: &str, actor: &str, host: Option<&str>, request: execution::RunGrant)
         -> Result<serde_json::Value, StoreError> {
         execution::run_grant(self, org, actor, host, request).await
@@ -8190,6 +8208,20 @@ impl Store for PgStore {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn partition_purge_requires_a_durable_ledger() {
+        let request = serde_json::from_value(serde_json::json!({
+            "ownerId": "member", "version": [1, 1], "phase": "complete"
+        }))
+        .unwrap();
+        assert!(matches!(
+            InMemoryStore::new()
+                .purge_partition("org", "host", request)
+                .await,
+            Err(StoreError::Forbidden)
+        ));
+    }
+
     #[tokio::test]
     async fn feature_policy_cas_replays_and_audit_are_atomic() {
         use crate::rollout::{tests::policy, FeatureKey, Phase};

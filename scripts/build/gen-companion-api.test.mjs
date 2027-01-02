@@ -5,6 +5,33 @@ import Ajv2020 from "ajv/dist/2020.js"
 import { parse as parseYaml } from "yaml"
 import { buildCompanionRequestSchemaContracts } from "./companion-request-schema-contracts.mjs"
 
+test("room_send accepts optional one-turn skill IDs and rejects skill bodies", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../protocol/companion-request-schemas.json", import.meta.url), "utf8"),
+  )
+  const validate = new Ajv2020({ strict: false }).compile(commands.room_send)
+  const turn = { sessionId: "room", content: "Review this" }
+  assert.equal(validate(turn), true)
+  assert.equal(validate({ ...turn, ephemeralSkillIds: ["review", "notes"] }), true)
+  assert.equal(validate({ ...turn, ephemeralSkillIds: [] }), true)
+  for (const value of ["notes", [""], ["  "], [null], [{ id: "notes", content: "body" }]]) {
+    assert.equal(validate({ ...turn, ephemeralSkillIds: value }), false)
+  }
+})
+
+test("room_send distinguishes a quiet admission from a detached reply", () => {
+  const { $defs } = JSON.parse(
+    readFileSync(new URL("../../protocol/companion-response-schemas.json", import.meta.url), "utf8"),
+  )
+  const validate = new Ajv2020({ strict: false }).compile($defs.RoomSendResult)
+  assert.equal(validate({ accepted: true }), true)
+  assert.equal(validate({ accepted: true, settlementId: "receipt" }), true)
+  assert.equal(validate({ accepted: true, settlementId: "" }), false)
+  assert.equal(validate({ accepted: true, replyExpected: false }), true)
+  assert.equal(validate({ accepted: false }), true)
+  assert.equal(validate({ accepted: true, replyExpected: "false" }), false)
+})
+
 test("attachment cache operations require an explicit database scope on the host", () => {
   const { commands } = JSON.parse(
     readFileSync(new URL("../../protocol/companion-request-schemas.json", import.meta.url), "utf8"),
@@ -43,6 +70,40 @@ test("the generated attachment commands require the same scope aliases as the ho
       name,
     )
   }
+})
+
+test("member title completion is internal and carries only bounded text for one session", () => {
+  const read = (path) => JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), "utf8"))
+  const name = "person_model_title_complete"
+  const command = read("protocol/companion-commands.json").commands.find((item) => item.name === name)
+  assert.ok(command, "member title command is missing")
+  assert.equal(command.target, "service")
+  assert.equal(command.capability, "service.internal")
+  assert.equal(command.operation, "side-effect")
+  assert.equal(command.idempotency, "required")
+  assert.deepEqual(command.transports, ["internal"])
+  const { commands } = read("crates/cognia-cli/assets/host-command-catalog.json")
+  const { inputSchema, outputSchema } = commands.find((item) => item.name === name)
+  const ajv = new Ajv2020({ strict: false })
+  const accepts = ajv.compile(inputSchema)
+  const request = { sessionId: "s1", provider: "fixture", model: "m1", prompt: "Generate a title" }
+  assert.equal(accepts(request), true)
+  assert.equal(accepts({ ...request, system: "Return only a title" }), true)
+  for (const key of Object.keys(request)) {
+    assert.equal(accepts({ ...request, [key]: undefined }), false, key)
+    assert.equal(accepts({ ...request, [key]: "  " }), false, key)
+    const limit = key === "prompt" ? 4096 : 512
+    assert.equal(accepts({ ...request, [key]: "x".repeat(limit + 1) }), false, key)
+  }
+  for (const extra of [
+    { orgId: "org" }, { endpoint: "http://localhost" }, { apiKey: "private" },
+    { tools: [] }, { system: null }, { system: "x".repeat(4097) },
+  ]) assert.equal(accepts({ ...request, ...extra }), false)
+  const result = ajv.compile(outputSchema)
+  assert.equal(result({ text: "A short title" }), true)
+  assert.equal(result({ text: "title", secret: "private" }), false)
+  assert.equal(result({ text: " " }), false)
+  assert.equal(result({ text: "x".repeat(16_385) }), false)
 })
 
 test("member Gateway telemetry authority is a closed member-safe policy observation", () => {

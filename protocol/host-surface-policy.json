@@ -1372,6 +1372,10 @@
       "reason": "P6c verified loopback person brain mints only its partition's org model ticket."
     },
     {
+      "arm": "person_model_title_complete",
+      "reason": "A verified person brain requests a title for its own bound session through the Host's org model ticket."
+    },
+    {
       "arm": "agent_send",
       "reason": "P6c Host-enforced toolSurface none with ai-sdk runs no tools or subprocess; admitted with COGNIA_EXECUTION=disabled. Other execution refusals are unchanged."
     },

@@ -322,6 +322,13 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "presence heartbeat emitted by the JWT middleware",
     },
     EventChannelSpec {
+        pattern: "room://turn-settled",
+        audience: ChannelAudience::Any,
+        default_on: false,
+        tauri_forwarded: true,
+        note: "detached team turn settlement by opaque receipt",
+    },
+    EventChannelSpec {
         pattern: "workflow://run-status",
         audience: ChannelAudience::Any,
         default_on: true,
@@ -1417,6 +1424,19 @@ mod tests {
         let service = EventSubscription::defaults_for(ConnectionScope::Service);
         assert!(!device.allows("tray://open-logs"));
         assert!(!service.allows("tray://open-logs"));
+    }
+
+    #[test]
+    fn room_turn_settlement_is_forwarded_only_to_subscribers() {
+        let topic = "room://turn-settled";
+        let mut sub = EventSubscription::defaults_for(ConnectionScope::Device);
+        assert!(!sub.allows(topic));
+        assert!(tauri_forwarded_channels().contains(&topic));
+        let outcome = sub.apply(&request(SubscribeMode::Add, &[topic]));
+        assert!(outcome.rejected.is_empty());
+        assert!(sub.allows(topic));
+        sub.apply(&request(SubscribeMode::Remove, &[topic]));
+        assert!(!sub.allows(topic));
     }
 
     #[test]

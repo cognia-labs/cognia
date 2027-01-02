@@ -98,6 +98,11 @@ export function engineLiterals(source, vocabulary) {
   productionSource(source).forEach((line, index) => {
     for (const match of line.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\\n$]|\\.)*)`/g)) {
       const literal = match[1] ?? match[2]
+      const eventCursor =
+        literal === "cursor" &&
+        /\benvelope\.get\(\s*$/.test(line.slice(0, match.index)) &&
+        /^\s*\)\s*\.and_then\(Value::as_u64\)/.test(line.slice(match.index + match[0].length))
+      if (eventCursor) continue
       const engine = vocabulary.get(literal)
       if (engine) found.push({ line: index + 1, literal, engine })
     }

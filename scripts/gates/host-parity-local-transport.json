@@ -90,8 +90,16 @@
       "uses": [],
       "references": 1
     },
+    "lib/chat/transcript/revision-events.ts": {
+      "uses": ["subscribe:transcript://revision"],
+      "references": 1
+    },
     "lib/connectivity/reachability-prefs.ts": {
       "uses": ["call:companion_reachability_get", "call:companion_reachability_set"],
+      "references": 0
+    },
+    "lib/connectivity/tunnel-resolver.ts": {
+      "uses": ["call:<dynamic:cmd>"],
       "references": 0
     },
     "lib/dev/expose-test-globals.tsx": {

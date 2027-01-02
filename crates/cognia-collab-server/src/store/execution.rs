@@ -109,12 +109,22 @@ pub(super) async fn member_under_fence(
     org: &str,
     owner: &str,
 ) -> Result<String, StoreError> {
+    fenced_role(tx, org, owner)
+        .await?
+        .ok_or(StoreError::Forbidden)
+}
+
+async fn fenced_role(
+    tx: &deadpool_postgres::Transaction<'_>,
+    org: &str,
+    owner: &str,
+) -> Result<Option<String>, StoreError> {
     // Use the same fence as membership and suspension writers before reading
     // standing. The transaction holds it through capacity check and consumption.
     tx.query_one(crate::standing::STANDING_CHANGE_LOCK_SQL, &[])
         .await
         .map_err(db)?;
-    let role: String = tx
+    let role = tx
         .query_opt(
             "SELECT role FROM org_memberships
         WHERE org_id=$1 AND user_id=$2 AND paused_at IS NULL
@@ -123,8 +133,7 @@ pub(super) async fn member_under_fence(
         )
         .await
         .map_err(db)?
-        .ok_or(StoreError::Forbidden)?
-        .get(0);
+        .map(|row| row.get(0));
     Ok(role)
 }
 
@@ -147,7 +156,7 @@ pub(super) async fn claim_partition(
         (org_id,subject_id,partition_id,membership_epoch,data_generation,home_host_id,state)
         SELECT $1,$2,$3,$4,$5,$6,'active' WHERE NOT EXISTS
         (SELECT 1 FROM member_partitions WHERE org_id=$1 AND subject_id=$2
-            AND (state='active' OR membership_epoch >= $4 OR data_generation >= $5
+            AND (state IN ('active','purging') OR membership_epoch >= $4 OR data_generation >= $5
                 OR home_host_id <> $6 OR partition_id <> $3))
         AND NOT EXISTS (SELECT 1 FROM org_capacity_reservations
             WHERE org_id=$1 AND owner_id=$2 AND state NOT IN ('released','cancelled'))",
@@ -165,6 +174,97 @@ pub(super) async fn claim_partition(
 pub struct PartitionCheck {
     owner_id: String,
     version: Option<(i64, i64)>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PartitionPurge {
+    owner_id: String,
+    version: (i64, i64),
+    phase: PurgePhase,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PurgePhase {
+    Check,
+    Begin,
+    Resume,
+    Complete,
+}
+
+pub(super) async fn purge_partition(
+    store: &PgStore,
+    org: &str,
+    host: &str,
+    request: PartitionPurge,
+) -> Result<&'static str, StoreError> {
+    let owner = &request.owner_id;
+    let (epoch, generation) = request.version;
+    let mut client = store.client().await?;
+    let tx = store.scoped(&mut client, org).await?;
+    let member = fenced_role(&tx, org, owner).await?.is_some();
+    let row = tx
+        .query_opt(
+            "SELECT state, deletion_confirmed_at IS NOT NULL FROM member_partitions
+             WHERE org_id=$1 AND subject_id=$2 AND membership_epoch=$3 AND data_generation=$4
+               AND home_host_id=$5 AND partition_id=$6 FOR UPDATE",
+            &[
+                &org,
+                owner,
+                &epoch,
+                &generation,
+                &host,
+                &partition_key(org, owner),
+            ],
+        )
+        .await
+        .map_err(db)?
+        .ok_or(StoreError::Forbidden)?;
+    // Only a current member can enter purge. Once authorized, the same home must
+    // be able to finish after removal or a lost acknowledgement (ADR-0253 §6).
+    use PurgePhase::{Begin, Check, Complete, Resume};
+    let (state, changed) = match (request.phase, row.get::<_, &str>(0), row.get::<_, bool>(1)) {
+        (phase @ (Check | Begin | Resume), "active", false) if member => {
+            let busy: bool = tx
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM org_capacity_reservations
+                         WHERE org_id=$1 AND owner_id=$2 AND state NOT IN ('released','cancelled'))
+                     OR EXISTS (SELECT 1 FROM member_desktop_allocations
+                         WHERE org_id=$1 AND owner_id=$2 AND state <> 'settled')",
+                    &[&org, owner],
+                )
+                .await
+                .map_err(db)?
+                .get(0);
+            if busy {
+                return Err(StoreError::Refused("person_brain_busy"));
+            }
+            if matches!(phase, Check) {
+                ("active", false)
+            } else {
+                ("purging", true)
+            }
+        }
+        (Resume, "quarantined", false) => ("quarantined", false),
+        (Begin | Resume, "purging", false) => ("purging", false),
+        (Complete, "purging", false) => ("purged", true),
+        (Begin | Resume | Complete, "purged", true) => ("purged", false),
+        _ => return Err(StoreError::Forbidden),
+    };
+    if changed {
+        tx.query_one(
+            "UPDATE member_partitions SET state=$5, revision=revision+1, updated_at=now(),
+                 deletion_confirmed_at=CASE WHEN $5='purged' THEN now() END
+             WHERE org_id=$1 AND subject_id=$2 AND membership_epoch=$3 AND data_generation=$4
+             RETURNING revision",
+            &[&org, owner, &epoch, &generation, &state],
+        )
+        .await
+        .map_err(db)?;
+    }
+    tx.commit().await.map_err(db)?;
+    Ok(state)
 }
 
 /// A missed offboarding event cannot be repaired by checking only today's
@@ -205,10 +305,11 @@ pub(super) async fn partition_current(
     } else {
         // A workspace-only device may have no local brain. The old run must
         // stop and be physically settled before a new generation can launch.
-        tx.query_opt("SELECT 1 FROM org_capacity_reservations r JOIN member_partitions p
-            ON r.org_id=p.org_id AND r.owner_id=p.subject_id AND r.resource_generation=p.data_generation
-            WHERE r.org_id=$1 AND r.owner_id=$2 AND r.host_id=$3 AND p.state<>'active'
-            AND r.state NOT IN ('released','cancelled') LIMIT 1",
+        tx.query_opt("SELECT 1 FROM member_partitions p WHERE p.org_id=$1 AND p.subject_id=$2
+            AND p.state<>'active' AND (p.state='purging' OR EXISTS (
+                SELECT 1 FROM org_capacity_reservations r WHERE r.org_id=p.org_id AND r.owner_id=p.subject_id
+                AND r.resource_generation=p.data_generation AND r.host_id=$3
+                AND r.state NOT IN ('released','cancelled'))) LIMIT 1",
             &[&org,owner,&host]).await.map_err(db)?.is_none()
     };
     tx.commit().await.map_err(db)?;
@@ -532,6 +633,26 @@ pub(super) async fn run_grant(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partition_purge_requires_an_exact_version_and_a_known_phase() {
+        let request = json!({"ownerId": "member", "version": [1, 2], "phase": "begin"});
+        let parsed = serde_json::from_value::<PartitionPurge>(request.clone()).unwrap();
+        assert_eq!(parsed.version, (1, 2));
+        assert!(matches!(parsed.phase, PurgePhase::Begin));
+        for (field, value) in [
+            ("phase", json!("purged")),
+            ("version", Value::Null),
+            ("version", json!([1])),
+            ("version", json!([1, 2, 3])),
+            ("hostId", json!("in-body")),
+        ] {
+            let mut malformed = request.clone();
+            malformed[field] = value;
+            assert!(serde_json::from_value::<PartitionPurge>(malformed).is_err());
+        }
+    }
+
     #[test]
     fn every_dimension_and_active_count_is_bounded_without_overflow() {
         let demand = Charge {

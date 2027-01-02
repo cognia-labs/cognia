@@ -50,6 +50,20 @@ test("only production code counts: comments and the Rust test module are ignored
   ])
 })
 
+test("the numeric event cursor is distinct from the Cursor engine", () => {
+  const source = [
+    'let after = envelope.get("cursor").and_then(Value::as_u64);',
+    'let agent = launch("cursor");',
+    'if engine == "cursor" { envelope.get("cursor").and_then(Value::as_u64); }',
+    'let spec = descriptors.get("cursor");',
+  ].join("\n")
+  assert.deepEqual(engineLiterals(source, new Map([["cursor", "cursor"]])), [
+    { line: 2, literal: "cursor", engine: "cursor" },
+    { line: 3, literal: "cursor", engine: "cursor" },
+    { line: 4, literal: "cursor", engine: "cursor" },
+  ])
+})
+
 test("the repository's process hosts name no engine", () => {
   assert.deepEqual(runChecks(), [])
 })

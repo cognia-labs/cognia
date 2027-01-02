@@ -308,6 +308,9 @@ pub enum CallKind {
     Driving,
 }
 
+#[cfg(any(test, all(feature = "tauri-host", debug_assertions)))]
+pub(super) const E2E_CONSENT_PROBE: &str = "automation_e2e_consent_probe";
+
 #[derive(Debug, Clone)]
 pub struct Call<'a> {
     pub command: &'a str,
@@ -343,6 +346,8 @@ impl<'a> Call<'a> {
 
     pub fn kind(&self) -> CallKind {
         match self.command {
+            #[cfg(any(test, all(feature = "tauri-host", debug_assertions)))]
+            E2E_CONSENT_PROBE => CallKind::Driving,
             "computer_use"
             | "perform_action"
             | "perform_window_action"
@@ -1897,6 +1902,27 @@ mod tests {
         assert!(matches!(allowed, Decision::Allow));
         let upgraded = maybe_upgrade_to_consent(allowed, Some(Tier::PerCall), &call);
         assert!(matches!(upgraded, Decision::RequireConsent { .. }));
+    }
+
+    #[test]
+    fn e2e_consent_probe_requires_consent_while_inspection_remains_passive() {
+        let gate = PermissionGate::new(AutomationSettings {
+            enabled: true,
+            default_tier: Tier::Whitelist,
+            ..Default::default()
+        });
+        let read = inspect_call(Surface::Workflow);
+        let probe = Call {
+            command: "automation_e2e_consent_probe",
+            ..read.clone()
+        };
+        let forced = |call: &Call<'_>| {
+            maybe_upgrade_to_consent(gate.evaluate(call), Some(Tier::PerCall), call)
+        };
+        assert!(matches!(forced(&read), Decision::Allow));
+        assert!(matches!(forced(&probe), Decision::RequireConsent { .. }));
+        gate.engage_kill_switch();
+        assert!(matches!(forced(&probe), Decision::Deny(_)));
     }
 
     #[test]

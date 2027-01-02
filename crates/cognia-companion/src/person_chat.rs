@@ -18,7 +18,8 @@ pub fn person_caller(principal: &DeviceContext, command: &str) -> Result<PersonP
     if crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant {
         let flags = cognia_core::deployment::OrgCapabilitySwitches::from_env();
         match command {
-            "agent_send" | "person_model_ticket_mint" if !flags.model_chat => return Err(denied()),
+            "agent_send" | "person_model_ticket_mint" | "person_model_title_complete"
+                if !flags.model_chat => return Err(denied()),
             "person_agent_lease_prepare" | "spawn_external_agent" | "send_to_external_agent"
                 if !flags.personal_execution => return Err(denied()),
             _ => {}
@@ -505,7 +506,7 @@ mod tests {
     }
     #[test]
     fn p6c_policy_is_the_dispatch_allowlist() {
-        for command in ["person_model_ticket_mint", "agent_send", "agent_interrupt", "agent_close_session"] { assert!(person_command_allowed(command)); }
+        for command in ["person_model_ticket_mint", "person_model_title_complete", "agent_send", "agent_interrupt", "agent_close_session"] { assert!(person_command_allowed(command)); }
         for command in ["org_model_credential_set", "secret_store_get", "sync_pull", "session_list", "agent_start"] { assert!(!person_command_allowed(command)); }
     }
     #[test]

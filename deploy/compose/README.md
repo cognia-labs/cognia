@@ -183,6 +183,16 @@ Caddy forwarded host and scheme. Caddy routes `/signaling` to the signaling
 service while keeping the remaining API and WebSocket paths on
 `cognia-server`.
 
+Signaling publishes port 7892 on loopback only. Expose `/signaling` and
+`/signaling/healthz` through Caddy. The root `/healthz` belongs to Companion.
+The `compose.tls-existing.yaml` override supplies a certificate to the same
+routing configuration. Caddy overwrites the forwarded client address.
+For an external proxy, overwrite X-Forwarded-For, X-Forwarded-Host and
+X-Forwarded-Proto and keep the upstream private. Tune
+`SIGNALING_MAX_CONN_PER_IP` (default 50) for expected NAT sharing.
+Run one signaling instance per endpoint. Updating the process reconnects
+both peers and starts a fresh in-memory quota.
+
 ## Public share links
 
 Use matching Web and share images that implement drafts, claims, capabilities

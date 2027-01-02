@@ -10,8 +10,8 @@
  */
 
 /**
- * Return the raw text between the opening and closing bracket of the
- * `generate_handler!` macro invocation. Throws when the macro is absent or
+ * Return the handler body without debug attributes so the gates check the
+ * union of release and debug commands. Throws when the macro is absent or
  * the brackets never balance — both mean the caller's source assumptions are
  * stale and the gate must fail loudly rather than pass on an empty set.
  */
@@ -69,7 +69,9 @@ export function extractGenerateHandlerBlock(src) {
   if (depth !== 0) {
     throw new Error(`Unbalanced ${open}…${close} in generate_handler! starting at ${marker.index}`)
   }
-  return src.slice(marker.index + marker[0].length, cursor)
+  return src
+    .slice(marker.index + marker[0].length, cursor)
+    .replaceAll("#[cfg(debug_assertions)]", "")
 }
 
 /** Strip `//` line comments and `/* *\/` block comments from macro-entry text. */

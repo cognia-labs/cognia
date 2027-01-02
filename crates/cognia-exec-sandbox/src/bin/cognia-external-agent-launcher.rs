@@ -224,28 +224,40 @@ fn render_launch(_args: &Args) -> Result<Vec<String>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn exec_launch(mut launch: Vec<String>) -> Result<(), String> {
+fn exec_launch(launch: Vec<String>) -> Result<(), String> {
     use cognia_exec_sandbox::seccomp;
-    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-
-    // Attach the baseline seccomp-bpf filter for On and Off network modes
-    // (Allowlist installs its supervisor filter via AgentSupervisor::prepare).
-    let filter = seccomp::build_filter()?;
-    let filter_fd = seccomp::park_program(&filter).map_err(|error| error.to_string())?;
-    launch.splice(1..1, ["--seccomp".into(), seccomp::SECCOMP_FD.to_string()]);
 
     let (program, args) = launch
         .split_first()
         .ok_or_else(|| "sandbox renderer returned an empty command".to_string())?;
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(args);
-    seccomp::attach_program_fd(&mut cmd, filter_fd.as_raw_fd());
-    let error = cmd.exec();
+    // Attach the baseline seccomp-bpf filter for On and Off network modes
+    // (Allowlist installs its supervisor filter via AgentSupervisor::prepare).
+    let filter = seccomp::build_filter()?;
+    let filter_fd = seccomp::park_program(&filter).map_err(|error| error.to_string())?;
+    let error = filtered_command(program, args, &filter_fd).exec();
     drop(filter_fd);
     Err(format!(
         "failed to exec sandbox launcher {program}: {error}"
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn filtered_command(
+    program: &str,
+    args: &[String],
+    filter: &std::fs::File,
+) -> std::process::Command {
+    use cognia_exec_sandbox::seccomp;
+    use std::os::fd::AsRawFd;
+
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg("--seccomp")
+        .arg(seccomp::SECCOMP_FD.to_string())
+        .args(args);
+    seccomp::attach_program_fd(&mut command, filter.as_raw_fd());
+    command.into_std()
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -930,6 +942,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launcher_passes_the_parked_filter_to_the_advertised_descriptor() {
+        use cognia_exec_sandbox::seccomp;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let reader = dir.path().join("read-filter");
+        std::fs::write(
+            &reader,
+            "#!/bin/sh\n[ \"$1\" = --seccomp ] && [ \"$3\" = target ] && cat /proc/self/fd/\"$2\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let filter = seccomp::build_filter().unwrap();
+        let file = seccomp::park_program(&filter).unwrap();
+        let output = filtered_command(reader.to_str().unwrap(), &["target".into()], &file)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, seccomp::program_bytes(&filter));
+        assert!(exec_launch(Vec::new()).is_err());
+    }
 
     #[test]
     fn bubblewrap_selection_never_searches_workspace_or_path() {

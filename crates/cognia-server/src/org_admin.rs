@@ -1,5 +1,6 @@
 //! Loopback operator fallback for org credentials and agent policy.
 use clap::Subcommand;
+use cognia_companion::host_identity::HostTenantContext;
 use serde_json::{json, Value};
 use std::io::Read;
 
@@ -82,6 +83,7 @@ fn org_usage_parse_tokens(value: &str, allow_default: bool) -> Result<Value, Str
 pub async fn org_usage(
     command: OrgUsageCommand,
     port: u16,
+    operator: &HostTenantContext,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (operation, args) = match command {
         OrgUsageCommand::Get { org, month } => {
@@ -103,7 +105,7 @@ pub async fn org_usage(
             json!({"orgId":org,"userId":user,"monthlyTokens":org_usage_parse_tokens(&tokens, true)?}),
         ),
     };
-    let body = call("org-usage", operation, args, port).await?;
+    let body = call("org-usage", operation, args, port, operator).await?;
     println!("{}", serde_json::to_string_pretty(&body)?);
     Ok(())
 }
@@ -117,15 +119,26 @@ fn read_key(reader: impl std::io::Read) -> Result<String, Box<dyn std::error::Er
     Ok(key.trim_end_matches(['\r', '\n']).to_string())
 }
 
+// Multi-tenant Hosts have no ambient request tenant. Only the operator binding
+// obtained at CLI startup identifies this loopback service principal.
+pub(crate) fn operator_token(
+    operator: &HostTenantContext,
+    signing_secret: &[u8],
+) -> Result<String, cognia_companion::jwt::JwtError> {
+    let (token, _) =
+        cognia_companion::jwt::issue_service_jwt(signing_secret, &operator.remote_tenant_id)?;
+    Ok(token)
+}
+
 async fn call(
     family: &str,
     operation: &str,
     args: Value,
     port: u16,
+    operator: &HostTenantContext,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let signing_secret = cognia_companion::secret::load_or_generate()?;
-    let tenant = cognia_companion::host_identity::current_tenant_or_unbound();
-    let (token, _) = cognia_companion::jwt::issue_service_jwt(&signing_secret, &tenant)?;
+    let token = operator_token(operator, &signing_secret)?;
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .no_proxy()
@@ -151,6 +164,7 @@ async fn call(
 pub async fn credentials(
     command: CredentialsCommand,
     port: u16,
+    operator: &HostTenantContext,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (operation, args, filter) = match command {
         CredentialsCommand::List { org, provider } => ("list", json!({"orgId":org}), provider),
@@ -163,7 +177,7 @@ pub async fn credentials(
             ("delete", json!({"orgId":org,"provider":provider}), None)
         }
     };
-    let mut body = call("org-credentials", operation, args, port).await?;
+    let mut body = call("org-credentials", operation, args, port, operator).await?;
     if let (Some(provider), Some(entries)) = (filter, body.as_array_mut()) {
         entries.retain(|entry| entry["provider"] == provider);
     }
@@ -171,7 +185,11 @@ pub async fn credentials(
     Ok(())
 }
 
-pub async fn agents(command: AgentsCommand, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn agents(
+    command: AgentsCommand,
+    port: u16,
+    operator: &HostTenantContext,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (operation, args) = match command {
         AgentsCommand::Get { org } => ("get", json!({"orgId":org})),
         AgentsCommand::Set {
@@ -183,7 +201,7 @@ pub async fn agents(command: AgentsCommand, port: u16) -> Result<(), Box<dyn std
             json!({"orgId":org,"allowedAgents":allow,"defaultAgent":default}),
         ),
     };
-    let body = call("org-agents", operation, args, port).await?;
+    let body = call("org-agents", operation, args, port, operator).await?;
     println!("{}", serde_json::to_string_pretty(&body)?);
     Ok(())
 }
@@ -192,6 +210,30 @@ pub async fn agents(command: AgentsCommand, port: u16) -> Result<(), Box<dyn std
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn loopback_administration_uses_the_bound_tenant_and_refuses_the_sentinel() {
+        use cognia_companion::jwt::{verify_for_account, JwtError};
+
+        let key = [42; 32];
+        let mut operator = HostTenantContext {
+            local_account_namespace: "local_acct_a".into(),
+            remote_tenant_id: "tenant_bound_operator".into(),
+        };
+        let token = operator_token(&operator, &key).unwrap();
+        verify_for_account(&key, &token, "service", &operator.remote_tenant_id).unwrap();
+        assert!(matches!(
+            verify_for_account(&key, &token, "service", &operator.local_account_namespace),
+            Err(JwtError::WrongAccount { .. })
+        ));
+        operator.remote_tenant_id =
+            cognia_companion::security_store::LOCAL_NAMESPACE_UNBOUND.into();
+        assert!(matches!(
+            operator_token(&operator, &key),
+            Err(JwtError::InvalidAccountId(_))
+        ));
+    }
+
     #[test]
     fn p6b_org_usage_cli_parse_and_token_validation() {
         use crate::{Cli, CliCommand};

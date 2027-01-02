@@ -48,15 +48,76 @@ mod animation_sheet_tests {
             );
             return;
         }
+        check_alpha_sheet(2, 2).await;
+        check_alpha_sheet(24, 17).await;
+        check_square_sheet(107, 257, 248).await;
+        check_square_sheet(150, 360, 212).await;
+    }
+
+    async fn check_square_sheet(frames: u32, frame_count: u32, edge: u32) {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("square.webm");
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:size=256x256:rate=10",
+                "-frames:v",
+                &frames.to_string(),
+                "-threads",
+                "1",
+                "-c:v",
+                "libvpx-vp9",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let metadata = probe_video(&source).await.unwrap();
+        assert_eq!(metadata.duration_ms, u64::from(frames) * 100);
+        let sheet = extract_animation_sheet(
+            &source,
+            &metadata,
+            VideoAnimationSheetOptions {
+                fps: 24,
+                frame_count,
+                max_edge: 256,
+                format: AnimationSheetFormat::Webp,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            u32::from_le_bytes(sheet[..4].try_into().unwrap()),
+            16 * edge
+        );
+        assert_eq!(
+            u32::from_le_bytes(sheet[4..8].try_into().unwrap()),
+            frame_count.div_ceil(16) * edge
+        );
+    }
+
+    async fn check_alpha_sheet(fps: u32, frames: u32) {
+        let width = 64 * frames.min(16);
+        let height = 64 * frames.div_ceil(16);
         let directory = tempfile::tempdir().unwrap();
         let raw = directory.path().join("source.rgba");
         let mut pixels = Vec::new();
-        for _ in 0..2 {
+        for frame in 0..frames {
+            let last = frame + 1 == frames;
             for _ in 0..64 {
                 for x in 0..64 {
                     pixels.extend_from_slice(&[
-                        255,
-                        0,
+                        if last { 0 } else { 255 },
+                        if last { 255 } else { 0 },
                         0,
                         if x < 21 {
                             0
@@ -84,13 +145,13 @@ mod animation_sheet_tests {
                     "-video_size",
                     "64x64",
                     "-framerate",
-                    "2",
+                    &fps.to_string(),
                     "-i",
                 ])
                 .arg(&raw)
                 .args([
                     "-frames:v",
-                    "2",
+                    &frames.to_string(),
                     "-c:v",
                     encoder,
                     "-auto-alt-ref",
@@ -117,8 +178,8 @@ mod animation_sheet_tests {
                     &registry,
                     info.source_token.clone(),
                     VideoAnimationSheetOptions {
-                        fps: 2,
-                        frame_count: 2,
+                        fps,
+                        frame_count: frames,
                         max_edge: 64,
                         format,
                     },
@@ -126,8 +187,8 @@ mod animation_sheet_tests {
                 .await
                 .unwrap();
                 let (image, extension) = if format == AnimationSheetFormat::Webp {
-                    assert_eq!(u32::from_le_bytes(sheet[..4].try_into().unwrap()), 128);
-                    assert_eq!(u32::from_le_bytes(sheet[4..8].try_into().unwrap()), 64);
+                    assert_eq!(u32::from_le_bytes(sheet[..4].try_into().unwrap()), width);
+                    assert_eq!(u32::from_le_bytes(sheet[4..8].try_into().unwrap()), height);
                     assert_eq!(&sheet[8..12], b"RIFF");
                     assert_eq!(&sheet[16..20], b"WEBP");
                     (&sheet[8..], "webp")
@@ -154,16 +215,23 @@ mod animation_sheet_tests {
                     .output()
                     .unwrap();
                 assert!(decoded.status.success());
-                assert_eq!(decoded.stdout.len(), 128 * 64 * 4);
-                for cell in [0, 64] {
+                assert_eq!(decoded.stdout.len(), (width * height * 4) as usize);
+                for frame in 0..frames {
+                    let row = (frame / 16 * 64 + 32) * width + frame % 16 * 64;
                     for (x, alpha) in [(8, 0), (32, 128), (56, 255)] {
                         // VP8's lossy alpha encoder can quantize the middle band by one.
-                        let actual = decoded.stdout[((32 * 128 + cell + x) * 4) + 3];
+                        let actual = decoded.stdout[((row + x) * 4 + 3) as usize];
                         assert!(
                             actual.abs_diff(alpha) <= 2,
                             "{encoder} alpha at {x}: {actual}"
                         );
                     }
+                    let green = decoded.stdout[((row + 56) * 4 + 1) as usize];
+                    assert_eq!(
+                        green > 200,
+                        frame + 1 == frames,
+                        "{encoder} {extension} frame {frame}/{frames} at {fps} fps"
+                    );
                 }
             }
             let legacy = service::plugin_media_get_video_frame(&registry, info.source_token, 0.0)
@@ -226,6 +294,36 @@ mod animation_sheet_tests {
         assert_eq!((width, height), (4096, 2304));
         assert!(filter.contains("format=rgba"));
         assert!(filter.contains("tile=16x16:nb_frames=241:color=0x00000000"));
+    }
+    #[test]
+    fn animation_sheet_fits_padded_rows_without_losing_frames_or_downscaling_wide_clips() {
+        for (source, duration_ms, frames, cell) in [
+            ((256, 256), 10_667, 256, (256, 256)),
+            ((256, 256), 10_700, 257, (248, 248)),
+            ((256, 256), 15_000, 360, (212, 212)),
+            ((640, 360), 15_000, 360, (256, 144)),
+            ((360, 640), 15_000, 360, (144, 256)),
+        ] {
+            let metadata = NativeVideoInfo {
+                width: source.0,
+                height: source.1,
+                duration_ms,
+                ..info()
+            };
+            let (filter, width, height) = animation_sheet_filter(
+                &metadata,
+                &VideoAnimationSheetOptions {
+                    fps: 24,
+                    frame_count: frames,
+                    max_edge: 256,
+                    format: AnimationSheetFormat::Webp,
+                },
+            )
+            .unwrap();
+            assert_eq!((width, height), (16 * cell.0, frames.div_ceil(16) * cell.1));
+            assert!(width * height * 4 <= 64 * 1024 * 1024);
+            assert!(filter.contains(&format!("nb_frames={frames}:")));
+        }
     }
     #[test]
     fn animation_sheet_rejects_unbounded_or_inconsistent_requests() {
@@ -316,23 +414,24 @@ fn animation_sheet_filter(
             message: "animation sheet exceeds frame, duration or resolution limits".into(),
         });
     }
-    let (width, height) =
-        calculate_frame_dimensions(metadata.width, metadata.height, options.max_edge);
+    let columns = options.frame_count.min(16);
+    let rows = options.frame_count.div_ceil(columns);
+    let max_cell_pixels = (64 * 1024 * 1024) / (columns * rows * 4);
+    let (width, height) = (64..=options.max_edge)
+        .rev()
+        .map(|edge| calculate_frame_dimensions(metadata.width, metadata.height, edge))
+        .find(|&(w, h)| w * h <= max_cell_pixels)
+        .ok_or_else(|| VideoError::InvalidInput {
+            message: "animation sheet exceeds pixel budget".into(),
+        })?;
     if width == 0 || height == 0 {
         return Err(VideoError::InvalidMetadata {
             message: "animation dimensions must be positive".into(),
         });
     }
-    let columns = options.frame_count.min(16);
-    let rows = options.frame_count.div_ceil(columns);
     let sheet_width = width * columns;
     let sheet_height = height * rows;
-    if u64::from(sheet_width) * u64::from(sheet_height) * 4 > 64 * 1024 * 1024 {
-        return Err(VideoError::InvalidInput {
-            message: "animation sheet exceeds pixel budget".into(),
-        });
-    }
-    Ok((format!("fps={}:round=up,scale={width}:{height},format=rgba,tpad=stop_mode=clone:stop_duration=1,trim=end_frame={},tile={columns}x{rows}:nb_frames={}:color=0x00000000", options.fps, options.frame_count, options.frame_count), sheet_width, sheet_height))
+    Ok((format!("fps={}:round=near,scale={width}:{height},format=rgba,tpad=stop_mode=clone:stop_duration=1,trim=end_frame={},tile={columns}x{rows}:nb_frames={}:color=0x00000000", options.fps, options.frame_count, options.frame_count), sheet_width, sheet_height))
 }
 
 async fn extract_animation_sheet(

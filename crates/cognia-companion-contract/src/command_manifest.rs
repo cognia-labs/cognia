@@ -144,7 +144,9 @@ impl CommandDescriptor {
             "sandbox.managed_desktop.result" | "connector.lark.auth" | "plugin.endpoint.sign_in"
         ) || matches!(
             self.arm.as_str(),
-            "connectors_matrix_crypto_backup" | "connectors_matrix_crypto_verification"
+            "connectors_matrix_crypto_backup"
+                | "connectors_matrix_crypto_verification"
+                | "person_model_title_complete"
         )) && self.idempotency == CommandIdempotency::Required
         {
             CommandReceiptPolicy::HostSemantic
@@ -374,6 +376,14 @@ mod tests {
         assert!(remote_command_names()
             .iter()
             .all(|name| descriptor(name).is_some()));
+    }
+
+    #[test]
+    fn person_titles_are_internal_and_never_enter_generic_operation_receipts() {
+        let command = descriptor("person_model_title_complete").unwrap();
+        assert_eq!(command.receipt_policy(), CommandReceiptPolicy::HostSemantic);
+        assert_eq!(command.idempotency, CommandIdempotency::Required);
+        assert_eq!(command.transports, vec![CommandTransport::Internal]);
     }
 
     #[test]

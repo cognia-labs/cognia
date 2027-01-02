@@ -4461,7 +4461,7 @@ mod tests {
                 Some(a.clone()),
                 with_execution_admission(
                     Some(decision.clone()),
-                    dispatch(
+                    Box::pin(dispatch(
                         "spawn_external_agent",
                         args("p6d-no-isolation", &minted),
                         &state,
@@ -4469,7 +4469,7 @@ mod tests {
                         &format!("brain-{}", a.local_account_id),
                         Some(&a.local_account_id),
                         Some("person-brain"),
-                    ),
+                    )),
                 ),
             )
             .await
@@ -4494,7 +4494,7 @@ mod tests {
                 Some(a.clone()),
                 with_execution_admission(
                     Some(decision.clone()),
-                    dispatch(
+                    Box::pin(dispatch(
                         "spawn_external_agent",
                         supplied_args,
                         &state,
@@ -4502,7 +4502,7 @@ mod tests {
                         &format!("brain-{}", a.local_account_id),
                         Some(&a.local_account_id),
                         Some("person-brain"),
-                    ),
+                    )),
                 ),
             )
             .await
@@ -4516,7 +4516,7 @@ mod tests {
             Some(a.clone()),
             with_execution_admission(
                 Some(decision.clone()),
-                dispatch(
+                Box::pin(dispatch(
                     "spawn_external_agent",
                     disallowed,
                     &state,
@@ -4524,7 +4524,7 @@ mod tests {
                     &format!("brain-{}", a.local_account_id),
                     Some(&a.local_account_id),
                     Some("person-brain"),
-                ),
+                )),
             ),
         )
         .await
@@ -4537,7 +4537,7 @@ mod tests {
             Some(a.clone()),
             with_execution_admission(
                 Some(decision.clone()),
-                dispatch(
+                Box::pin(dispatch(
                     "spawn_external_agent",
                     args("p6d-no-credential", &minted),
                     &state,
@@ -4545,7 +4545,7 @@ mod tests {
                     &format!("brain-{}", a.local_account_id),
                     Some(&a.local_account_id),
                     Some("person-brain"),
-                ),
+                )),
             ),
         )
         .await
@@ -4592,7 +4592,7 @@ mod tests {
                 Some(a.clone()),
                 with_execution_admission(
                     Some(decision.clone()),
-                    dispatch(
+                    Box::pin(dispatch(
                         "spawn_external_agent",
                         refused,
                         &state,
@@ -4600,7 +4600,7 @@ mod tests {
                         &format!("brain-{}", a.local_account_id),
                         Some(&a.local_account_id),
                         Some("person-brain"),
-                    ),
+                    )),
                 ),
             )
             .await
@@ -4620,7 +4620,7 @@ mod tests {
             Some(a.clone()),
             with_execution_admission(
                 Some(decision.clone()),
-                dispatch(
+                Box::pin(dispatch(
                     "spawn_external_agent",
                     args("p6d-agent", &minted),
                     &state,
@@ -4628,7 +4628,7 @@ mod tests {
                     &format!("brain-{}", a.local_account_id),
                     Some(&a.local_account_id),
                     Some("person-brain"),
-                ),
+                )),
             ),
         )
         .await
@@ -4675,7 +4675,7 @@ mod tests {
                 Some(a.clone()),
                 with_execution_admission(
                     Some(decision.clone()),
-                    dispatch(
+                    Box::pin(dispatch(
                         "get_external_agent_status",
                         serde_json::json!({"agentId":"p6d-agent"}),
                         &state,
@@ -4683,7 +4683,7 @@ mod tests {
                         &format!("brain-{}", a.local_account_id),
                         Some(&a.local_account_id),
                         Some("person-brain")
-                    )
+                    ))
                 )
             )
             .await
@@ -4693,7 +4693,7 @@ mod tests {
         // The operator's raw service path cannot control the partition run.
         for command in ["get_external_agent_status", "kill_external_agent"] {
             assert_eq!(
-                dispatch(
+                Box::pin(dispatch(
                     command,
                     serde_json::json!({"agentId":"p6d-agent"}),
                     &state,
@@ -4701,7 +4701,7 @@ mod tests {
                     "operator",
                     None,
                     Some("service")
-                )
+                ))
                 .await
                 .unwrap_err()
                 .0,
@@ -4714,7 +4714,7 @@ mod tests {
                 Some(b.clone()),
                 with_execution_admission(
                     Some(wrong),
-                    dispatch(
+                    Box::pin(dispatch(
                         command,
                         serde_json::json!({"agentId":"p6d-agent"}),
                         &state,
@@ -4722,7 +4722,7 @@ mod tests {
                         &format!("brain-{}", b.local_account_id),
                         Some(&b.local_account_id),
                         Some("person-brain")
-                    )
+                    ))
                 )
             )
             .await
@@ -4772,7 +4772,7 @@ mod tests {
                     Some(who.clone()),
                     with_execution_admission(
                         Some(admission),
-                        dispatch(
+                        Box::pin(dispatch(
                             command,
                             serde_json::json!({"agentId":"p6d-agent","message":"late"}),
                             &state,
@@ -4780,7 +4780,7 @@ mod tests {
                             &format!("brain-{}", who.local_account_id),
                             Some(&who.local_account_id),
                             Some("person-brain"),
-                        ),
+                        )),
                     ),
                 )
                 .await

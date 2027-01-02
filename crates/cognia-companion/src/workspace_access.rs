@@ -383,6 +383,74 @@ pub async fn standing_actions(
     Ok(actions)
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartitionPurgePhase {
+    Check,
+    Begin,
+    Resume,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartitionPurgeState {
+    Active,
+    Purging,
+    Purged,
+    Quarantined,
+}
+
+impl CollabServiceConfig {
+    pub async fn purge_partition(
+        &self,
+        person: &crate::person_partition::PersonPartition,
+        version: (u64, u64),
+        phase: PartitionPurgePhase,
+    ) -> Result<PartitionPurgeState, WorkspaceAccessError> {
+        #[derive(Deserialize)]
+        struct Progress {
+            state: PartitionPurgeState,
+        }
+        let org = OrgId::parse(&person.org_id)
+            .map_err(|error| WorkspaceAccessError::InvalidTarget(error.to_string()))?;
+        let endpoint = format!(
+            "{}/internal/v1/orgs/{}/execution/partition/purge",
+            self.base_url,
+            org.as_str()
+        );
+        let response = collab_client(&endpoint)?
+            .post(endpoint)
+            .bearer_auth(&self.credential)
+            .json(&serde_json::json!({
+                "ownerId": person.user_id, "version": version, "phase": phase
+            }))
+            .send()
+            .await
+            .map_err(|error| WorkspaceAccessError::Unreachable(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(WorkspaceAccessError::Upstream {
+                status: response.status().as_u16(),
+            });
+        }
+        let progress: Progress = response
+            .json()
+            .await
+            .map_err(|error| WorkspaceAccessError::Malformed(error.to_string()))?;
+        use PartitionPurgePhase::{Begin, Check, Complete, Resume};
+        use PartitionPurgeState::{Active, Purged, Purging, Quarantined};
+        match (phase, progress.state) {
+            (Check, Active)
+            | (Begin | Resume, Purging)
+            | (Begin | Resume | Complete, Purged)
+            | (Resume, Quarantined) => Ok(progress.state),
+            _ => Err(WorkspaceAccessError::Malformed(
+                "partition purge was not acknowledged".into(),
+            )),
+        }
+    }
+}
+
 /// Only a typed retirement from the scoped plane constitutes a withdrawal.
 /// A missing route, an old plane, or a malformed reply is an outage.
 async fn require_current_partition(config: &CollabServiceConfig, org_id: &str, user_id: &str,
@@ -798,6 +866,64 @@ mod tests {
 
     const ORG: &str = "org_acme";
     const USER: &str = "usr_alice";
+
+    #[tokio::test]
+    async fn partition_purge_requires_the_confirmed_generation_before_completion() {
+        use wiremock::{
+            matchers::{body_json, header, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        cognia_net::proxy_config::apply_current(cognia_net::proxy_config::ProxyConfig::default())
+            .unwrap();
+        let server = MockServer::start().await;
+        let config =
+            CollabServiceConfig::from_parts(Some(server.uri()), Some("host-credential".into()))
+                .unwrap();
+        let person = crate::person_partition::PersonPartition::new(ORG.into(), USER.into());
+        use PartitionPurgePhase::{Begin, Check, Complete, Resume};
+        use PartitionPurgeState::{Active, Purged, Purging, Quarantined};
+        for (phase, name, state, status, expected) in [
+            (Check, "check", "active", 200, Some(Active)),
+            (Check, "check", "active", 409, None),
+            (Check, "check", "purging", 200, None),
+            (Check, "check", "purged", 200, None),
+            (Check, "check", "quarantined", 200, None),
+            (Begin, "begin", "purging", 200, Some(Purging)),
+            (Begin, "begin", "purged", 200, Some(Purged)),
+            (Begin, "begin", "active", 200, None),
+            (Begin, "begin", "quarantined", 200, None),
+            (Begin, "begin", "purging", 409, None),
+            (Resume, "resume", "purging", 200, Some(Purging)),
+            (Resume, "resume", "purged", 200, Some(Purged)),
+            (Resume, "resume", "quarantined", 200, Some(Quarantined)),
+            (Resume, "resume", "quarantined", 403, None),
+            (Resume, "resume", "unknown", 200, None),
+            (Resume, "resume", "active", 200, None),
+            (Complete, "complete", "purging", 200, None),
+            (Complete, "complete", "quarantined", 200, None),
+            (Complete, "complete", "purged", 403, None),
+            (Complete, "complete", "purged", 200, Some(Purged)),
+        ] {
+            let scoped = Mock::given(method("POST"))
+                .and(path("/internal/v1/orgs/org_acme/execution/partition/purge"))
+                .and(header("authorization", "Bearer host-credential"))
+                .and(body_json(serde_json::json!({
+                    "ownerId":USER, "version":[3,7], "phase":name
+                })))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(serde_json::json!({"state":state})),
+                )
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let result = config.purge_partition(&person, (3, 7), phase).await;
+            assert_eq!(result.as_ref().ok().copied(), expected, "{name} {state} {status}");
+            if status == 409 {
+                assert!(matches!(result, Err(WorkspaceAccessError::Upstream { status: 409 })));
+            }
+            drop(scoped);
+        }
+    }
 
     #[tokio::test]
     async fn org_members_list_the_plane_answer_and_drop_malformed_ids() {

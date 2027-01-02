@@ -105,6 +105,16 @@ pub fn person_mint(
         if !provider.models.contains(&request.model) {
             return Err(person_unavailable());
         }
+        let member = MemberBinding {
+            org_id: person.org_id.clone(),
+            user_id: person.user_id.clone(),
+        };
+        if let Some(reset_at) = gateway.tickets.exhausted_member_cap_reset_at(&member, now) {
+            let code = "member_usage_cap_reached";
+            let mut error = RpcError::new(code, code);
+            error.details = Some(json!({"resetAt": reset_at}));
+            return Err((StatusCode::TOO_MANY_REQUESTS, Json(error)));
+        }
         provider.api_key = Some(key);
         provider.api_keys.clear();
         provider.rotation_enabled = false;
@@ -142,10 +152,7 @@ pub fn person_mint(
                 Some(snapshot),
                 now,
                 Some(person.local_account_id.clone()),
-                Some(MemberBinding {
-                    org_id: person.org_id.clone(),
-                    user_id: person.user_id.clone(),
-                }),
+                Some(member),
             )
             .map_err(|_| person_unavailable())?;
         Ok(
@@ -157,13 +164,7 @@ pub fn person_mint(
     })
 }
 
-pub async fn person_model_ticket_mint(
-    args: Value,
-    scope: Option<&str>,
-    tenant: Option<&str>,
-    state: &cognia_companion::SharedState,
-    host: &dyn crate::rpc_host::RpcHost,
-) -> PersonResult<Value> {
+fn person_model_caller(scope: Option<&str>, tenant: Option<&str>) -> PersonResult<PersonPartition> {
     if scope != Some("person-brain") {
         return Err(person_forbidden());
     }
@@ -177,13 +178,41 @@ pub async fn person_model_ticket_mint(
                 Json(RpcError::new(problem.code, problem.detail)),
             )
         })?;
-    let request: PersonModelRequest = serde_json::from_value(args)
-        .map_err(|_| RpcError::malformed("invalid person model request".into()))?;
+    Ok(person)
+}
+
+struct PersonModelTicket {
+    gateway: GatewayState,
+    value: Value,
+    generation: u64,
+}
+
+impl PersonModelTicket {
+    fn release(mut self) -> Value {
+        self.value.take()
+    }
+}
+
+impl Drop for PersonModelTicket {
+    fn drop(&mut self) {
+        if let Some(id) = self.value["ticketId"].as_str() {
+            self.gateway.tickets.person_cancel_temporary_ticket(id);
+        }
+    }
+}
+
+async fn mint_person_ticket(
+    person: PersonPartition,
+    request: PersonModelRequest,
+    state: &cognia_companion::SharedState,
+    host: &dyn crate::rpc_host::RpcHost,
+) -> PersonResult<PersonModelTicket> {
     let provider = request.provider.clone();
     let model = request.model.clone();
     let shared = host.to_shared();
     let audit_person = person.clone();
-    let (mut result, generation) = tokio::task::spawn_blocking(move || {
+    // Construct the guard in the worker so a cancelled join revokes its ticket too.
+    let mut ticket = tokio::task::spawn_blocking(move || {
         let gateway = shared.gateway().ok_or_else(person_unavailable)?;
         let generation = gateway.status().account_generation;
         // The port is filled in once the ticket-only listener is confirmed.
@@ -194,17 +223,100 @@ pub async fn person_model_ticket_mint(
             gateway,
             0,
         )
-        .map(|minted| (minted, generation))
+        .map(|value| PersonModelTicket {
+            gateway: gateway.clone(),
+            value,
+            generation,
+        })
     })
     .await
     .map_err(|_| person_unavailable())??;
-    let ticket_id = result["ticketId"].as_str().unwrap_or_default().to_string();
-    let port = person_ensure_listener(state, host, &ticket_id, generation).await?;
-    result["endpoint"] = json!(format!("http://127.0.0.1:{port}/v1"));
-    result["gatewayPort"] = json!(port);
+    let ticket_id = ticket.value["ticketId"]
+        .as_str()
+        .ok_or_else(person_unavailable)?;
+    let port =
+        person_listener_port(state, host, &ticket.gateway, ticket_id, ticket.generation).await?;
+    ticket.value["endpoint"] = json!(format!("http://127.0.0.1:{port}/v1"));
+    ticket.value["gatewayPort"] = json!(port);
     cognia_companion::audit::record_async("person_model_ticket_mint", &format!("brain-{}", audit_person.local_account_id), "person-brain", "allow",
-        json!({"orgId":audit_person.org_id,"userId":audit_person.user_id,"provider":provider,"model":model,"ticketId":result["ticketId"]})).await;
-    Ok(result)
+        json!({"orgId":audit_person.org_id,"userId":audit_person.user_id,"provider":provider,"model":model,"ticketId":ticket.value["ticketId"]})).await;
+    Ok(ticket)
+}
+
+pub async fn person_model_ticket_mint(
+    args: Value,
+    scope: Option<&str>,
+    tenant: Option<&str>,
+    state: &cognia_companion::SharedState,
+    host: &dyn crate::rpc_host::RpcHost,
+) -> PersonResult<Value> {
+    let person = person_model_caller(scope, tenant)?;
+    let request = serde_json::from_value(args)
+        .map_err(|_| RpcError::malformed("invalid person model request".into()))?;
+    Ok(mint_person_ticket(person, request, state, host)
+        .await?
+        .release())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersonTitleRequest {
+    session_id: String,
+    provider: String,
+    model: String,
+    prompt: String,
+    #[serde(default)]
+    system: String,
+}
+
+fn person_title_request(person: &PersonPartition, args: Value) -> PersonResult<PersonTitleRequest> {
+    let invalid = || RpcError::malformed("invalid person title request".into());
+    let request: PersonTitleRequest = serde_json::from_value(args).map_err(|_| invalid())?;
+    if [&request.session_id, &request.provider, &request.model]
+        .iter()
+        .any(|id| id.trim().is_empty() || id.chars().count() > 512)
+        || request.prompt.trim().is_empty()
+        || request.prompt.chars().count() > 4096
+        || request.system.chars().count() > 4096
+    {
+        return Err(invalid());
+    }
+    cognia_companion::person_chat::PERSON_SESSIONS
+        .check(&request.session_id, Some(person))
+        .map_err(person_partition_refusal)?;
+    Ok(request)
+}
+
+pub async fn person_model_title_complete(
+    args: Value,
+    scope: Option<&str>,
+    tenant: Option<&str>,
+    state: &cognia_companion::SharedState,
+    host: &dyn crate::rpc_host::RpcHost,
+) -> PersonResult<Value> {
+    let person = person_model_caller(scope, tenant)?;
+    let request = person_title_request(&person, args)?;
+    let model = PersonModelRequest {
+        provider: request.provider,
+        session_id: request.session_id,
+        model: request.model.clone(),
+    };
+    let ticket = mint_person_ticket(person, model, state, host).await?;
+    let secret = ticket.value["secret"]
+        .as_str()
+        .ok_or_else(person_unavailable)?;
+    let text = ticket
+        .gateway
+        .complete_member_title(
+            ticket.generation,
+            secret,
+            &request.model,
+            &request.prompt,
+            &request.system,
+        )
+        .await
+        .ok_or_else(person_unavailable)?;
+    Ok(json!({"text":text}))
 }
 
 /// A Host serves partition tickets on the ticket-only gateway listener (the
@@ -219,6 +331,21 @@ pub(crate) async fn person_ensure_listener(
     generation: u64,
 ) -> PersonResult<u16> {
     let gateway = host.gateway().ok_or_else(person_unavailable)?;
+    person_listener_port(state, host, gateway, ticket_id, generation)
+        .await
+        .inspect_err(|_| {
+            // The task lease caller has no PersonModelTicket guard.
+            gateway.tickets.revoke(ticket_id);
+        })
+}
+
+async fn person_listener_port(
+    state: &cognia_companion::SharedState,
+    host: &dyn crate::rpc_host::RpcHost,
+    gateway: &GatewayState,
+    ticket_id: &str,
+    generation: u64,
+) -> PersonResult<u16> {
     let started = if gateway.status().running {
         Ok(())
     } else {
@@ -237,12 +364,7 @@ pub(crate) async fn person_ensure_listener(
         {
             Ok(port)
         }
-        _ => {
-            // Not `revoke_route_ticket`: that only revokes tickets the gateway's
-            // own (operator) account owns, and this one belongs to the partition.
-            gateway.tickets.revoke(ticket_id);
-            Err(person_unavailable())
-        }
+        _ => Err(person_unavailable()),
     }
 }
 
@@ -451,6 +573,172 @@ mod tests {
         };
         assert_eq!(actual, status);
         assert_eq!(body.0.code, code);
+    }
+    #[test]
+    fn person_title_requires_an_owned_session_and_accepts_only_the_bounded_title_input() {
+        let _lock = PERSON_TEST_LOCK.blocking_lock();
+        let owner = person("usr_title_owner");
+        let other = person("usr_title_other");
+        let session = uuid::Uuid::new_v4().to_string();
+        let args = json!({"sessionId":session,"provider":"org","model":"title","prompt":"主题"});
+        let sessions = &cognia_companion::person_chat::PERSON_SESSIONS;
+        assert_error(
+            person_title_request(&owner, args.clone()),
+            StatusCode::FORBIDDEN,
+            "session_partition_mismatch",
+        );
+        sessions.bind(&session, Some(&owner)).unwrap();
+        assert_error(
+            person_title_request(&other, args.clone()),
+            StatusCode::FORBIDDEN,
+            "session_partition_mismatch",
+        );
+        assert!(person_title_request(&owner, args.clone())
+            .unwrap()
+            .system
+            .is_empty());
+        let mut bounded = args.clone();
+        bounded["prompt"] = json!("字".repeat(4096));
+        bounded["system"] = json!("字".repeat(4096));
+        assert!(person_title_request(&owner, bounded).is_ok());
+        for (field, value) in [
+            ("sessionId", json!("s".repeat(513))),
+            ("provider", json!(" ")),
+            ("model", json!("m".repeat(513))),
+            ("prompt", json!("字".repeat(4097))),
+            ("system", json!("s".repeat(4097))),
+            ("system", Value::Null),
+            ("endpoint", json!("https://elsewhere.invalid")),
+            ("tools", json!([])),
+            ("max_tokens", json!(1)),
+        ] {
+            let mut bad = args.clone();
+            bad[field] = value;
+            assert_error(
+                person_title_request(&owner, bad),
+                StatusCode::BAD_REQUEST,
+                "malformed_request",
+            );
+        }
+        sessions.forget_person(&owner.local_account_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn person_title_requires_the_right_brain_and_tenant_before_reading_any_input() {
+        let _lock = PERSON_TEST_LOCK.lock().await;
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        let state = crate::rpc::tests::test_state();
+        let owner = person("usr_title_caller");
+        let other = person("usr_title_wrong");
+        for (scope, tenant) in [
+            ("service", owner.local_account_id.as_str()),
+            ("device", owner.local_account_id.as_str()),
+            ("person-brain", other.local_account_id.as_str()),
+        ] {
+            let result = cognia_companion::person_partition::scope(
+                Some(owner.clone()),
+                person_model_title_complete(json!({}), Some(scope), Some(tenant), &state, &host),
+            )
+            .await;
+            assert_error(result, StatusCode::FORBIDDEN, "host_surface_forbidden");
+        }
+        assert!(!host.gateway.status().running);
+    }
+
+    #[tokio::test]
+    async fn person_title_cancellation_revokes_only_the_temporary_ticket() {
+        use cognia_gateway::route_ticket::{InMemoryTicketMetaStore, RouteTicket, TicketMetaStore};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        #[derive(Default)]
+        struct CountingStore {
+            rows: InMemoryTicketMetaStore,
+            writes: AtomicUsize,
+        }
+        impl TicketMetaStore for CountingStore {
+            fn load(&self) -> Result<Vec<RouteTicket>, String> {
+                self.rows.load()
+            }
+            fn save(&self, tickets: &[RouteTicket]) -> Result<(), String> {
+                self.writes.fetch_add(1, Ordering::Relaxed);
+                self.rows.save(tickets)
+            }
+        }
+
+        let _lock = PERSON_TEST_LOCK.lock().await;
+        let gateway = gateway();
+        let store = Arc::new(CountingStore::default());
+        gateway.tickets.attach_store(store.clone());
+        let owner = person("usr_title_cancel");
+        OrgCredentials::set(&owner.org_id, "p6c-provider", "p6c-test-key", "operator", 1).unwrap();
+        let mint = |session| {
+            let value = person_mint(MultiTenant, &owner, request(session), &gateway, 0).unwrap();
+            PersonModelTicket {
+                gateway: gateway.clone(),
+                value,
+                generation: 0,
+            }
+        };
+        let ordinary = mint("ordinary").release();
+        let title = mint("title");
+        let writes = store.writes.load(Ordering::Relaxed);
+        let secret = title.value["secret"].as_str().unwrap().to_owned();
+        let now = chrono::Utc::now().timestamp_millis();
+        let tickets = &gateway.tickets;
+        tickets
+            .validate_and_reserve(&secret, now, TicketOperation::Chat, "title-hold", 23)
+            .unwrap();
+        tickets.note_sent("title-hold");
+        tickets
+            .validate_and_reserve(&secret, now, TicketOperation::Chat, "title-unsent", 7)
+            .unwrap();
+        tickets
+            .validate_and_reserve(
+                ordinary["secret"].as_str().unwrap(),
+                now,
+                TicketOperation::Chat,
+                "chat-hold",
+                11,
+            )
+            .unwrap();
+        let task = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            drop(title);
+        });
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(store.writes.load(Ordering::Relaxed), writes);
+        assert!(tickets.validate(&secret, now).is_err());
+        assert!(tickets
+            .validate(ordinary["secret"].as_str().unwrap(), now)
+            .is_ok());
+        let holds = tickets.open_reservations();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].request_id, "chat-hold");
+        let report = tickets
+            .org_member_usage_get(
+                &owner.org_id,
+                &cognia_gateway::org_usage::month_at(now),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(report["members"][0]["spentTokens"], 23);
+        assert_eq!(report["members"][0]["reservedTokens"], 11);
+        tickets.release_reservation("chat-hold");
+        tickets.flush().unwrap();
+        tickets.flush().unwrap();
+        assert_eq!(store.writes.load(Ordering::Relaxed), writes + 1);
+        let saved = store.load().unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved
+            .iter()
+            .any(|row| row.session_id == "title" && row.revoked));
+        assert!(saved
+            .iter()
+            .any(|row| row.session_id == "ordinary" && !row.revoked));
     }
     #[tokio::test]
     async fn p6c_mint_starts_the_ticket_only_listener_and_revokes_on_account_switch() {
@@ -725,6 +1013,42 @@ mod tests {
             "host_surface_forbidden",
         );
     }
+    #[test]
+    fn exhausted_member_refuses_a_new_chat_ticket_but_keeps_gateway_enforcement_for_old_ones() {
+        let _guard = PERSON_TEST_LOCK.blocking_lock();
+        let gateway = gateway();
+        let member = person("usr_p6c_exhausted");
+        OrgCredentials::set(&member.org_id, "p6c-provider", "p6c-key", "operator", 1).unwrap();
+        let mint = || person_mint(MultiTenant, &member, request("p6c-exhausted"), &gateway, 19384);
+        let issued = mint().unwrap();
+        gateway.tickets.org_usage_cap_set(&member.org_id, Some(&member.user_id), Some(Some(0))).unwrap();
+
+        let Err((status, Json(refusal))) = mint() else {
+            panic!("exhausted member received a new ticket");
+        };
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refusal.code, "member_usage_cap_reached");
+        assert!(!refusal.retryable);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let denied = gateway.tickets.validate_and_reserve(
+            issued["secret"].as_str().unwrap(), now, TicketOperation::Chat, "already-issued", 1,
+        );
+        let Err(TicketReject::MemberUsageCapReached { reset_at }) = denied else {
+            panic!("the previously issued ticket did not observe the new cap");
+        };
+        assert_eq!(refusal.details, Some(json!({"resetAt": reset_at})));
+
+        let mut unavailable = request("p6c-exhausted");
+        unavailable.model = "not-served".into();
+        assert_error(
+            person_mint(MultiTenant, &member, unavailable, &gateway, 19384),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "model_access_unavailable",
+        );
+        gateway.tickets.org_usage_cap_set(&member.org_id, Some(&member.user_id), Some(None)).unwrap();
+        assert!(mint().is_ok());
+    }
+
     #[test]
     fn p6c_ac34_minted_ticket_reserves_member_cap_without_affecting_another_member() {
         let _p6c_lock = PERSON_TEST_LOCK.blocking_lock();

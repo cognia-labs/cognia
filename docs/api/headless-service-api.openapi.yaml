@@ -77884,6 +77884,99 @@ paths:
         "503":
           $ref: "#/components/responses/RpcProblem503"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/person_model_title_complete:
+    post:
+      operationId: internalRpcPersonModelTitleComplete
+      tags:
+        - headless-rpc
+      summary: person_model_title_complete (service.internal)
+      description: Only a verified person brain can request a title for its own bound session.
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sessionId:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  pattern: \S
+                provider:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  pattern: \S
+                model:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  pattern: \S
+                prompt:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+                  pattern: \S
+                system:
+                  type: string
+                  maxLength: 4096
+              required:
+                - sessionId
+                - provider
+                - model
+                - prompt
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - text
+                properties:
+                  text:
+                    type: string
+                    minLength: 1
+                    maxLength: 16384
+                    pattern: \S
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/pet_dnd_set:
     post:
       operationId: internalRpcPetDndSet
@@ -92959,6 +93052,13 @@ paths:
                   items:
                     type: string
                     minLength: 1
+                ephemeralSkillIds:
+                  type: array
+                  description: Skills selected for this user turn only. The host resolves the IDs against the room's available skills.
+                  items:
+                    type: string
+                    minLength: 1
+                    pattern: \S
                 templateRun:
                   type: object
                   description: Template provenance for the persisted user turn; never an authority or sender identity.
@@ -93064,7 +93164,16 @@ paths:
                 properties:
                   accepted:
                     type: boolean
-                    description: The host accepted the turn and runs it detached; the outcome arrives as member sub-session events.
+                    description: The host accepted the turn. A detached reply arrives as member sub-session events.
+                  replyExpected:
+                    type: boolean
+                    description: False when the host stored the turn without starting a member.
+                  settlementId:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                    description: Opaque receipt matched to a room://turn-settled event if the detached turn finishes before any member
+                      event.
                   notResent:
                     type: array
                     items:
@@ -143098,6 +143207,7 @@ components:
           - person_agent_policy_get
           - person_agent_usage_get
           - person_model_ticket_mint
+          - person_model_title_complete
           - pet_dnd_set
           - pet_get
           - plugin_activate_vscode
@@ -143955,10 +144065,10 @@ x-cognia-generated:
     - scripts/build/companion-route-contracts.mjs
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1104
-  generatedRequestSchemaCount: 1104
+  internalCommandCount: 1105
+  generatedRequestSchemaCount: 1105
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1104
+  contractRequestSchemaCount: 1105
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1104
+  generatedResponseSchemaCount: 1105
   loopbackOnly: true

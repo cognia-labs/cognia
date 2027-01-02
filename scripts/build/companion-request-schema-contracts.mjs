@@ -352,6 +352,13 @@ const schemas = {
     model: z.string().min(1),
     sessionId: z.string().min(1),
   }).strict(),
+  person_model_title_complete: z.object({
+    sessionId: z.string().min(1).max(512).regex(/\S/),
+    provider: z.string().min(1).max(512).regex(/\S/),
+    model: z.string().min(1).max(512).regex(/\S/),
+    prompt: z.string().min(1).max(4096).regex(/\S/),
+    system: z.string().max(4096).optional(),
+  }).strict(),
   org_model_credential_list: z.object({ ...orgScope }),
   org_model_credential_set: z.object({
     ...orgScope,

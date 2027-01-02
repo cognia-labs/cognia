@@ -14,7 +14,6 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex } from "@noble/hashes/utils.js"
 
-import { CollabClient } from "@/lib/collab/client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 import type {
@@ -278,6 +277,9 @@ export class FakeTeamFilesServer {
    * `resolveCurrentCollabContext` answers it (hook and component tests).
    */
   collabContext(accessToken = "logto-at"): CurrentCollabContext {
+    // Playwright uses collabFetch directly. Only Jest needs the desktop WebSocket and database imports.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { CollabClient }: typeof import("@/lib/collab/client") = require("@/lib/collab/client")
     this.acceptedAccessTokens.add(accessToken)
     return {
       localAccountId: "acct_fake",

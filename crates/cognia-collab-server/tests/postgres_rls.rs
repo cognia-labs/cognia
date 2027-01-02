@@ -1481,14 +1481,36 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
     // together, including a real loopback listener after the store restart.
     use cognia_collab_server::{router, AppState, service_credentials::MultiTenantHostCredential};
     use cognia_tenant_auth::{grant::GrantSigner, oidc::TestAuthenticator};
-    let state = AppState::new(store.clone(), GrantSigner::new(&[9; 32]).unwrap(),
-        std::sync::Arc::new(TestAuthenticator)).with_multi_tenant_host_credentials(Some(vec![
-            MultiTenantHostCredential {
-                credential_sha256: hex::encode(sha2::Sha256::digest(b"test-placement")),
-                host_id: host.into(), org_id: org.clone(), expires_at_ms: i64::MAX, revoked: false,
-                allowed_verbs: vec!["execution.commit".into(),"execution.release".into(),"partition.bind".into()],
-            }
-        ]));
+    let purge_credential = |key: &str, home: &str| MultiTenantHostCredential {
+        credential_sha256: hex::encode(sha2::Sha256::digest(key.as_bytes())),
+        host_id: home.into(),
+        org_id: org.clone(),
+        expires_at_ms: i64::MAX,
+        revoked: false,
+        allowed_verbs: vec!["partition.purge".into()],
+    };
+    let state = AppState::new(
+        store.clone(),
+        GrantSigner::new(&[9; 32]).unwrap(),
+        std::sync::Arc::new(TestAuthenticator),
+    )
+    .with_internal_service_credential(Some(hex::encode(sha2::Sha256::digest(b"legacy"))))
+    .with_multi_tenant_host_credentials(Some(vec![
+        purge_credential("test-purge", host),
+        purge_credential("other-home", other),
+        MultiTenantHostCredential {
+            credential_sha256: hex::encode(sha2::Sha256::digest(b"test-placement")),
+            host_id: host.into(),
+            org_id: org.clone(),
+            expires_at_ms: i64::MAX,
+            revoked: false,
+            allowed_verbs: vec![
+                "execution.commit".into(),
+                "execution.release".into(),
+                "partition.bind".into(),
+            ],
+        },
+    ]));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -1505,12 +1527,27 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
     });
     let first = personal(1);
     let generation = |n| json!({"ownerId":peer.user_id,"version":[n,n]});
+    let purge = |key: &str, home: &str, organization: &str, body: &serde_json::Value| {
+        client
+            .post(format!(
+                "http://{address}/internal/v1/orgs/{organization}/execution/partition/purge"
+            ))
+            .bearer_auth(key)
+            .header("x-cognia-host-id", home)
+            .json(body)
+            .send()
+    };
+    let begin = |user: &str| json!({"ownerId":user, "version":[1,1], "phase":"begin"});
+    let check = |user: &str| json!({"ownerId":user, "version":[1,1], "phase":"check"});
+    let retire = |body: &serde_json::Value| purge("test-purge", host, org, body);
     let status = post("partition", host, &generation(1)).await.unwrap();
     assert_eq!(status.json::<serde_json::Value>().await.unwrap()["current"], true);
     assert_eq!(post("commit", other, &first).await.unwrap().status().as_u16(), 403);
     let receipt = post("commit", host, &first).await.unwrap().error_for_status().unwrap()
         .json::<serde_json::Value>().await.unwrap();
     assert!(receipt["permitId"].is_string());
+    assert_eq!(retire(&check(&peer.user_id)).await.unwrap().status(), 409);
+    assert_eq!(retire(&begin(&peer.user_id)).await.unwrap().status(), 409);
     let list = store.run_grant(org, &peer.user_id, None, from_value(json!({"operation":"list"})).unwrap()).await.unwrap();
     assert_eq!(list["runs"], json!([]), "a brain run cannot be offered to another device");
     for paused in [true, false] {
@@ -1523,6 +1560,16 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
         assert_eq!(status.json::<serde_json::Value>().await.unwrap()["current"], false);
     }
     assert_eq!(post("release", host, &first).await.unwrap().status().as_u16(), 200);
+    assert_eq!(retire(&begin(&peer.user_id)).await.unwrap().status(), 403);
+    assert_eq!(retire(&check(&peer.user_id)).await.unwrap().status(), 403);
+    let resume = |epoch| json!({"ownerId":peer.user_id, "version":[epoch,epoch], "phase":"resume"});
+    let retired = resume(1);
+    assert_eq!(purge("other-home", other, org, &retired).await.unwrap().status(), 403);
+    assert_eq!(retire(&resume(2)).await.unwrap().status(), 403);
+    let confirmed = retire(&retired).await.unwrap().error_for_status().unwrap();
+    assert_eq!(confirmed.json::<serde_json::Value>().await.unwrap(), json!({"state":"quarantined"}));
+    let retained = json!({"ownerId":peer.user_id, "version":[1,1], "phase":"complete"});
+    assert_eq!(retire(&retained).await.unwrap().status(), 403);
     assert_eq!(post("commit", host, &personal(1)).await.unwrap().status().as_u16(), 403);
     let status = post("partition", host, &generation(2)).await.unwrap();
     assert_eq!(status.json::<serde_json::Value>().await.unwrap()["current"], true);
@@ -1534,6 +1581,126 @@ async fn execution_capacity_and_run_grants_survive_host_reconnect() {
     let replacement = personal(2);
     assert_eq!(post("commit", host, &replacement).await.unwrap().status().as_u16(), 200);
     assert_eq!(post("release", host, &replacement).await.unwrap().status().as_u16(), 200);
+    let start = begin(owner);
+    let preflight = check(owner);
+    let finish = json!({"ownerId":owner, "version":[1,1], "phase":"complete"});
+    for (key, home, organization) in [
+        ("test-placement", host, org.as_str()),
+        ("legacy", host, org),
+        ("test-purge", other, org),
+        ("other-home", other, org),
+        ("test-purge", host, "org_outside"),
+    ] {
+        assert_eq!(
+            purge(key, home, organization, &start)
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(purge(key, home, organization, &preflight).await.unwrap().status(), 403);
+    }
+    for version in [[0, 1], [1, 2], [2, 1]] {
+        let wrong = json!({"ownerId":owner, "phase":"begin", "version":version});
+        assert_eq!(retire(&wrong).await.unwrap().status(), 403);
+    }
+    assert_eq!(retire(&finish).await.unwrap().status(), 403);
+    let (audit, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let connection = tokio::spawn(async move { connection.await.unwrap() });
+    audit
+        .execute(
+            "INSERT INTO member_desktop_allocations (allocation_id, org_id, owner_id, host_id,
+             provider_account_ref, template_digest, state, quote_max_cents, hard_deadline_at)
+         VALUES ('desktop', $1, $2, $3, 'vendor', 'sha256:x', 'active', 1, now())",
+            &[org, owner, &host],
+        )
+        .await
+        .unwrap();
+    assert_eq!(retire(&preflight).await.unwrap().status(), 409);
+    assert_eq!(retire(&start).await.unwrap().status(), 409);
+    audit.execute(
+        "UPDATE member_desktop_allocations SET state='settled', provider_destroy_receipt='receipt'
+         WHERE allocation_id='desktop'",
+        &[],
+    ).await.unwrap();
+    let old = json!({"ownerId":owner, "version":[1,1]});
+    let new = json!({"ownerId":owner, "version":[2,2]});
+    let active = retire(&preflight).await.unwrap().error_for_status().unwrap();
+    assert_eq!(active.json::<serde_json::Value>().await.unwrap(), json!({"state":"active"}));
+    for _ in 0..2 {
+        let result = retire(&start).await.unwrap().error_for_status().unwrap();
+        assert_eq!(
+            result.json::<serde_json::Value>().await.unwrap(),
+            json!({"state":"purging"})
+        );
+        assert_eq!(post("partition", host, &new).await.unwrap().status(), 403);
+        assert_eq!(retire(&preflight).await.unwrap().status(), 403);
+    }
+    for version in [&old, &json!({"ownerId":owner, "version":null})] {
+        let result = post("partition", host, version)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(
+            result.json::<serde_json::Value>().await.unwrap(),
+            json!({"current":false})
+        );
+    }
+    for request in [&finish, &finish, &start] {
+        let result = retire(request).await.unwrap().error_for_status().unwrap();
+        assert_eq!(
+            result.json::<serde_json::Value>().await.unwrap(),
+            json!({"state":"purged"})
+        );
+    }
+    for (query, current) in [(&old, false), (&new, true), (&old, false)] {
+        let status = post("partition", host, query)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(
+            status.json::<serde_json::Value>().await.unwrap()["current"],
+            current
+        );
+    }
+    assert_eq!(retire(&finish).await.unwrap().status(), 200);
+    let rows = audit.query(
+        "SELECT membership_epoch, data_generation, state, deletion_confirmed_at IS NOT NULL, revision
+         FROM member_partitions WHERE org_id=$1 AND subject_id=$2 ORDER BY membership_epoch",
+        &[org, owner],
+    ).await.unwrap();
+    let versions: Vec<(i64, i64, String, bool, i64)> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
+        .collect();
+    assert_eq!(
+        versions,
+        [
+            (1, 1, "purged".into(), true, 3),
+            (2, 2, "active".into(), false, 1)
+        ]
+    );
+    let mut interrupted = generation(2);
+    interrupted["phase"] = "begin".into();
+    assert_eq!(retire(&interrupted).await.unwrap().status(), 200);
+    store
+        .set_org_member_paused(org, &peer.user_id, true, standing_context(owner))
+        .await
+        .unwrap();
+    assert_eq!(retire(&interrupted).await.unwrap().status(), 200);
+    let admitted = retire(&resume(2)).await.unwrap().error_for_status().unwrap();
+    assert_eq!(admitted.json::<serde_json::Value>().await.unwrap(), json!({"state":"purging"}));
+    interrupted["phase"] = "complete".into();
+    assert_eq!(retire(&interrupted).await.unwrap().status(), 200);
+    let completed = retire(&resume(2)).await.unwrap().error_for_status().unwrap();
+    assert_eq!(completed.json::<serde_json::Value>().await.unwrap(), json!({"state":"purged"}));
+    let preserved = retire(&retired).await.unwrap().error_for_status().unwrap();
+    assert_eq!(preserved.json::<serde_json::Value>().await.unwrap(), json!({"state":"quarantined"}));
+    assert_eq!(retire(&begin(&peer.user_id)).await.unwrap().status(), 403);
+    drop(audit);
+    connection.await.unwrap();
     server.abort();
     let _ = server.await;
     drop(client);

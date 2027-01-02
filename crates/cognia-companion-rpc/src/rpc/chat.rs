@@ -7,6 +7,7 @@ use super::*;
 
 pub(super) const COMMANDS: &[&str] = &[
     "person_model_ticket_mint",
+    "person_model_title_complete",
     "person_agent_policy_get",
     "person_agent_usage_get",
     "person_agent_lease_prepare",
@@ -46,6 +47,14 @@ pub(super) const COMMANDS: &[&str] = &[
     "secret_store_delete",
 ];
 
+pub(super) const PERSON_ONLY_COMMANDS: &[&str] = &[
+    "person_model_ticket_mint",
+    "person_model_title_complete",
+    "person_agent_lease_prepare",
+    "person_agent_policy_get",
+    "person_agent_usage_get",
+];
+
 pub(super) async fn dispatch(
     name: &str,
     args: Value,
@@ -56,15 +65,7 @@ pub(super) async fn dispatch(
     scope: Option<&str>,
 ) -> Result<Value, (StatusCode, Json<RpcError>)> {
     let _ = (state, host, device_id, tenant_id, scope);
-    if scope != Some("person-brain")
-        && !matches!(
-            name,
-            "person_model_ticket_mint"
-                | "person_agent_lease_prepare"
-                | "person_agent_policy_get"
-                | "person_agent_usage_get"
-        )
-    {
+    if scope != Some("person-brain") && !PERSON_ONLY_COMMANDS.contains(&name) {
         cognia_companion::person_chat::person_claim_operator_control_args(&args)
             .map_err(crate::person_model::person_partition_refusal)?;
     }
@@ -81,6 +82,10 @@ pub(super) async fn dispatch(
         }
         "person_model_ticket_mint" => {
             crate::person_model::person_model_ticket_mint(args, scope, tenant_id, state, host).await
+        }
+        "person_model_title_complete" => {
+            crate::person_model::person_model_title_complete(args, scope, tenant_id, state, host)
+                .await
         }
         // ── Chat session ─────────────────────────────────────────────────────
 
@@ -997,21 +1002,23 @@ mod tests {
             assert_eq!(status, StatusCode::FORBIDDEN);
             assert_eq!(body.0.code, "host_surface_forbidden");
         }
-        for scope in ["service", "owner", "device", "person-brain"] {
-            let (status, body) = super::super::dispatch(
-                "person_model_ticket_mint",
-                serde_json::json!({}),
-                &state,
-                &host,
-                "caller",
-                Some("pb_person"),
-                Some(scope),
-                cognia_companion::remote_execution::ExecutionPlane::LoopbackPlaintext,
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(body.0.code, "host_surface_forbidden");
+        for command in ["person_model_ticket_mint", "person_model_title_complete"] {
+            for scope in ["service", "owner", "device", "person-brain"] {
+                let (status, body) = super::super::dispatch(
+                    command,
+                    serde_json::json!({}),
+                    &state,
+                    &host,
+                    "caller",
+                    Some("pb_person"),
+                    Some(scope),
+                    cognia_companion::remote_execution::ExecutionPlane::LoopbackPlaintext,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                assert_eq!(body.0.code, "host_surface_forbidden");
+            }
         }
     }
 

@@ -1707,13 +1707,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("COGNIA_LOCAL_ACCOUNT_ID").ok(),
     )
     .unwrap_or_else(|| HEADLESS_LOCAL_ACCOUNT_ID.to_string());
-    if let Err(error) =
+    let operator =
         cognia_companion::host_identity::bind_local_account_from_operator(&local_account_id)
-    {
-        // Fatal: continuing would silently serve a different tenant than the
-        // operator named, which is exactly the confusion this replaces.
-        return Err(format!("local account binding failed: {error}").into());
-    }
+            .map_err(|error| format!("local account binding failed: {error}"))?;
 
     if let Some(lease) = &_tenant_lease {
         if let Some(owner) = lease.ownership() {
@@ -1741,16 +1737,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         CliCommand::Persons { command, port } => {
-            run_persons(command, running_server_port(port)).await
+            run_persons(command, running_server_port(port), &operator).await
         }
         CliCommand::OrgCredentials { command, port } => {
-            org_admin::credentials(command, running_server_port(port)).await
+            org_admin::credentials(command, running_server_port(port), &operator).await
         }
         CliCommand::OrgUsage { command, port } => {
-            org_admin::org_usage(command, running_server_port(port)).await
+            org_admin::org_usage(command, running_server_port(port), &operator).await
         }
         CliCommand::OrgAgents { command, port } => {
-            org_admin::agents(command, running_server_port(port)).await
+            org_admin::agents(command, running_server_port(port), &operator).await
         }
         CliCommand::Pair {
             device_name,
@@ -2614,10 +2610,12 @@ enum RunningPair {
     Failed(String),
 }
 
-async fn run_persons(command: PersonsCommand, port: u16) -> Result<(), Box<dyn std::error::Error>> {
-    let signing_secret = secret::load_or_generate()?;
-    let tenant = cognia_companion::host_identity::current_tenant_or_unbound();
-    let (token, _) = cognia_companion::jwt::issue_service_jwt(&signing_secret, &tenant)?;
+async fn run_persons(
+    command: PersonsCommand,
+    port: u16,
+    operator: &cognia_companion::host_identity::HostTenantContext,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let token = org_admin::operator_token(operator, &secret::load_or_generate()?)?;
     // Match pairing's authenticated loopback client: the signing secret
     // establishes Host identity; bypass the deployment's public proxy.
     let client = reqwest::Client::builder()

@@ -657,7 +657,7 @@ const HOST_CATEGORIES = [
     description: "Plugins, skills, MCP servers, provider catalogs, the gateway plane, and diagnostics.",
     skill: "cognia-host-extensions",
     // `person_model_ticket_mint` (P6c) is a person brain's own gateway ticket.
-    pattern: /^(plugin_(?!media_)|discovery_|skill_|skills_|mcp_|provider_|gateway_|person_model_ticket_mint$|person_agent_lease_prepare$|person_agent_policy_get$|person_agent_usage_get$)/,
+    pattern: /^(plugin_(?!media_)|discovery_|skill_|skills_|mcp_|provider_|gateway_|person_model_(ticket_mint|title_complete)$|person_agent_lease_prepare$|person_agent_policy_get$|person_agent_usage_get$)/,
   },
   {
     id: "knowledge",
@@ -1469,7 +1469,9 @@ function genericRpcPath(command, audience, argumentSchemas = new Map()) {
       description:
         audience === "public"
           ? `Device-reachable ${command.operation} command. Risk: ${command.risk}; approval: ${command.approval}.`
-          : `Loopback service-token command. Target: ${command.target}; risk: ${command.risk}.`,
+          : command.name === "person_model_title_complete"
+            ? "Only a verified person brain can request a title for its own bound session."
+            : `Loopback service-token command. Target: ${command.target}; risk: ${command.risk}.`,
       "x-cognia-request-schema-source": requestSchemaSource,
       ...(requiresIdempotency
         ? { parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }] }

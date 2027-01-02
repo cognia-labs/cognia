@@ -183,11 +183,89 @@ pub struct ServerHandle {
     /// The bind-time config this listener was spawned with. Compared against
     /// the persisted config to report edits that still need a restart.
     pub bind_time: BindTimeConfig,
-    /// The live server's state, so out-of-band callers (the settings
-    /// self-check, via Tauri IPC) probe through the SAME rotation cursors,
-    /// cooldown map and in-flight tally the serving path uses. Private: the
-    /// only supported access is [`ServerHandle::probe_handle`].
+    /// The live state shared by upstream probes and in-process member titles.
     state: AppState,
+}
+
+impl crate::GatewayState {
+    /// The isolated person brain cannot reach Host loopback. Run its title
+    /// through the live listener's full ticket, privacy and usage middleware.
+    pub async fn complete_member_title(
+        &self,
+        generation: u64,
+        secret: &str,
+        model: &str,
+        prompt: &str,
+        system: &str,
+    ) -> Option<String> {
+        let server = self.inner.lock().server.clone()?;
+        if self.account.read().generation != generation {
+            return None;
+        }
+        self.tickets
+            .validate(secret, chrono::Utc::now().timestamp_millis())
+            .ok()?
+            .member?;
+        let title = dispatch_member_title(
+            app_router(server.state),
+            server.bound_port,
+            secret,
+            model,
+            prompt,
+            system,
+        )
+        .await?;
+        (self.account.read().generation == generation).then_some(title)
+    }
+}
+
+async fn dispatch_member_title(
+    router: Router,
+    port: u16,
+    secret: &str,
+    model: &str,
+    prompt: &str,
+    system: &str,
+) -> Option<String> {
+    use axum::http::{header, Request};
+    use tower::ServiceExt;
+
+    let mut messages = Vec::with_capacity(2);
+    if !system.is_empty() {
+        messages.push(json!({"role":"system","content":system}));
+    }
+    messages.push(json!({"role":"user","content":prompt}));
+    let body = json!({
+        "model": model, "messages": messages, "stream": false,
+        "max_tokens": 2048, "temperature": 0.3
+    });
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {secret}")).ok()?;
+    bearer.set_sensitive(true);
+    let request = Request::post("/v1/chat/completions")
+        .header(header::HOST, local.to_string())
+        .header(header::AUTHORIZATION, bearer)
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(ConnectInfo(GatewayConnection {
+            remote: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            local: Some(local),
+        }))
+        .body(Body::from(body.to_string()))
+        .ok()?;
+    tokio::time::timeout(Duration::from_secs(30), async move {
+        let response = router.oneshot(request).await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = axum::body::to_bytes(response.into_body(), 256 * 1024)
+            .await
+            .ok()?;
+        let result: Value = serde_json::from_slice(&body).ok()?;
+        let text = result["choices"][0]["message"]["content"].as_str()?;
+        (!text.trim().is_empty() && text.chars().count() <= 16_384).then(|| text.to_owned())
+    })
+    .await
+    .ok()?
 }
 
 impl ServerHandle {
@@ -7976,6 +8054,65 @@ fn emit_request_log_synthesized_ctx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn person_title_sends_one_non_streaming_completion_through_the_local_router() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|headers: HeaderMap, ConnectInfo(peer): ConnectInfo<GatewayConnection>, Json(body): Json<Value>| async move {
+                assert_eq!(headers["authorization"], "Bearer scoped");
+                assert_eq!(headers["host"], "127.0.0.1:1234");
+                assert!(peer.remote.ip().is_loopback());
+                assert_eq!(peer.local.unwrap().port(), 1234);
+                assert_eq!(body, json!({
+                    "model":"model",
+                    "stream":false,
+                    "max_tokens":2048,
+                    "temperature":0.3,
+                    "messages":[{"role":"system","content":"title only"},{"role":"user","content":"notes"}]
+                }));
+                Json(json!({"choices":[{"message":{"content":"New title"}}],"private":"unused"}))
+            }),
+        );
+        assert_eq!(
+            dispatch_member_title(app, 1234, "scoped", "model", "notes", "title only")
+                .await
+                .as_deref(),
+            Some("New title"),
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn person_title_discards_refusals_malformed_large_and_stalled_replies() {
+        for (status, body) in [
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({"choices":[{"message":{"content":"denied"}}]}),
+            ),
+            (StatusCode::OK, json!({"error":{"detail":"private"}})),
+            (
+                StatusCode::OK,
+                json!({"choices":[{"message":{"content":"   "}}]}),
+            ),
+            (
+                StatusCode::OK,
+                json!({"choices":[{"message":{"content":"x".repeat(16385)}}]}),
+            ),
+            (
+                StatusCode::OK,
+                json!({"choices":[{"message":{"content":"title"}}],"extra":"x".repeat(262144)}),
+            ),
+        ] {
+            let router = Router::new().fallback(move || async move { (status, Json(body)) });
+            assert!(dispatch_member_title(router, 1234, "scoped", "m", "p", "")
+                .await
+                .is_none());
+        }
+        let stalled = Router::new().fallback(std::future::pending::<StatusCode>);
+        assert!(dispatch_member_title(stalled, 1234, "scoped", "m", "p", "")
+            .await
+            .is_none());
+    }
 
     #[test]
     fn p6b_member_streams_request_usage_without_changing_legacy_requests() {

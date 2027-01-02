@@ -180,6 +180,7 @@ mod tests {
         ("person_agent_policy_get", OutputShape::Declared(RootType::Object)),
         ("person_agent_usage_get", OutputShape::Declared(RootType::Object)),
         ("person_model_ticket_mint", OutputShape::Declared(RootType::Object)),
+        ("person_model_title_complete", OutputShape::Declared(RootType::Object)),
         ("agent_session_api", OutputShape::Scalar(ScalarShape::Null)),
         ("claude_plugin_tool_response", OutputShape::Scalar(ScalarShape::Null)),
         ("claude_tool_result_decision", OutputShape::Scalar(ScalarShape::Null)),

@@ -542,7 +542,7 @@ test("the web image activates bounded CI static generation inside its build cont
   const config = readFileSync(new URL("../../next.config.ts", import.meta.url), "utf8")
   assert.match(
     config,
-    /process\.env\.CI === "true" \? \{ cpus: 1, staticGenerationMaxConcurrency: 1 \}/
+    /process\.env\.CI === "true" \|\| \(isProd && process\.env\.NEXT_PUBLIC_E2E === "1"\)\s*\? \{ cpus: 1, staticGenerationMaxConcurrency: 1 \}/
   )
 })
 
@@ -795,6 +795,7 @@ function composeConfig(project, overlays, env, profiles = []) {
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
+        COMPOSE_DISABLE_ENV_FILE: "1",
         COGNIA_COMPOSE_DIR: "/tmp/compose-render",
         COGNIA_ENVIRONMENT_BASELINE_HOST_FILE: "/tmp/baseline.json",
         COGNIA_PUBLIC_URL: "https://server.invalid",
@@ -834,10 +835,71 @@ test(
       COLLAB_MULTI_TENANT_HOST_CREDENTIALS: '[{"orgId":"org_a","hostId":"a"}]',
       COLLAB_EXECUTION_LIMITS: '{"org_a":{"maxRuns":2}}',
     }
-    const result = composeConfig("audit-a", ["docker-compose.web-headless-e2e.yml"], env)
+    const result = composeConfig("audit-a", ["docker-compose.web-headless-e2e.yml"], {
+      ...env,
+      COGNIA_WEB_ORIGIN: "https://cognia.localhost:9443",
+      COGNIA_OIDC_MEMBER_COLLAB_SERVICE_CREDENTIAL: "fixture-member",
+      COGNIA_OIDC_OWNER_COLLAB_SERVICE_CREDENTIAL: "fixture-owner",
+      COGNIA_CLOUD_COLLAB_SERVICE_CREDENTIAL: "fixture-cloud",
+    })
     assert.equal(result.status, 0, result.stderr)
-    const collab = JSON.parse(result.stdout).services["collab-server"]
+    const { services } = JSON.parse(result.stdout)
+    const collab = services["collab-server"]
     for (const [key, value] of Object.entries(env)) assert.equal(collab.environment[key], value)
+    assert.equal(collab.environment.COLLAB_LOGTO_ENDPOINT, "http://oidc-fixture:4020")
+    assert.equal(collab.environment.COLLAB_LOGTO_M2M_CLIENT_ID, "fixture-collab")
+    assert.equal(collab.environment.COLLAB_ALLOWED_ORIGINS, "https://cognia.localhost:9443")
+    assert.equal(
+      services["oidc-fixture"].environment.ALLOWED_ORIGIN,
+      "https://cognia.localhost:9443"
+    )
+    const issuer = "http://oidc-fixture.localhost:4020/oidc"
+    assert.equal(services["oidc-fixture"].environment.ISSUER, issuer)
+    assert.ok(services["oidc-fixture"].networks.default.aliases.includes("oidc-fixture.localhost"))
+    assert.equal(collab.environment.COLLAB_OIDC_ISSUER, issuer)
+    assert.equal(services["cognia-server-cloud"].environment.COGNIA_LOGTO_ISSUER, issuer)
+    assert.ok(collab.environment.COLLAB_LOGTO_M2M_CLIENT_SECRET)
+    for (const [role, port, scopes] of [
+      ["member", 27892, "brain:rpc"],
+      ["owner", 27893, "brain:rpc,brain:admin"],
+    ]) {
+      const host = services[`cognia-server-oidc-${role}`]
+      assert.equal(host.depends_on["collab-server"]?.condition, "service_healthy")
+      const config = host.environment
+      assert.equal(config.COGNIA_DEPLOYMENT_MODE, "multi-tenant")
+      assert.equal(config.COGNIA_DEPLOYMENT_ID, `audit-a-${role}`)
+      assert.equal(config.COGNIA_HOST_PUBLIC_KEY, `ed25519:web-headless-${role}`)
+      assert.equal(config.COGNIA_COLLAB_ORG_ID, `org_e2e-${role}`)
+      assert.equal(config.COGNIA_COLLAB_SERVICE_CREDENTIAL, `fixture-${role}`)
+      assert.equal(config.COGNIA_COLLAB_URL, "http://collab-server:8080")
+      assert.equal(config.COGNIA_ORG_DATA_ENABLED, "true")
+      assert.equal(config.COGNIA_EXECUTION, "disabled")
+      assert.equal(config.COGNIA_LOGTO_ISSUER, collab.environment.COLLAB_OIDC_ISSUER)
+      assert.equal(config.COGNIA_LOGTO_ISSUER, issuer)
+      assert.equal(config.COGNIA_LOGTO_WEB_CLIENT_ID, `web-headless-${role}`)
+      assert.equal(config.COGNIA_LOGTO_NATIVE_CLIENT_ID, `native-headless-${role}`)
+      assert.equal(config.COGNIA_LOGTO_REQUIRED_SCOPES, scopes)
+      assert.equal(config.COGNIA_PUBLIC_URL, `https://${role}.cognia.localhost:${port}`)
+      assert.equal(config.COGNIA_WEB_ORIGIN, "https://cognia.localhost:9443")
+    }
+    assert.equal(
+      services["cognia-server-cloud"].environment.COGNIA_COLLAB_SERVICE_CREDENTIAL,
+      "fixture-cloud"
+    )
+    for (const [name, published, target] of [
+      ["anthropic-fixture", 4010, 4010],
+      ["oidc-fixture", 4020, 4020],
+      ["cognia-server-secondary", 27891, 27890],
+      ["cognia-server-oidc-member", 27892, 27890],
+      ["cognia-server-oidc-owner", 27893, 27890],
+      ["cognia-server-cloud", 27894, 27890],
+    ]) {
+      const { ports } = services[name]
+      assert.equal(ports?.length, 1, name)
+      assert.equal(ports[0].host_ip, "127.0.0.1", name)
+      assert.equal(Number(ports[0].published), published, name)
+      assert.equal(ports[0].target, target, name)
+    }
   }
 )
 

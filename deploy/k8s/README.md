@@ -42,6 +42,11 @@ COGNIA_SMOKE_EXEC="kubectl -n cognia-kind exec -i cognia-server-0 --" \
   `publicSignalingUrl` from `publicUrl` as
   `wss://<public-host>/signaling`. The base Ingress sends that path to the
   `signaling:7892` Service before the `/` fallback to `cognia-server`.
+  The same prefix routes `/signaling/healthz`. Keep one replica and the
+  Recreate strategy because membership and usage are process-local. The
+  ingress must overwrite X-Forwarded-For, X-Forwarded-Host and
+  X-Forwarded-Proto. Keep the Service private. The optional
+  `signalingMaxConnPerIp` ConfigMap entry sets the per-source limit (50 by default).
 - **Sandboxed runtime**. Install runsc and `cluster/runtimeclass-gvisor.yaml`
   on the execution pool. Label isolated nodes `cognia.dev/plane=execution`.
   The runner uses an explicit RuntimeClass and separate pull credentials.

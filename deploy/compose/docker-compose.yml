@@ -37,8 +37,10 @@ services:
     environment:
       PORT: "7892"
       SIGNALING_ALLOWED_ORIGINS: ${SIGNALING_ALLOWED_ORIGINS:-}
+      SIGNALING_TRUST_PROXY_HEADERS: xff
+      SIGNALING_MAX_CONN_PER_IP: ${SIGNALING_MAX_CONN_PER_IP:-50}
     ports:
-      - "${COGNIA_BIND_ADDRESS:-0.0.0.0}:${SIGNALING_PORT:-7892}:7892"
+      - "127.0.0.1:${SIGNALING_PORT:-7892}:7892"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:7892/healthz"]
       interval: 30s

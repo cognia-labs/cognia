@@ -81,6 +81,7 @@ tauri = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 cognia-companion = { path = "../cognia-companion", features = ["test-support"] }
+cognia-gateway = { path = "../cognia-gateway", features = ["test-support"] }
 cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }
 tempfile.workspace = true
 

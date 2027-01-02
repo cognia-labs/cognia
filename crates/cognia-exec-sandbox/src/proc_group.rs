@@ -1069,7 +1069,6 @@ mod tests {
     #[tokio::test]
     async fn apply_close_inherited_fds_closes_non_cloexec_parent_descriptors_in_child() {
         use std::os::unix::io::AsRawFd;
-        use std::process::Stdio;
 
         let temp = tempfile::NamedTempFile::new().expect("temp file");
         let fd = temp.as_file().as_raw_fd();
@@ -1081,14 +1080,14 @@ mod tests {
             0
         );
 
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(format!("if exec <&{fd} 2>/dev/null; then echo OPEN; else echo CLOSED; fi"))
-            .stdout(Stdio::piped());
+        let mut cmd = Command::new("test");
+        cmd.arg("-e").arg(format!("/dev/fd/{fd}"));
+        let inherited = cmd.status().await.expect("check inheritable descriptor");
         apply_close_inherited_fds(&mut cmd);
-        let output = cmd.output().await.expect("run child");
+        let sealed = cmd.status().await.expect("check sealed descriptor");
         // Restore FD_CLOEXEC on parent fd before drop.
         let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, orig | libc::FD_CLOEXEC) };
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "CLOSED");
+        assert!(inherited.success());
+        assert_eq!(sealed.code(), Some(1));
     }
 }

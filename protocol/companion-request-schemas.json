@@ -21341,6 +21341,15 @@
             "minLength": 1
           }
         },
+        "ephemeralSkillIds": {
+          "type": "array",
+          "description": "Skills selected for this user turn only. The host resolves the IDs against the room's available skills.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
         "templateRun": {
           "type": "object",
           "description": "Template provenance for the persisted user turn; never an authority or sender identity.",

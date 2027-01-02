@@ -72166,6 +72166,77 @@
       "outputTyped": true
     },
     {
+      "name": "person_model_title_complete",
+      "category": "extensions",
+      "resource": "person",
+      "target": "service",
+      "operation": "side-effect",
+      "capability": "service.internal",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "person_model_title_complete (service.internal)",
+      "description": "Only a verified person brain can request a title for its own bound session.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S"
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S"
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "\\S"
+          },
+          "system": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "sessionId",
+          "provider",
+          "model",
+          "prompt"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "pattern": "\\S"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "pet_dnd_set",
       "category": "sessions",
       "resource": "pet",
@@ -86958,6 +87029,15 @@
               "minLength": 1
             }
           },
+          "ephemeralSkillIds": {
+            "type": "array",
+            "description": "Skills selected for this user turn only. The host resolves the IDs against the room's available skills.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
           "templateRun": {
             "type": "object",
             "description": "Template provenance for the persisted user turn; never an authority or sender identity.",
@@ -87091,7 +87171,17 @@
         "properties": {
           "accepted": {
             "type": "boolean",
-            "description": "The host accepted the turn and runs it detached; the outcome arrives as member sub-session events."
+            "description": "The host accepted the turn. A detached reply arrives as member sub-session events."
+          },
+          "replyExpected": {
+            "type": "boolean",
+            "description": "False when the host stored the turn without starting a member."
+          },
+          "settlementId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Opaque receipt matched to a room://turn-settled event if the detached turn finishes before any member event."
           },
           "notResent": {
             "type": "array",
@@ -139037,6 +139127,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "da15c016f334bc28ebd0170a1bbe831b1db94e73bf6ade06ca008051a56df260",
-  "executionHash": "719ca3081129557c7948b52a7acbf657fb1b07617bafdf4182c86db272b01dc5"
+  "catalogHash": "0a45680b203447e838f94d002aaa3176413813c6fbd728c948d37c55cd46df69",
+  "executionHash": "3a56f509c7f8f84cbb101f2e8620a7f3e40e220c729cb9853babe54799f23fd1"
 }

@@ -992,13 +992,19 @@ async fn execute_host_semantic_request(
         .or_else(|| request.idempotency_key.clone())
         .expect("validated UUID key");
     let request_hash = request_hash.to_owned();
-    on_ledger(store, move |ledger| {
+    let first_claim = on_ledger(store, move |ledger| {
         ledger.bind_host_semantic_request(&tenant_id, &device_id, &retry_key, &request_hash, now)
     })
     .await
     .map_err(|error| map_store_error(&request.request_id, error))?;
-    // Always redispatch: current approval/source checks and evidence deletion
-    // fences belong to the Host. Neither successes nor failures enter receipts.
+    // A title may already have been billed when the first response was lost.
+    if !first_claim && request.command == "person_model_title_complete" {
+        return Err(map_store_error(
+            &request.request_id,
+            SecurityStoreError::ReceiptUnavailable,
+        ));
+    }
+    // Other Host domains recheck approvals, source access and deletion fences on retry.
     let result = dispatch.await?;
     validate_contract_value(
         &request.request_id,
@@ -2237,6 +2243,43 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(conflict.status_code(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn member_title_retries_never_bill_twice_or_replay_private_text() {
+        let store = SecurityStore::in_memory().unwrap();
+        let mut request = execution_request("person-brain", None);
+        request.command = "person_model_title_complete".into();
+        request.idempotency_key = Some(Uuid::new_v4().to_string());
+        let calls = std::cell::Cell::new(0);
+        let infer = || async {
+            calls.set(calls.get() + 1);
+            tokio::task::yield_now().await;
+            Ok(json!({"text":"A private title"}))
+        };
+        let (first, concurrent) = tokio::join!(
+            execute_host_semantic_request(&store, &request, "same", 100, infer()),
+            execute_host_semantic_request(&store, &request, "same", 100, infer()),
+        );
+        // The claims are written on other threads, so either may come first.
+        let (first, concurrent) = if first.is_ok() { (first, concurrent) } else { (concurrent, first) };
+        assert!(
+            matches!(first, Ok(ExecutionOutcome::Completed { result, .. })
+            if result == json!({"text":"A private title"}))
+        );
+        let retry = execute_host_semantic_request(&store, &request, "same", 101, infer()).await;
+        assert_eq!(calls.get(), 1);
+        for duplicate in [concurrent, retry] {
+            let error = duplicate.unwrap_err();
+            assert_eq!(error.status_code(), StatusCode::GONE);
+            assert_eq!(error.code, "receipt_unavailable");
+            assert!(!error.retryable);
+        }
+        let conflict = execute_host_semantic_request(&store, &request, "other", 102, infer())
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.status_code(), StatusCode::CONFLICT);
+        assert_eq!(calls.get(), 1);
     }
 
     #[tokio::test]

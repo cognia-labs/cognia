@@ -23,7 +23,7 @@
 //! single-instance lock (`/tmp/<identifier>_si.sock`) away from a running
 //! Cognia and from other sandboxes.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The launcher's request: the absolute sandbox home directory.
@@ -95,6 +95,13 @@ pub fn active_home() -> Option<PathBuf> {
         .map(|plan| plan.home)
 }
 
+/// Interactive debug sessions keep the normal desktop even with a private home.
+pub fn background_smoke(agent_debug: bool, read: impl Fn(&str) -> Option<OsString>) -> bool {
+    agent_debug
+        && read("COGNIA_AGENT_DEBUG_BACKGROUND").as_deref() == Some(OsStr::new("1"))
+        && matches!(sandbox_plan(read(SANDBOX_ENV)), Ok(Some(_)))
+}
+
 /// Apply the sandbox requested through [`SANDBOX_ENV`] to this process.
 ///
 /// Call it before any thread starts and before anything resolves a path:
@@ -142,6 +149,24 @@ mod tests {
     fn no_request_means_no_sandbox() {
         assert_eq!(sandbox_plan(None), Ok(None));
         assert_eq!(sandbox_plan(Some(OsString::new())), Ok(None));
+    }
+
+    #[test]
+    fn only_explicit_agent_smoke_in_an_isolated_home_can_hide_the_app() {
+        let home = std::env::temp_dir().join("desktop-smoke").into_os_string();
+        let hidden = |debug, request: Option<&str>, sandbox: Option<OsString>| {
+            background_smoke(debug, |name| match name {
+                "COGNIA_AGENT_DEBUG_BACKGROUND" => request.map(OsString::from),
+                SANDBOX_ENV => sandbox.clone(),
+                _ => unreachable!(),
+            })
+        };
+        assert!(hidden(true, Some("1"), Some(home.clone())));
+        assert!(!hidden(false, Some("1"), Some(home.clone())));
+        assert!(!hidden(true, None, Some(home.clone())));
+        assert!(!hidden(true, Some("0"), Some(home)));
+        assert!(!hidden(true, Some("1"), None));
+        assert!(!hidden(true, Some("1"), Some("relative".into())));
     }
 
     #[test]

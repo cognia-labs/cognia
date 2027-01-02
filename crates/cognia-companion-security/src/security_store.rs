@@ -2698,9 +2698,8 @@ impl SecurityStore {
         Ok(count)
     }
 
-    /// Reserve only an opaque request hash. The owning Host domain implements
-    /// retries and deletion fences; never retain its private response or create
-    /// an operation whose receipt could bypass that domain on replay.
+    /// Return true only to the first claimant of this key in the retry window.
+    /// The Host owns retries and deletion fences. Only the request hash is stored.
     pub fn bind_host_semantic_request(
         &self,
         tenant_id: &str,
@@ -2708,7 +2707,7 @@ impl SecurityStore {
         idempotency_key: &str,
         request_hash: &str,
         now: i64,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<bool, SecurityStoreError> {
         self.purge_completed_idempotency_records(now)?;
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2741,7 +2740,7 @@ impl SecurityStore {
                 )?;
             }
             tx.commit()?;
-            return Ok(());
+            return Ok(false);
         }
         tx.execute(
             "INSERT INTO idempotency_records
@@ -2758,7 +2757,7 @@ impl SecurityStore {
             ],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Claim `idempotency_key` for one request. `Started` means the caller now
@@ -8830,15 +8829,39 @@ CREATE TABLE devices (
     }
 
     #[test]
+    fn host_semantic_claim_survives_reopen_for_the_retry_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("security.sqlite");
+        let now = unix_time_secs();
+        let claim = |store: &SecurityStore, at| {
+            store
+                .bind_host_semantic_request("tenant", "device", "title", "hash", at)
+                .unwrap()
+        };
+        let first = SecurityStore::open(&db).unwrap();
+        assert!(claim(&first, now));
+        drop(first);
+        let reopened = SecurityStore::open(&db).unwrap();
+        assert!(!claim(&reopened, now + IDEMPOTENCY_RETENTION_SECS));
+        assert!(claim(&reopened, now + IDEMPOTENCY_RETENTION_SECS + 1));
+    }
+
+    #[test]
     fn host_semantic_bindings_reject_conflicts_without_private_receipts_or_operations() {
         let store = SecurityStore::in_memory().unwrap();
-        store.bind_host_semantic_request("tenant", "device", "key", "hash", 100).unwrap();
-        store.bind_host_semantic_request("tenant", "device", "key", "hash", 101).unwrap();
+        assert!(store
+            .bind_host_semantic_request("tenant", "device", "key", "hash", 100)
+            .unwrap());
+        assert!(!store
+            .bind_host_semantic_request("tenant", "device", "key", "hash", 101)
+            .unwrap());
         assert!(matches!(store.bind_host_semantic_request("tenant", "device", "key", "changed", 102),
             Err(SecurityStoreError::IdempotencyConflict)));
         // Independent principals cannot collide; only hashes, never arguments,
         // pixels, verdicts or approval snapshots are retained.
-        store.bind_host_semantic_request("tenant", "other-device", "key", "changed", 102).unwrap();
+        assert!(store
+            .bind_host_semantic_request("tenant", "other-device", "key", "changed", 102)
+            .unwrap());
         let (operation, receipt): (String, Option<String>) = store.conn.lock().query_row(
             "SELECT operation_id, receipt_json FROM idempotency_records WHERE tenant_id = 'tenant' AND device_id = 'device'",
             [], |row| Ok((row.get(0)?, row.get(1)?)),

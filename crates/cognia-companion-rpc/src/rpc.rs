@@ -724,6 +724,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "person_agent_usage_get",     // ADR-0253 §10 own agent ticket's tokens.
     "person_agent_lease_prepare", // P6d partition-owned brokered task.
     "person_model_ticket_mint",   // P6c person-only; service catalog still lists it.
+    "person_model_title_complete",
     "org_model_credential_list",
     "org_model_credential_set",
     "org_model_credential_delete",
@@ -3013,6 +3014,7 @@ fn inject_caller_device_grants(
 const SERVICE_ONLY_COMMANDS: &[&str] = &[
     // P6c internal descriptor; dedicated arm permits only person-brain.
     "person_model_ticket_mint",
+    "person_model_title_complete",
     "person_agent_policy_get",    // P6e member-safe policy read.
     "person_agent_usage_get",     // ADR-0253 §10 own agent ticket's tokens.
     "person_agent_lease_prepare", // P6d person-only task lease.
@@ -4149,15 +4151,8 @@ pub(super) async fn dispatch(
     {
         return Err(crate::person_model::person_forbidden());
     }
-    // The service catalog includes this internal command, but its dedicated
-    // arm owns person-only authority and explicitly refuses service callers.
-    if matches!(
-        name,
-        "person_agent_lease_prepare" | "person_agent_policy_get" | "person_agent_usage_get"
-    ) {
-        return chat::dispatch(name, args, state, host, device_id, tenant_id, scope).await;
-    }
-    if name == "person_model_ticket_mint" {
+    // Person-only arms reject ordinary service callers before operator session claims.
+    if chat::PERSON_ONLY_COMMANDS.contains(&name) {
         return chat::dispatch(name, args, state, host, device_id, tenant_id, scope).await;
     }
     if scope != Some("person-brain") {

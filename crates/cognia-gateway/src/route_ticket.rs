@@ -532,6 +532,18 @@ impl RouteTicketRegistry {
         Ok(())
     }
 
+    /// Reservations can be released. Only settled spend can rule out a new
+    /// turn before the gateway checks and reserves its actual request.
+    pub fn exhausted_member_cap_reset_at(&self, member: &MemberBinding, now_ms: i64) -> Option<i64> {
+        let month = crate::org_usage::month_at(now_ms);
+        let inner = self.inner.lock();
+        if inner.usage_unavailable { return None; }
+        let org = inner.usage.orgs.get(&member.org_id)?;
+        let cap = org.effective_cap(&member.user_id)?;
+        let spent = org.months.get(&month).and_then(|rows| rows.get(&member.user_id)).map_or(0, |row| row.spent);
+        (spent >= cap).then(|| crate::org_usage::reset_at(&month))
+    }
+
     pub fn org_member_usage_get(&self, org: &str, month: &str, people: &[String]) -> Result<serde_json::Value, String> {
         if !crate::org_usage::valid_month(month) { return Err("invalid month".into()); }
         let inner = self.inner.lock();
@@ -1621,6 +1633,33 @@ impl RouteTicketRegistry {
         hit
     }
 
+    /// Drop can run on an async worker. Remove authority immediately and let the
+    /// regular flush persist metadata. An interrupted request can still have a
+    /// hold after standing or credential rotation revoked the same ticket.
+    pub fn person_cancel_temporary_ticket(&self, ticket_id: &str) {
+        let pending = {
+            let mut inner = self.inner.lock();
+            let Some(record) = inner.records.iter_mut().find(|record| {
+                record.ticket.ticket_id == ticket_id && record.ticket.member.is_some()
+            }) else {
+                return;
+            };
+            if !record.ticket.revoked {
+                revoke_record(record);
+                inner.dirty = true;
+            }
+            inner
+                .reservations
+                .values()
+                .filter(|hold| hold.ticket_id == ticket_id)
+                .map(|hold| hold.request_id.clone())
+                .collect::<Vec<_>>()
+        };
+        for request_id in pending {
+            self.end_reservation(&request_id);
+        }
+    }
+
     /// P6c credential rotation revokes only this org's provider deployments.
     /// Clear credentials and secrets even if metadata persistence fails.
     pub fn person_revoke_provider(&self, org: &str, provider: &str) -> usize {
@@ -1883,6 +1922,43 @@ mod tests {
     fn p6b_now(month: &str) -> i64 { crate::org_usage::reset_at(month) - 1000 }
 
     #[test]
+    fn person_title_cancellation_settles_a_revoked_member_once_and_leaves_operator_tickets_alone() {
+        let reg = registry();
+        let now = p6b_now("2026-10");
+        let operator = reg.mint(mint_request(), Some(&snapshot()), now).unwrap();
+        let title = p6b_member_ticket(&reg, now, "usr_title_cancel");
+        reg.validate_and_reserve(
+            &title.secret,
+            now,
+            TicketOperation::Chat,
+            "title-request",
+            17,
+        )
+        .unwrap();
+        reg.note_sent("title-request");
+        for id in ["title-unsent", "title-refused"] {
+            reg.validate_and_reserve(&title.secret, now, TicketOperation::Chat, id, 5)
+                .unwrap();
+        }
+        reg.note_sent("title-refused");
+        reg.note_unused("title-refused");
+        assert_eq!(
+            reg.person_revoke_member("org_p6b_test", Some("usr_title_cancel")),
+            1
+        );
+        reg.person_cancel_temporary_ticket(&title.ticket.ticket_id);
+        reg.person_cancel_temporary_ticket(&title.ticket.ticket_id);
+        reg.person_cancel_temporary_ticket(&operator.ticket.ticket_id);
+        assert!(reg.validate(&operator.secret, now).is_ok());
+        assert!(reg.open_reservations().is_empty());
+        let report = reg
+            .org_member_usage_get("org_p6b_test", "2026-10", &[])
+            .unwrap();
+        assert_eq!(report["members"][0]["spentTokens"], 17);
+        assert_eq!(report["members"][0]["reservedTokens"], 0);
+    }
+
+    #[test]
     fn p6c_member_authority_is_host_only_ephemeral_and_atomic_at_mint() {
         let registry = registry();
         let legacy = registry.mint_owned(mint_request(), Some(&snapshot()), 1, Some("operator".into())).unwrap();
@@ -1942,6 +2018,29 @@ mod tests {
             Some(TicketTokens { input_tokens: 16_510, output_tokens: 120, requests: 2, open_requests: 0 }));
         assert_eq!(reg.ticket_tokens(&id, "pb_other"), None);
         assert_eq!(reg.ticket_tokens("missing", "pb_owner"), None);
+    }
+
+    #[test]
+    fn p6b_admission_only_refuses_a_settled_cap_for_this_member_and_month() {
+        let reg = registry();
+        let now = p6b_now("2026-12");
+        let ticket = p6b_member_ticket(&reg, now, "usr_p6b_one");
+        let member = ticket.ticket.member.as_ref().unwrap();
+        let other = MemberBinding { org_id: member.org_id.clone(), user_id: "usr_p6b_two".into() };
+        reg.org_usage_cap_set(&member.org_id, None, Some(Some(10))).unwrap();
+        reg.validate_and_reserve(&ticket.secret, now, TicketOperation::Chat, "dec", 10).unwrap();
+        assert_eq!(reg.exhausted_member_cap_reset_at(member, now), None);
+        reg.settle_reservation("dec", 10);
+        let reset_at = crate::org_usage::reset_at("2026-12");
+        assert_eq!(reg.exhausted_member_cap_reset_at(member, now), Some(reset_at));
+        assert_eq!(reg.exhausted_member_cap_reset_at(&other, now), None);
+        assert_eq!(reg.exhausted_member_cap_reset_at(member, reset_at), None);
+        reg.org_usage_cap_set(&member.org_id, Some(&member.user_id), Some(None)).unwrap();
+        assert_eq!(reg.exhausted_member_cap_reset_at(member, now), None);
+        reg.org_usage_cap_set(&member.org_id, Some(&member.user_id), Some(Some(5))).unwrap();
+        assert_eq!(reg.exhausted_member_cap_reset_at(member, now), Some(reset_at));
+        reg.inner.lock().usage_unavailable = true;
+        assert_eq!(reg.exhausted_member_cap_reset_at(member, now), None);
     }
 
     #[test]

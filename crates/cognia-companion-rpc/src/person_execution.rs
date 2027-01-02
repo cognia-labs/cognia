@@ -1014,21 +1014,19 @@ mod tests {
         // The deployment mode below also decides whether a bound account counts,
         // which tests holding only the store lock rely on.
         let _security = cognia_companion::security_store::test_guard();
-        struct RestoreMode(Option<std::ffi::OsString>);
-        impl Drop for RestoreMode {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => unsafe { std::env::set_var("COGNIA_DEPLOYMENT_MODE", value) },
-                    None => unsafe { std::env::remove_var("COGNIA_DEPLOYMENT_MODE") },
-                }
+        struct RestoreVariable(&'static str, Option<std::ffi::OsString>);
+        impl RestoreVariable {
+            fn set(key: &'static str, value: &str) -> Self {
+                let guard = Self(key, std::env::var_os(key));
+                unsafe { std::env::set_var(key, value) };
+                guard
             }
         }
-        struct RestoreExecution(Option<std::ffi::OsString>);
-        impl Drop for RestoreExecution {
+        impl Drop for RestoreVariable {
             fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => unsafe { std::env::set_var("COGNIA_EXECUTION", value) },
-                    None => unsafe { std::env::remove_var("COGNIA_EXECUTION") },
+                match self.1.take() {
+                    Some(value) => unsafe { std::env::set_var(self.0, value) },
+                    None => unsafe { std::env::remove_var(self.0) },
                 }
             }
         }
@@ -1041,16 +1039,12 @@ mod tests {
                 }
             }
         }
-        let _execution = RestoreExecution(std::env::var_os("COGNIA_EXECUTION"));
-        unsafe {
-            std::env::set_var("COGNIA_EXECUTION", "enabled");
-        }
+        let _execution = RestoreVariable::set("COGNIA_EXECUTION", "enabled");
         let _pool = RestorePool(cognia_companion::environment_pool::installed());
         cognia_companion::environment_pool::uninstall();
-        let _mode = RestoreMode(std::env::var_os("COGNIA_DEPLOYMENT_MODE"));
-        unsafe {
-            std::env::set_var("COGNIA_DEPLOYMENT_MODE", "multi-tenant");
-        }
+        let _mode = RestoreVariable::set("COGNIA_DEPLOYMENT_MODE", "multi-tenant");
+        const PERSONAL: &str = "COGNIA_ORG_PERSONAL_EXECUTION_ENABLED";
+        let _disabled = RestoreVariable::set(PERSONAL, "false");
         let person = PersonPartition::new("org_p6e_policy".into(), "usr_p6e_policy".into());
         let (_fleet, _) = Installed::new(vec![person.clone()]);
         let standing = person_standing_test_support::Installed::new(&person.org_id);
@@ -1089,18 +1083,23 @@ mod tests {
             !host.gateway.status().running,
             "member telemetry authority does not require a listener"
         );
-        let error = scope(
-            Some(person.clone()),
-            person_agent_lease_prepare(
-                json!({"runtimeId":"pi","provider":"provider","model":"model"}),
-                Some("person-brain"),
-                Some(&person.local_account_id),
-                &state,
-                &host,
-            ),
-        )
-        .await
-        .unwrap_err();
+        let mint = || {
+            scope(
+                Some(person.clone()),
+                person_agent_lease_prepare(
+                    json!({"runtimeId":"pi","provider":"provider","model":"model"}),
+                    Some("person-brain"),
+                    Some(&person.local_account_id),
+                    &state,
+                    &host,
+                ),
+            )
+        };
+        let disabled = mint().await.unwrap_err();
+        assert_eq!(disabled.0, StatusCode::FORBIDDEN);
+        assert_eq!(disabled.1.code, "host_surface_forbidden");
+        let _enabled = RestoreVariable::set(PERSONAL, "true");
+        let error = mint().await.unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(error.1.code, "execution_isolation_unavailable");
         let mut pool = cognia_companion::environment_pool::person_pool_test_support(vec![
@@ -1117,18 +1116,7 @@ mod tests {
             ),
         );
         cognia_companion::environment_pool::install(pool);
-        let error = scope(
-            Some(person.clone()),
-            person_agent_lease_prepare(
-                json!({"runtimeId":"pi","provider":"provider","model":"model"}),
-                Some("person-brain"),
-                Some(&person.local_account_id),
-                &state,
-                &host,
-            ),
-        )
-        .await
-        .unwrap_err();
+        let error = mint().await.unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(error.1.code, "execution_isolation_unavailable");
         let mut config =
@@ -1145,11 +1133,14 @@ mod tests {
         .unwrap();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(error.1.code, "execution_isolation_unavailable");
-        cognia_companion::environment_pool::install(
-            cognia_companion::environment_pool::person_pool_test_support(vec![
-                cognia_environment::spec::IsolationTier::Gvisor,
-            ]),
-        );
+        let local_pool = cognia_companion::environment_pool::person_pool_test_support(vec![
+            cognia_environment::spec::IsolationTier::Gvisor,
+        ]);
+        use cognia_sandbox_pool::admission::SandboxAdmission;
+        let tiers = local_pool.status.available_tiers().await.unwrap();
+        let spec = cognia_companion::environment_pool::person_environment_spec(&local_pool.admission).unwrap();
+        local_pool.admission.recheck(&spec, &tiers).unwrap();
+        cognia_companion::environment_pool::install(local_pool);
         let view = scope(
             Some(person.clone()),
             person_agent_policy_get(
@@ -1161,7 +1152,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(view["execution"], "sandboxed");
+        // A local pool alone supplies neither a live standing monitor nor an isolation proof.
+        assert_eq!(view["execution"], "none");
+        let error = mint().await.unwrap_err();
+        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.1.code, "execution_isolation_unavailable");
         // The member's own month rides along (null without a usage ledger).
         assert!(view
             .get("usage")
@@ -1197,18 +1192,7 @@ mod tests {
             .0,
             StatusCode::FORBIDDEN
         );
-        let error = scope(
-            Some(person.clone()),
-            person_agent_lease_prepare(
-                json!({"runtimeId":"pi","provider":"provider","model":"model"}),
-                Some("person-brain"),
-                Some(&person.local_account_id),
-                &state,
-                &host,
-            ),
-        )
-        .await
-        .unwrap_err();
+        let error = mint().await.unwrap_err();
         assert_eq!(error.1.code, "host_surface_forbidden");
     }
 

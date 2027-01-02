@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, sync::{Arc, atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering}}, time::Duration};
 use cognia_companion::{person_partition::{PersonPartition, PersonBrainAuthority, PersonBrainFleet, PersonBrainStatus, PersonReceiptScope, PersonRequest, PhysicalPartitionKey, validate_backup_restore}, ws_bridge, SharedState};
 use tokio::{sync::{watch, Mutex}, task::JoinHandle};
+use cognia_companion::workspace_access::{CollabServiceConfig, PartitionPurgePhase, PartitionPurgeState, WorkspaceAccessError};
 use crate::brain::{BrainConfig, BrainSupervisor};
 
 const METADATA_SERVICE: &str = "com.cognia.person-brains";
@@ -21,9 +22,8 @@ struct Metadata {
     #[serde(default = "default_epoch")] membership_epoch: u64,
     #[serde(default = "default_epoch")] numeric_generation: u64,
     #[serde(default)] revoked_generations: Vec<u64>,
-    /// ADR-0253 §6: set before a purge removes anything, cleared only by the
-    /// purge's last step. A Host that restarts mid-purge resumes it at boot,
-    /// and nothing starts the person meanwhile.
+    /// ADR-0253 §6: persist intent before admission. A confirmed refusal,
+    /// offboarding quarantine, or completed purge releases the marker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] purging: bool,
 }
 fn metadata_for(person: &PersonPartition, service: &str) -> Result<Option<Metadata>, &'static str> {
@@ -115,11 +115,34 @@ async fn wait_stopped(stopped: Option<watch::Receiver<bool>>) {
     // A joiner that went away with the runtime has nothing left to wait for.
     if let Some(mut stopped) = stopped { let _ = stopped.wait_for(|done| *done).await; }
 }
-/// Clears a purge's marker however the purge ends, including cancellation,
-/// until the purge has recorded itself durably: from then on only a finished
-/// purge (which removes the entry) lets the person start again.
-struct PurgeMarker { flag: Arc<AtomicBool>, durable: bool }
-impl Drop for PurgeMarker { fn drop(&mut self) { if !self.durable { self.flag.store(false, Ordering::SeqCst); } } }
+struct PurgeMarker {
+    flag: Arc<AtomicBool>,
+    durable: bool,
+    supervisor: Option<Arc<BrainSupervisor>>,
+}
+impl PurgeMarker {
+    fn revoke_child(&mut self) {
+        if let Some(supervisor) = self.supervisor.take() { supervisor.shutdown(); }
+    }
+}
+impl Drop for PurgeMarker {
+    fn drop(&mut self) {
+        if self.durable {
+            // A cancelled Begin may already have committed at the plane.
+            self.revoke_child();
+        } else {
+            self.flag.store(false, Ordering::SeqCst);
+        }
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+enum PurgeAdmission { Recorded, Quarantined }
+fn purge_admission_error(error: WorkspaceAccessError) -> &'static str {
+    match error {
+        WorkspaceAccessError::Upstream { status: 409 } => "person_brain_busy",
+        _ => "host_authority_unavailable",
+    }
+}
 /// Keep purge excluded from key creation through installation in the fleet.
 struct PreparedPerson {
     _lock: tokio::sync::OwnedMutexGuard<()>,
@@ -139,9 +162,8 @@ pub struct Fleet {
     people: parking_lot::RwLock<BTreeMap<String, PersonPartition>>,
     active_accounts: parking_lot::RwLock<BTreeMap<String, Arc<PersonBrainAuthority>>>,
     data_scopes: parking_lot::RwLock<BTreeMap<String, PersonReceiptScope>>,
-    /// People whose purge a previous run of the Host recorded but did not
-    /// finish; [`Fleet::resume_interrupted_purges`] takes them once.
-    interrupted_purges: parking_lot::Mutex<Vec<PersonPartition>>,
+    /// An interrupted purge can resume only for the recorded physical generation.
+    interrupted_purges: parking_lot::Mutex<Vec<PhysicalPartitionKey>>,
     idle: Duration,
     maximum: usize,
     stopping: AtomicBool,
@@ -246,7 +268,7 @@ impl Fleet {
                     let entry = Self::entry(person.clone(), last);
                     if metadata.purging {
                         entry.purging.store(true, Ordering::SeqCst);
-                        interrupted_purges.push(person);
+                        interrupted_purges.push(physical_key);
                     }
                     entries.insert(account, entry);
                 }
@@ -274,18 +296,18 @@ impl Fleet {
             }
         })
     }
-    /// Finish the purges a previous run of the Host recorded but did not
-    /// complete (ADR-0253 §6). Each runs on its own task; one that fails again
-    /// stays recorded, keeps its person from starting, and is retried at the
-    /// next boot or by the operator.
+    /// Resolve each recorded intent independently (ADR-0253 §6). A generation
+    /// retired before admission enters quarantine. An unconfirmed intent still
+    /// blocks startup until the next boot or operator retry.
     pub fn resume_interrupted_purges(self: &Arc<Self>) {
-        let people = std::mem::take(&mut *self.interrupted_purges.lock());
-        for person in people {
+        let pending = std::mem::take(&mut *self.interrupted_purges.lock());
+        for key in pending {
+            let person = PersonPartition::new(key.org_id, key.user_id);
+            let version = (key.membership_epoch, key.data_generation);
             let fleet = Arc::clone(self);
             tokio::spawn(async move {
-                match fleet.purge(&person).await {
-                    Ok(()) => log::info!("resumed person partition purge finished: {}", person.local_account_id),
-                    Err(code) => log::error!("resumed person partition purge failed ({code}): {}", person.local_account_id),
+                if let Err(code) = fleet.purge_generation(&person, Some(version)).await {
+                    log::error!("resumed person partition purge failed ({code}): {}", person.local_account_id);
                 }
             });
         }
@@ -314,6 +336,86 @@ impl Fleet {
         )
     }
 
+    async fn reserve_purge(
+        &self,
+        person: &PersonPartition,
+        check: impl AsyncFnOnce() -> Result<(), &'static str>,
+    ) -> Result<PurgeMarker, &'static str> {
+        let marker = {
+            let mut entries = self.entries.lock().await;
+            if entries.get(&person.local_account_id).is_some_and(|entry|
+                entry.usage.in_flight.load(Ordering::SeqCst) != 0
+                    || (!entry.purging.load(Ordering::SeqCst) && reports_runs(&person.local_account_id, now_ms()))) {
+                return Err("person_brain_busy");
+            }
+            let entry = entries.entry(person.local_account_id.clone()).or_insert_with(|| Self::entry(person.clone(), 0));
+            let durable = entry.purging.swap(true, Ordering::SeqCst);
+            let marker = PurgeMarker { flag: entry.purging.clone(), durable, supervisor: entry.supervisor.clone() };
+            if durable {
+                let stopped = self.stop_entry(entry);
+                drop(entries);
+                wait_stopped(stopped).await;
+                return Ok(marker);
+            }
+            if entry.task.is_none() {
+                return Ok(marker);
+            }
+            marker
+        };
+        // Check can reject a known reservation before we write durable intent.
+        // Begin still decides admission under the plane's standing fence.
+        check().await?;
+        if reports_runs(&person.local_account_id, now_ms()) {
+            return Err("person_brain_busy");
+        }
+        Ok(marker)
+    }
+
+    async fn admit_purge(
+        &self,
+        person: &PersonPartition,
+        marker: &mut PurgeMarker,
+        begin: impl AsyncFnOnce((u64, u64), PartitionPurgePhase) -> Result<PartitionPurgeState, WorkspaceAccessError>,
+    ) -> Result<PurgeAdmission, &'static str> {
+        let mut meta = metadata_for(person, METADATA_SERVICE)?.ok_or("host_data_unpartitioned")?;
+        let version = (meta.membership_epoch, meta.numeric_generation);
+        let fresh = !meta.purging;
+        if fresh {
+            if meta.revoked_generations.contains(&meta.numeric_generation)
+                || metadata_for(person, GENERATION_SERVICE)?
+                    .is_some_and(|past| past.numeric_generation >= meta.numeric_generation)
+            {
+                return Err("host_data_unpartitioned");
+            }
+            // Persist intent before Begin can commit. Keep the generation intact
+            // until admission, so an explicit refusal can restore the same account.
+            meta.purging = true;
+            save_metadata(person, METADATA_SERVICE, &meta)?;
+        }
+        marker.durable = true;
+        let phase = if fresh { PartitionPurgePhase::Begin } else { PartitionPurgePhase::Resume };
+        match begin(version, phase).await {
+            Ok(PartitionPurgeState::Purging | PartitionPurgeState::Purged) => {
+                marker.revoke_child();
+                self.record_purge(person).map(|()| PurgeAdmission::Recorded)
+            }
+            Ok(PartitionPurgeState::Quarantined) if !fresh && !meta.revoked_generations.contains(&meta.numeric_generation) => {
+                self.retain_generation(person, meta)?;
+                marker.durable = false;
+                Ok(PurgeAdmission::Quarantined)
+            }
+            Ok(_) => Err("host_authority_unavailable"),
+            Err(error) => {
+                if fresh && matches!(error, WorkspaceAccessError::Upstream { status: 400 | 401 | 403 | 404 | 409 | 422 }) {
+                    meta.purging = false;
+                    save_metadata(person, METADATA_SERVICE, &meta)?;
+                    marker.durable = false;
+                }
+                Err(purge_admission_error(error))
+            }
+        }
+    }
+
     /// Record the purge durably before anything is removed.
     fn record_purge(&self, person: &PersonPartition) -> Result<(), &'static str> {
         let root = brain_root(&self.template.data_dir, &person.local_account_id)?;
@@ -339,21 +441,35 @@ impl Fleet {
     // One encrypted history record survives deletion of the logical account.
     // A quarantined key is accessible only to the recovery service.
     fn quarantine(&self, person: &PersonPartition) -> Result<(), &'static str> {
-        let Some(mut meta) = metadata_for(person, METADATA_SERVICE)? else { return Ok(()); };
+        let Some(meta) = metadata_for(person, METADATA_SERVICE)? else { return Ok(()); };
         if meta.purging || meta.revoked_generations.contains(&meta.numeric_generation) { return Ok(()); }
+        self.retain_generation(person, meta)
+    }
+
+    fn retain_generation(&self, person: &PersonPartition, mut meta: Metadata) -> Result<(), &'static str> {
+        use cognia_secrets::secret_store::{apply_batch, SecretMutation::{Delete, Set}};
+        if metadata_for(person, GENERATION_SERVICE)?.is_some_and(|past| past.numeric_generation >= meta.numeric_generation) {
+            return Err("host_data_unpartitioned");
+        }
+        let account = &person.local_account_id;
         let id = person.physical_key(meta.membership_epoch, meta.numeric_generation).envelope_key_name();
-        let key = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &person.local_account_id)
+        let key = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, account)
             .map_err(|_| "person_storage_failed")?.ok_or("person_storage_failed")?;
         let state = cognia_companion::person_partition::PartitionLifecycleState::enter_offboarding_quarantine(now_ms());
-        cognia_secrets::secret_store::set(QUARANTINE_SERVICE, &id, &serde_json::json!({"state":state,"key":key}).to_string())
-            .map_err(|_| "person_storage_failed")?;
+        let retained = serde_json::json!({"state":state,"key":key}).to_string();
+        meta.purging = false;
         meta.revoked_generations.push(meta.numeric_generation);
-        save_metadata(person, GENERATION_SERVICE, &meta)?;
-        save_metadata(person, METADATA_SERVICE, &meta)?;
+        let retired = serde_json::to_string(&meta).map_err(|_| "person_storage_failed")?;
+        apply_batch(&[
+            Set { service: QUARANTINE_SERVICE, account: &id, value: &retained },
+            Set { service: GENERATION_SERVICE, account, value: &retired },
+            Set { service: METADATA_SERVICE, account, value: &retired },
+            Delete { service: CONTENT_KEY_SERVICE, account },
+        ]).map_err(|_| "person_storage_failed")?;
         cognia_external_agent::person_workspace::unregister_person_volume(
             &person.local_account_id, meta.membership_epoch, meta.numeric_generation);
         self.data_scopes.write().remove(&person.local_account_id);
-        cognia_secrets::secret_store::delete(CONTENT_KEY_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")
+        Ok(())
     }
 
     fn snapshot(entry: &Entry) -> PersonBrainStatus {
@@ -669,28 +785,62 @@ impl PersonBrainFleet for Fleet {
         Ok(serde_json::json!({ "persons": list }))
     }
     async fn purge(&self, person: &PersonPartition) -> Result<(), &'static str> {
-        let _person_execution = cognia_companion::host_surface_gate::person_execution_lock(&person.local_account_id).lock_owned().await;
-        // The marker, not the fleet lock, keeps this person from starting while
-        // their data goes: the rest of the fleet keeps serving meanwhile.
-        let (marker, stopped) = {
-            let mut entries = self.entries.lock().await;
-            // Ordinary purge refuses active turns, including those outliving their
-            // HTTP request. A previously recorded purge must still finish cleanup.
-            if entries.get(&person.local_account_id).is_some_and(|entry|
-                entry.usage.in_flight.load(Ordering::SeqCst) != 0
-                    || (!entry.purging.load(Ordering::SeqCst) && reports_runs(&person.local_account_id, now_ms()))) {
-                return Err("person_brain_busy");
-            }
-            // Purges of one person are serialized by its execution lock.
-            let entry = entries.entry(person.local_account_id.clone()).or_insert_with(|| Self::entry(person.clone(), 0));
-            entry.purging.store(true, Ordering::SeqCst);
-            (PurgeMarker { flag: entry.purging.clone(), durable: false }, self.stop_entry(entry))
+        self.purge_generation(person, None).await
+    }
+}
+
+impl Fleet {
+    async fn purge_generation(&self, person: &PersonPartition, resume: Option<(u64, u64)>) -> Result<(), &'static str> {
+        use cognia_core::deployment::{deployment_mode, DeploymentMode};
+        let plane = if deployment_mode() == DeploymentMode::MultiTenant {
+            Some(CollabServiceConfig::from_env().ok_or("host_authority_unavailable")?)
+        } else {
+            None
         };
-        let mut marker = marker;
-        let recorded = self.record_purge(person);
-        marker.durable = recorded.is_ok();
-        wait_stopped(stopped).await;
-        let result = match recorded { Ok(()) => self.purge_stopped(person).await, Err(code) => Err(code) };
+        let _person_execution = cognia_companion::host_surface_gate::person_execution_lock(&person.local_account_id).lock_owned().await;
+        if let Some(version) = resume {
+            if !metadata_for(person, METADATA_SERVICE)?.is_some_and(|meta|
+                meta.purging && (meta.membership_epoch, meta.numeric_generation) == version)
+            {
+                return Ok(());
+            }
+        }
+        let mut marker = self.reserve_purge(person, async || {
+            if let Some(config) = &plane {
+                let meta = metadata_for(person, METADATA_SERVICE)?.ok_or("host_data_unpartitioned")?;
+                config.purge_partition(person, (meta.membership_epoch, meta.numeric_generation), PartitionPurgePhase::Check)
+                    .await.map_err(purge_admission_error)?;
+            }
+            Ok(())
+        }).await?;
+        let recorded = if let Some(config) = &plane {
+            self.admit_purge(person, &mut marker, async |version, phase| {
+                config.purge_partition(person, version, phase).await
+            }).await
+        } else {
+            marker.revoke_child();
+            let result = self.record_purge(person).map(|()| PurgeAdmission::Recorded);
+            marker.durable = result.is_ok();
+            result
+        };
+        if marker.durable {
+            marker.revoke_child();
+            let stopped = {
+                let mut entries = self.entries.lock().await;
+                let entry = entries.get_mut(&person.local_account_id).expect("the purge holds the person's execution lock");
+                self.stop_entry(entry)
+            };
+            wait_stopped(stopped).await;
+        }
+        let result = match recorded {
+            Ok(PurgeAdmission::Recorded) => self.purge_stopped(person, plane.as_ref()).await,
+            Ok(PurgeAdmission::Quarantined) if resume.is_some() => {
+                log::info!("offboarded partition quarantined before purge admission: {}", person.local_account_id);
+                return Ok(());
+            }
+            Ok(PurgeAdmission::Quarantined) => Err("host_data_unpartitioned"),
+            Err(code) => Err(code),
+        };
         let mut entries = self.entries.lock().await;
         if result.is_ok() {
             entries.remove(&person.local_account_id);
@@ -705,11 +855,23 @@ impl PersonBrainFleet for Fleet {
         drop(marker);
         self.refresh(&entries);
         drop(entries);
-        if result.is_ok() {
-            cognia_companion::audit::record_async("person_partition_purge", "local-operator", "service", "allow",
-                serde_json::json!({ "accountId": person.local_account_id })).await;
+        let root = result?;
+        // Keep the intent and its boot discovery directory through the last
+        // cancellable wait. The execution lock still excludes key creation.
+        cognia_secrets::secret_store::delete(METADATA_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")?;
+        if plane.is_none() {
+            match std::fs::remove_dir(root) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => (),
+                Err(error) => log::warn!("could not remove empty partition directory after purge: {}", error.kind()),
+            }
         }
-        result
+        if resume.is_some() {
+            log::info!("resumed person partition purge finished: {}", person.local_account_id);
+        }
+        cognia_companion::audit::record_async("person_partition_purge", "local-operator", "service", "allow",
+            serde_json::json!({ "accountId": person.local_account_id })).await;
+        Ok(())
     }
 }
 
@@ -821,7 +983,7 @@ impl Fleet {
 
     /// The purge's data removal, with the person's brain already stopped and
     /// their purge marker set.
-    async fn purge_stopped(&self, person: &PersonPartition) -> Result<(), &'static str> {
+    async fn purge_stopped(&self, person: &PersonPartition, plane: Option<&CollabServiceConfig>) -> Result<std::path::PathBuf, &'static str> {
         let records = self.execution_records_root();
         let stopped = cognia_companion::host_surface_gate::person_stop_execution(records.as_deref(), person,
             self.person_exec.as_ref(), Duration::from_secs(10)).await.map_err(|code| {
@@ -831,6 +993,7 @@ impl Fleet {
             })?;
         let policy = cognia_external_agent::presets::SpawnPolicy::from_env(&self.template.data_dir);
         let meta = metadata_for(person, METADATA_SERVICE)?.filter(|m| m.purging).ok_or("person_purging")?;
+        let version = (meta.membership_epoch, meta.numeric_generation);
         save_metadata(person, GENERATION_SERVICE, &meta)?;
         cognia_external_agent::person_workspace::person_workspace_remove_generation(
             &policy, &person.local_account_id, &person.org_id, meta.membership_epoch, meta.numeric_generation)
@@ -857,7 +1020,7 @@ impl Fleet {
         self.state.push_tokens.forget_account(&person.local_account_id);
         let root = brain_root(&self.template.data_dir, &person.local_account_id)?;
         let generation = root.join(format!("ep{}_gen{}", meta.membership_epoch, meta.numeric_generation));
-        if cognia_core::deployment::deployment_mode() == cognia_core::deployment::DeploymentMode::MultiTenant {
+        if plane.is_some() {
             // Never remove the mounted directory or walk the logical alias.
             // A missing or replaced disk leaves the durable purge pending.
             crate::brain::verify_person_data_disk(&generation)?;
@@ -867,18 +1030,16 @@ impl Fleet {
         }
         // Preserve any independently quarantined generations. A first-generation
         // legacy account may contain its data directly under the alias.
-        if meta.membership_epoch == 1 && meta.numeric_generation == 1
-            && cognia_core::deployment::deployment_mode() == cognia_core::deployment::DeploymentMode::SingleUser {
-            std::fs::remove_dir_all(&root).map_err(|_| "person_storage_failed")?;
-        } else {
-            match std::fs::remove_dir(&root) {
-                Ok(()) => (),
-                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => (),
-                Err(_) => return Err("person_storage_failed"),
-            }
+        if version == (1, 1) && plane.is_none() {
+            empty_generation(&root).map_err(|_| "person_storage_failed")?;
         }
-        cognia_secrets::secret_store::delete(METADATA_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")?;
-        Ok(())
+        if let Some(config) = plane {
+            config
+                .purge_partition(person, version, PartitionPurgePhase::Complete)
+                .await
+                .map_err(|_| "host_authority_unavailable")?;
+        }
+        Ok(root)
     }
 }
 
@@ -939,7 +1100,7 @@ mod tests {
     fn person(user: &str) -> PersonPartition { PersonPartition::new("p5-test-org".into(), user.into()) }
 
     #[tokio::test]
-    async fn adr0253_a_departure_stops_the_brain_keeps_the_data_and_refuses_a_restart() {
+    async fn adr0272_departure_quarantines_the_original_data_and_rejoin_rotates_the_generation() {
         use cognia_companion::standing::{authority, Freshness};
         let _slot = lock_slot().await; clear_socket_for_testing();
         let temp = tempfile::tempdir().unwrap(); let fleet = fixture(temp.path(), 2);
@@ -950,6 +1111,9 @@ mod tests {
         let _ada_socket = install_person_socket_for_testing(&fleet.state, &ada.local_account_id);
         drop(fleet.acquire(&ada).await.unwrap());
         let scope = fleet.receipt_scope(&ada.local_account_id).unwrap();
+        let root = brain_root(temp.path(), &ada.local_account_id).unwrap();
+        let archived = root.join("ep1_gen1/record");
+        std::fs::write(&archived, b"ciphertext").unwrap();
         let _bob_socket = install_person_socket_for_testing(&fleet.state, &bob.local_account_id);
         drop(fleet.acquire(&bob).await.unwrap());
         // Ada leaves: the plane refuses her, the authority revokes her.
@@ -958,8 +1122,12 @@ mod tests {
         fleet.depart_person(&ada, "person_not_member").await;
         assert!(!ws_bridge::account_connected(&ada.local_account_id), "the departed brain still runs");
         assert!(ws_bridge::account_connected(&bob.local_account_id), "a departure stopped someone else's brain");
-        // Her partition is kept for the operator to purge or for her return.
-        assert_eq!(fleet.receipt_scope(&ada.local_account_id), Some(scope.clone()));
+        assert_eq!(fleet.receipt_scope(&ada.local_account_id), None);
+        let history = metadata_for(&ada, GENERATION_SERVICE).unwrap().unwrap();
+        assert_eq!(history.revoked_generations, vec![1]);
+        assert!(cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &ada.local_account_id).unwrap().is_none());
+        let archived_key = ada.physical_key(1, 1).envelope_key_name();
+        assert!(cognia_secrets::secret_store::get(QUARANTINE_SERVICE, &archived_key).unwrap().is_some());
         assert!(matches!(fleet.acquire(&ada).await, Err("person_not_member")));
         // Re-added: once the cached refusal expires, a lookup after the
         // revocation finds her a member again.
@@ -967,7 +1135,14 @@ mod tests {
         authority().invalidate_person(&standing_person(&ada));
         let _ada_again = install_person_socket_for_testing(&fleet.state, &ada.local_account_id);
         drop(fleet.acquire(&ada).await.unwrap());
-        assert_eq!(fleet.receipt_scope(&ada.local_account_id), Some(scope));
+        let rejoined = fleet.receipt_scope(&ada.local_account_id).unwrap();
+        assert_eq!(rejoined.local_account_id, scope.local_account_id);
+        assert_ne!(rejoined.data_generation, scope.data_generation);
+        let current = metadata_for(&ada, METADATA_SERVICE).unwrap().unwrap();
+        assert_eq!((current.membership_epoch, current.numeric_generation), (2, 2));
+        assert_eq!(std::fs::read(archived).unwrap(), b"ciphertext");
+        assert!(root.join("ep2_gen2").is_dir());
+        assert!(!root.join("ep2_gen2/record").exists());
         fleet.shutdown().await;
     }
 
@@ -1435,6 +1610,455 @@ mod tests {
         let _a_socket = install_person_socket_for_testing(&fleet.state, &a.local_account_id);
         tokio::time::timeout(Duration::from_secs(5), a_attempt).await.unwrap().unwrap().unwrap();
         drop(b_request); fleet.shutdown().await;
+    }
+
+    fn purge_marker() -> PurgeMarker {
+        PurgeMarker {
+            flag: Arc::new(AtomicBool::new(true)),
+            durable: false,
+            supervisor: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn purge_admission_capacity_refusal_and_cancelled_check_preserve_the_running_brain() {
+        use cognia_companion::ws_bridge::test_support::report_account_activity_for_testing;
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-running");
+        let account = &member.local_account_id;
+        let _socket = install_person_socket_for_testing(&fleet.state, account);
+        drop(fleet.acquire(&member).await.unwrap());
+        let task = fleet.entries.lock().await[account].task.as_ref().unwrap().id();
+        let authority = fleet.bridge_authority(account).unwrap();
+        report_account_activity_for_testing(account, 0, now_ms());
+        let refused = fleet.reserve_purge(&member, async || {
+            assert_eq!(fleet.acquire(&member).await.err(), Some("person_purging"));
+            Err(purge_admission_error(WorkspaceAccessError::Upstream { status: 409 }))
+        }).await;
+        assert_eq!(refused.err(), Some("person_brain_busy"));
+        let intervening = fleet.reserve_purge(&member, async || {
+            report_account_activity_for_testing(account, 1, now_ms());
+            Ok(())
+        }).await;
+        assert_eq!(intervening.err(), Some("person_brain_busy"));
+        report_account_activity_for_testing(account, 0, now_ms());
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        {
+            let checking = fleet.reserve_purge(&member, async || {
+                entered.send(()).unwrap();
+                std::future::pending().await
+            });
+            tokio::select! {
+                _ = checking => panic!("capacity check finished"),
+                _ = waiting => (),
+            }
+        }
+        drop(fleet.acquire(&member).await.unwrap());
+        assert!(Arc::ptr_eq(&authority, &fleet.bridge_authority(account).unwrap()));
+        assert_eq!(fleet.entries.lock().await[account].task.as_ref().unwrap().id(), task);
+        assert!(!metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+        fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn purge_admission_late_reservation_preserves_the_live_child_after_a_successful_check() {
+        use cognia_companion::ws_bridge::test_support::report_account_activity_for_testing;
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-late-reservation");
+        let account = &member.local_account_id;
+        let _socket = install_person_socket_for_testing(&fleet.state, account);
+        drop(fleet.acquire(&member).await.unwrap());
+        let authority = fleet.bridge_authority(account).unwrap();
+        let _child = authority.begin_child().unwrap();
+        let _socket = install_person_socket_for_testing(&fleet.state, account);
+        let generation = authority.current().unwrap();
+        let task = fleet.entries.lock().await[account].task.as_ref().unwrap().id();
+        report_account_activity_for_testing(account, 0, now_ms());
+        let _lock = cognia_companion::host_surface_gate::person_execution_lock(account).lock_owned().await;
+        let mut checked = false;
+        let mut marker = fleet.reserve_purge(&member, async || {
+            checked = true;
+            Ok(())
+        }).await.unwrap();
+        let result = fleet.admit_purge(&member, &mut marker, async |_, phase| {
+            assert!(checked && matches!(phase, PartitionPurgePhase::Begin));
+            assert_eq!(fleet.acquire(&member).await.err(), Some("person_purging"));
+            Err(WorkspaceAccessError::Upstream { status: 409 })
+        }).await;
+        assert_eq!(result, Err("person_brain_busy"));
+        drop(marker);
+        assert!(fleet.accepts_bridge(account, &generation));
+        assert!(authority.accepts(&generation));
+        assert_eq!(fleet.entries.lock().await[account].task.as_ref().unwrap().id(), task);
+        assert!(!metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+        drop(_lock);
+        drop(fleet.acquire(&member).await.unwrap());
+        fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn purge_admission_cancellation_during_begin_revokes_the_child_and_preserves_intent() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-cancelled");
+        let account = &member.local_account_id;
+        let _socket = install_person_socket_for_testing(&fleet.state, account);
+        drop(fleet.acquire(&member).await.unwrap());
+        let authority = fleet.bridge_authority(account).unwrap();
+        let supervisor = fleet.entries.lock().await[account].supervisor.clone().unwrap();
+        let _child = authority.begin_child().unwrap();
+        let generation = authority.current().unwrap();
+        let (admitted, cancelled) = tokio::sync::oneshot::channel();
+        {
+            let _lock = cognia_companion::host_surface_gate::person_execution_lock(account).lock_owned().await;
+            let mut marker = fleet.reserve_purge(&member, async || Ok(())).await.unwrap();
+            let admission = fleet.admit_purge(&member, &mut marker, async |_, phase| {
+                assert!(matches!(phase, PartitionPurgePhase::Begin));
+                assert!(metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+                assert!(authority.accepts(&generation));
+                admitted.send(()).unwrap();
+                std::future::pending().await
+            });
+            tokio::select! {
+                _ = admission => panic!("no acknowledgement was delivered"),
+                _ = cancelled => (),
+            }
+        }
+        assert!(supervisor.is_stopping());
+        assert!(!authority.accepts(&generation));
+        assert!(!fleet.accepts_bridge(account, &generation));
+        assert_eq!(fleet.acquire(&member).await.err(), Some("person_purging"));
+        let intent = metadata_for(&member, METADATA_SERVICE).unwrap().unwrap();
+        assert!(intent.purging && intent.revoked_generations.is_empty());
+        fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn purge_admission_revokes_the_child_even_if_recording_admission_fails() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-write-failure");
+        let account = &member.local_account_id;
+        let _socket = install_person_socket_for_testing(&fleet.state, account);
+        drop(fleet.acquire(&member).await.unwrap());
+        let authority = fleet.bridge_authority(account).unwrap();
+        let _child = authority.begin_child().unwrap();
+        let generation = authority.current().unwrap();
+        let _lock = cognia_companion::host_surface_gate::person_execution_lock(account).lock_owned().await;
+        let mut marker = fleet.reserve_purge(&member, async || Ok(())).await.unwrap();
+        let result = fleet.admit_purge(&member, &mut marker, async |_, phase| {
+            assert!(matches!(phase, PartitionPurgePhase::Begin));
+            assert!(authority.accepts(&generation));
+            cognia_secrets::secret_store::fail_next_mutation_for_test(METADATA_SERVICE, account);
+            Ok(PartitionPurgeState::Purging)
+        }).await;
+        assert_eq!(result, Err("person_storage_failed"));
+        assert!(!authority.accepts(&generation));
+        assert!(!fleet.accepts_bridge(account, &generation));
+        assert!(marker.durable);
+        drop(marker);
+        drop(_lock);
+        assert!(metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+        assert_eq!(fleet.acquire(&member).await.err(), Some("person_purging"));
+        fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn purge_admission_resume_awaits_a_cancelled_purges_last_child() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-stopping");
+        let exit = slow_to_stop(&fleet, &member).await;
+        let mut marker = fleet.reserve_purge(&member, async || Ok(())).await.unwrap();
+        marker.durable = true;
+        let stopped = fleet.stop_entry(fleet.entries.lock().await.get_mut(&member.local_account_id).unwrap());
+        drop((marker, stopped));
+        let resume = fleet.reserve_purge(&member, async || panic!("durable retry must not preflight"));
+        tokio::pin!(resume);
+        tokio::select! {
+            biased;
+            _ = &mut resume => panic!("the previous child still owns the data"),
+            _ = tokio::task::yield_now() => (),
+        }
+        assert_eq!(fleet.acquire(&member).await.err(), Some("person_purging"));
+        drop(exit);
+        let marker = tokio::time::timeout(Duration::from_secs(5), resume).await.unwrap().unwrap();
+        assert!(marker.durable);
+        assert!(fleet.entries.lock().await[&member.local_account_id].pending_stop().is_none());
+        fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn purge_admission_refusal_preserves_the_current_partition() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-active");
+        let _socket = install_person_socket_for_testing(&fleet.state, &member.local_account_id);
+        drop(fleet.acquire(&member).await.unwrap());
+        let read = || cognia_secrets::secret_store::get(METADATA_SERVICE, &member.local_account_id)
+            .unwrap().unwrap();
+        let original = read();
+        for status in [409, 403, 404] {
+            let mut marker = purge_marker();
+            let result = fleet.admit_purge(&member, &mut marker, async |version, phase| {
+                assert_eq!(version, (1, 1));
+                assert!(matches!(phase, PartitionPurgePhase::Begin));
+                Err(WorkspaceAccessError::Upstream { status })
+            }).await;
+            assert_eq!(result, Err(if status == 409 { "person_brain_busy" } else { "host_authority_unavailable" }));
+            assert_eq!(read(), original);
+            assert!(!marker.durable);
+        }
+        fleet.shutdown().await;
+        assert!(fixture(temp.path(), 2).interrupted_purges.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn purge_admission_never_synthesizes_or_reuses_a_quarantined_generation() {
+        let _slot = lock_slot().await;
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-missing");
+        let mut marker = purge_marker();
+        assert!(fleet.admit_purge(&member, &mut marker, async |_, _| panic!("nothing to admit")).await.is_err());
+        assert!(metadata_for(&member, METADATA_SERVICE).unwrap().is_none());
+        assert!(!brain_root(temp.path(), &member.local_account_id).unwrap().exists());
+        let meta = Metadata {
+            org: member.org_id.clone(), user: member.user_id.clone(), data_generation: None,
+            membership_epoch: 2, numeric_generation: 4, revoked_generations: vec![4], purging: false,
+        };
+        save_metadata(&member, METADATA_SERVICE, &meta).unwrap();
+        assert!(fleet.admit_purge(&member, &mut marker, async |_, _| panic!("quarantined generation")).await.is_err());
+        assert!(!metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+        assert!(!marker.durable);
+    }
+
+    #[tokio::test]
+    async fn purge_admission_offboarding_before_delivery_retires_the_key_and_allows_clean_rejoin() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-offboarded");
+        let account = &member.local_account_id;
+        let _socket = install_person_socket_for_testing(&fleet.state, account);
+        drop(fleet.acquire(&member).await.unwrap());
+        let old_scope = fleet.receipt_scope(account).unwrap();
+        let root = brain_root(temp.path(), account).unwrap();
+        let archived = root.join("ep1_gen1/record");
+        std::fs::write(&archived, b"retained").unwrap();
+        let mut marker = purge_marker();
+        let result = fleet.admit_purge(&member, &mut marker, async |version, phase| {
+            assert!(matches!(phase, PartitionPurgePhase::Begin));
+            assert_eq!(version, (1, 1));
+            Err(WorkspaceAccessError::Unreachable("not delivered".into()))
+        }).await;
+        assert_eq!(result, Err("host_authority_unavailable"));
+        fleet.shutdown().await;
+        let restarted = fixture(temp.path(), 2);
+        let retained = member.physical_key(1, 1).envelope_key_name();
+        let read = |service: &str, id: &str| cognia_secrets::secret_store::get(service, id).unwrap();
+        restarted.quarantine(&member).unwrap();
+        assert!(read(QUARANTINE_SERVICE, &retained).is_none());
+        assert!(read(CONTENT_KEY_SERVICE, account).is_some());
+        let flag = restarted.entries.lock().await[account].purging.clone();
+        let mut retry = PurgeMarker { flag, durable: true, supervisor: None };
+        let denied = restarted.admit_purge(&member, &mut retry, async |_, phase| {
+            assert!(matches!(phase, PartitionPurgePhase::Resume));
+            Err(WorkspaceAccessError::Upstream { status: 403 })
+        }).await;
+        assert!(denied.is_err() && retry.durable);
+        assert_eq!(restarted.acquire(&member).await.err(), Some("person_purging"));
+        cognia_secrets::secret_store::fail_next_mutation_for_test(CONTENT_KEY_SERVICE, account);
+        let failed = restarted.admit_purge(&member, &mut retry, async |_, _| {
+            Ok(PartitionPurgeState::Quarantined)
+        }).await;
+        assert_eq!(failed, Err("person_storage_failed"));
+        assert!(retry.durable && metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+        assert!(read(CONTENT_KEY_SERVICE, account).is_some());
+        assert!(read(QUARANTINE_SERVICE, &retained).is_none());
+        assert!(read(GENERATION_SERVICE, account).is_none());
+        let retained_state = restarted.admit_purge(&member, &mut retry, async |version, phase| {
+            assert_eq!(version, (1, 1));
+            assert!(matches!(phase, PartitionPurgePhase::Resume));
+            Ok(PartitionPurgeState::Quarantined)
+        }).await;
+        assert_eq!(retained_state, Ok(PurgeAdmission::Quarantined));
+        assert!(!retry.durable);
+        drop(retry);
+        assert!(read(QUARANTINE_SERVICE, &retained).is_some());
+        assert!(read(CONTENT_KEY_SERVICE, account).is_none());
+        assert!(restarted.receipt_scope(account).is_none());
+        let meta = metadata_for(&member, METADATA_SERVICE).unwrap().unwrap();
+        assert!(!meta.purging);
+        assert_eq!(meta.revoked_generations, vec![1]);
+        assert!(fixture(temp.path(), 2).interrupted_purges.lock().is_empty());
+        let _new_socket = install_person_socket_for_testing(&restarted.state, account);
+        drop(restarted.acquire(&member).await.unwrap());
+        let current = metadata_for(&member, METADATA_SERVICE).unwrap().unwrap();
+        assert_eq!((current.membership_epoch, current.numeric_generation), (2, 2));
+        assert_ne!(restarted.receipt_scope(account).unwrap().data_generation, old_scope.data_generation);
+        assert_eq!(std::fs::read(archived).unwrap(), b"retained");
+        assert!(!root.join("ep2_gen2/record").exists());
+        restarted.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn purge_admission_delayed_boot_retry_cannot_begin_a_new_purge() {
+        let _slot = lock_slot().await;
+        for (generation, pending) in [(1, false), (2, false), (2, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let member = person(&format!("purge-admission-replaced-{generation}-{pending}"));
+            fixture(temp.path(), 2).record_purge(&member).unwrap();
+            let restarted = fixture(temp.path(), 2);
+            assert_eq!(restarted.interrupted_purges.lock().len(), 1);
+            let lock = cognia_companion::host_surface_gate::person_execution_lock(&member.local_account_id);
+            let manual_retry = lock.lock_owned().await;
+            restarted.resume_interrupted_purges();
+            let weak = Arc::downgrade(&restarted);
+            drop(restarted);
+            tokio::task::yield_now().await;
+            assert_eq!(weak.strong_count(), 1);
+
+            let replacement = Metadata {
+                org: member.org_id.clone(), user: member.user_id.clone(), data_generation: None,
+                membership_epoch: generation, numeric_generation: generation, revoked_generations: vec![1], purging: pending,
+            };
+            save_metadata(&member, METADATA_SERVICE, &replacement).unwrap();
+            let root = brain_root(temp.path(), &member.local_account_id).unwrap();
+            let disk = root.join(format!("ep{generation}_gen{generation}"));
+            std::fs::create_dir_all(&disk).unwrap();
+            std::fs::write(disk.join("record"), b"kept").unwrap();
+            drop(manual_retry);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while weak.strong_count() != 0 { tokio::task::yield_now().await; }
+            }).await.unwrap();
+            let preserved = metadata_for(&member, METADATA_SERVICE).unwrap().unwrap();
+            assert_eq!(preserved.purging, pending);
+            assert_eq!(preserved.revoked_generations, vec![1]);
+            assert_eq!(std::fs::read(disk.join("record")).unwrap(), b"kept");
+        }
+    }
+
+    #[tokio::test]
+    async fn purge_admission_resumes_the_same_version_after_a_lost_acknowledgement() {
+        let _slot = lock_slot().await;
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-interrupted");
+        std::fs::create_dir_all(brain_root(temp.path(), &member.local_account_id).unwrap()).unwrap();
+        save_metadata(&member, METADATA_SERVICE, &Metadata {
+            org: member.org_id.clone(), user: member.user_id.clone(), data_generation: None,
+            membership_epoch: 3, numeric_generation: 7, revoked_generations: vec![5], purging: false,
+        }).unwrap();
+        let mut marker = purge_marker();
+        let result = fleet.admit_purge(&member, &mut marker, async |version, phase| {
+            assert!(matches!(phase, PartitionPurgePhase::Begin));
+            assert_eq!(version, (3, 7));
+            assert!(metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+            Err(WorkspaceAccessError::Unreachable("lost reply".into()))
+        }).await;
+        assert_eq!(result, Err("host_authority_unavailable"));
+        assert!(marker.durable);
+        let restarted = fixture(temp.path(), 2);
+        assert_eq!(restarted.interrupted_purges.lock().len(), 1);
+        assert_eq!(restarted.acquire(&member).await.err(), Some("person_purging"));
+        let mut retry = purge_marker();
+        restarted.admit_purge(&member, &mut retry, async |version, phase| {
+            assert!(matches!(phase, PartitionPurgePhase::Resume));
+            assert_eq!(version, (3, 7));
+            Ok(PartitionPurgeState::Purging)
+        }).await.unwrap();
+        let admitted = metadata_for(&member, METADATA_SERVICE).unwrap().unwrap();
+        assert_eq!(admitted.revoked_generations, vec![5, 7]);
+        assert!(retry.durable && admitted.purging);
+
+        save_metadata(&member, GENERATION_SERVICE, &admitted).unwrap();
+        let unconfirmed = fixture(temp.path(), 2);
+        assert_eq!(unconfirmed.interrupted_purges.lock().len(), 1);
+        let mut resumed = purge_marker();
+        let result = unconfirmed.admit_purge(&member, &mut resumed, async |version, _| {
+            assert_eq!(version, (3, 7));
+            Err(WorkspaceAccessError::Upstream { status: 403 })
+        }).await;
+        assert!(result.is_err() && resumed.durable);
+        assert!(metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+        assert!(unconfirmed.admit_purge(&member, &mut resumed, async |_, _| {
+            Ok(PartitionPurgeState::Quarantined)
+        }).await.is_err());
+        assert!(resumed.durable);
+        assert!(metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().purging);
+        unconfirmed.admit_purge(&member, &mut resumed, async |version, _| {
+            assert_eq!(version, (3, 7));
+            Ok(PartitionPurgeState::Purged)
+        }).await.unwrap();
+        assert_eq!(metadata_for(&member, METADATA_SERVICE).unwrap().unwrap().revoked_generations, vec![5, 7]);
+    }
+
+    #[tokio::test]
+    async fn purge_admission_cancelled_after_cleanup_keeps_the_exact_intent_for_retry() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let member = person("purge-admission-finalization");
+        let account = &member.local_account_id;
+        let disk = brain_root(temp.path(), account).unwrap().join("ep1_gen1");
+        std::fs::create_dir_all(&disk).unwrap();
+        let record = disk.join("record");
+        std::fs::write(&record, b"erase").unwrap();
+        let exit = slow_to_stop(&fleet, &member).await;
+        let purging = {
+            let fleet = fleet.clone();
+            let member = member.clone();
+            tokio::spawn(async move { fleet.purge(&member).await })
+        };
+        let entries = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let entries = fleet.entries.lock().await;
+                if entries[account].pending_stop().is_some() { break entries; }
+                drop(entries);
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        drop(exit);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while record.exists() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        assert!(!purging.is_finished());
+        purging.abort();
+        assert!(purging.await.unwrap_err().is_cancelled());
+        assert!(entries[account].purging.load(Ordering::SeqCst));
+        drop(entries);
+        let pending = metadata_for(&member, METADATA_SERVICE).unwrap().expect("pending purge lost its durable intent");
+        assert!(pending.purging);
+        assert_eq!((pending.membership_epoch, pending.numeric_generation), (1, 1));
+        let restarted = fixture(temp.path(), 2);
+        assert_eq!(restarted.interrupted_purges.lock().as_slice(), &[member.physical_key(1, 1)]);
+        drop(restarted);
+        assert_eq!(fleet.acquire(&member).await.err(), Some("person_purging"));
+        tokio::time::timeout(Duration::from_secs(5), fleet.purge(&member)).await.unwrap().unwrap();
+        assert!(metadata_for(&member, METADATA_SERVICE).unwrap().is_none());
+        assert!(!fleet.entries.lock().await.contains_key(account));
+        let _socket = install_person_socket_for_testing(&fleet.state, account);
+        drop(fleet.acquire(&member).await.unwrap());
+        let current = metadata_for(&member, METADATA_SERVICE).unwrap().unwrap();
+        assert_eq!((current.membership_epoch, current.numeric_generation), (2, 2));
+        fleet.shutdown().await;
     }
 
     #[tokio::test]

@@ -318,6 +318,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/orgs/{org_id}/run-grants", axum::routing::post(run_grant))
         .route("/internal/v1/orgs/{org_id}/run-grants", axum::routing::post(check_run_grant))
         .route("/internal/v1/orgs/{org_id}/execution/partition", axum::routing::post(check_partition))
+        .route(
+            "/internal/v1/orgs/{org_id}/execution/partition/purge",
+            axum::routing::post(purge_partition),
+        )
         .route("/internal/v1/orgs/{org_id}/execution/{operation}", axum::routing::post(internal_execution))
         .route("/internal/v1/orgs/{org_id}/member-desktops", axum::routing::post(member_desktops))
         .route(
@@ -572,18 +576,49 @@ async fn check_run_grant(
     Ok(Json(state.store.run_grant(&org, &actor, Some(host), request).await?))
 }
 
+fn partition_host<'a>(
+    state: &AppState,
+    headers: &'a HeaderMap,
+    org: &str,
+    verb: &str,
+) -> Result<&'a str, Failure> {
+    let host = headers
+        .get("x-cognia-host-id")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(Failure::CredentialScope)?;
+    let hash = service_credential_hash(state, headers)?;
+    if crate::service_credentials::allows_host_credential(
+        state.multi_tenant_host_credentials.as_deref(),
+        &hash,
+        Some(org),
+        Some(host),
+        verb,
+        (state.now)(),
+    ) != Some(true)
+    {
+        return Err(Failure::CredentialScope);
+    }
+    Ok(host)
+}
+
 async fn check_partition(
     State(state): State<AppState>, headers: HeaderMap, Path(org): Path<String>,
     Json(check): Json<crate::store::execution::PartitionCheck>,
 ) -> Result<Json<serde_json::Value>, Failure> {
-    let host = headers.get("x-cognia-host-id").and_then(|v| v.to_str().ok()).ok_or(Failure::CredentialScope)?;
-    let hash = service_credential_hash(&state, &headers)?;
-    if crate::service_credentials::allows_host_credential(state.multi_tenant_host_credentials.as_deref(),
-        &hash, Some(&org), Some(host), "partition.bind", (state.now)()) != Some(true) {
-        return Err(Failure::CredentialScope);
-    }
+    let host = partition_host(&state, &headers, &org, "partition.bind")?;
     let current = state.store.partition_current(&org, host, check).await?;
     Ok(Json(serde_json::json!({"current":current})))
+}
+
+async fn purge_partition(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(request): Json<crate::store::execution::PartitionPurge>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let host = partition_host(&state, &headers, &org, "partition.purge")?;
+    let status = state.store.purge_partition(&org, host, request).await?;
+    Ok(Json(serde_json::json!({"state":status})))
 }
 
 /// A legacy platform token cannot commit on behalf of an arbitrary member.
@@ -4389,6 +4424,36 @@ mod tests {
         store.link_org_to_logto(ORG, LOGTO_ORG);
         store.link_external_identity(ORG, "logto", Some(LOGTO_ORG), TEST_SUBJECT, ada().as_str());
         store
+    }
+
+    #[test]
+    fn partition_purge_requires_its_own_scoped_host_credential() {
+        let state = AppState::new(
+            Arc::new(seeded()),
+            signer(),
+            Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
+        )
+        .with_internal_service_credential(Some(sha256_hex("legacy")))
+        .with_multi_tenant_host_credentials(Some(vec![
+            crate::service_credentials::MultiTenantHostCredential {
+                credential_sha256: sha256_hex("purge"),
+                org_id: ORG.into(),
+                host_id: "home".into(),
+                allowed_verbs: vec!["partition.purge".into()],
+                expires_at_ms: i64::MAX,
+                revoked: false,
+            },
+        ]));
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer purge".parse().unwrap());
+        let check =
+            |headers: &HeaderMap| partition_host(&state, headers, ORG, "partition.purge").is_ok();
+        assert!(!check(&headers));
+        headers.insert("x-cognia-host-id", "home".parse().unwrap());
+        assert!(check(&headers));
+        assert!(partition_host(&state, &headers, ORG, "partition.bind").is_err());
+        headers.insert("authorization", "Bearer legacy".parse().unwrap());
+        assert!(!check(&headers));
     }
 
     #[tokio::test]

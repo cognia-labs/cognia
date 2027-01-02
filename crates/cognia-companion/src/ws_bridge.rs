@@ -1838,6 +1838,7 @@ fn route_respond(state: &SharedState, command: &str, payload: Value) {
             const ALLOWED_TOPICS: &[&str] = &[
                 "sync://invalidate",
                 "connector://message-added",
+                "room://turn-settled",
                 "workflow://run-status",
                 "workflow://run-terminal",
                 "workflow://approval-request",
@@ -3692,6 +3693,7 @@ mod tests {
         assert!(seen("connector://message-added"));
 
         for topic in [
+            "room://turn-settled",
             "workflow://run-status",
             "workflow://run-terminal",
             "workflow://approval-request",

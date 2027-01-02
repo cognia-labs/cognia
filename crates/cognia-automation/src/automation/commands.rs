@@ -950,6 +950,75 @@ pub async fn desktop_perform_action(
     .map_err(|e| err_to_string(&e))
 }
 
+#[cfg(any(test, all(feature = "tauri-host", debug_assertions)))]
+fn consent_probe_allowed(flag: Option<&str>, label: &str, url: &url::Url) -> bool {
+    flag == Some("1")
+        && label == "main"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(
+            (url.scheme(), url.host_str()),
+            ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+        )
+}
+
+#[cfg(any(test, all(feature = "tauri-host", debug_assertions)))]
+async fn run_consent_probe(
+    app: Option<&AppHandle>,
+    enf: &dispatcher::Enforcement,
+    session_key: &str,
+    operation_id: &str,
+) -> Result<String> {
+    if session_key.trim().is_empty() || session_key.len() > 256 || operation_id.trim().is_empty() {
+        return Err(super::execution::refused());
+    }
+    let control = enf
+        .execution
+        .as_ref()
+        .ok_or_else(super::execution::refused)?;
+    let (admission, _operation) = control
+        .admit(Some(session_key), None, false)?
+        .named(operation_id)?;
+    let ctx = dispatcher::GateContext {
+        session_key: Some(session_key.to_owned()),
+        force_tier: Some(Tier::PerCall),
+        ..dispatcher::GateContext::new(Surface::Workflow)
+    };
+    let call = dispatcher::run_gated_enf(
+        app,
+        enf,
+        ctx,
+        super::permission::E2E_CONSENT_PROBE,
+        || async { Ok(operation_id.to_owned()) },
+    );
+    admission.scope(call).await
+}
+
+#[cfg(all(feature = "tauri-host", debug_assertions))]
+#[tauri::command]
+pub async fn automation_e2e_consent_probe(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    request: tauri::ipc::Request<'_>,
+    state: State<'_, AutomationState>,
+    session_key: String,
+    operation_id: String,
+) -> std::result::Result<String, String> {
+    let flag = std::env::var("COGNIA_E2E_CONSENT_PROBE").ok();
+    let url = webview.url().map_err(|error| error.to_string())?;
+    if !consent_probe_allowed(flag.as_deref(), webview.label(), &url) {
+        return Err(err_to_string(&AutomationError::PermissionDenied {
+            reason: "automation consent probe unavailable".into(),
+        }));
+    }
+    let _invocation = reserve_local_invocation(state.inner(), &request)?;
+    let enf = dispatcher::Enforcement::from_state(state.inner());
+    run_consent_probe(Some(&app), &enf, &session_key, &operation_id)
+        .await
+        .map_err(|error| err_to_string(&error))
+}
+
 /// Stop one named call: close its prompt, keep it from starting, or end it
 /// between two inputs. Nothing else is touched, so it needs no permission. A
 /// call that already sent part of its input still answers with its own result.
@@ -1675,6 +1744,92 @@ mod tests {
         assert!(json.get("non_black").is_none());
     }
     use super::*;
+
+    #[test]
+    fn e2e_consent_probe_needs_opt_in_and_the_packaged_main_view() {
+        let allowed = |flag, label: &str, location: &str| {
+            consent_probe_allowed(flag, label, &location.parse().unwrap())
+        };
+        for location in [
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/",
+        ] {
+            assert!(allowed(Some("1"), "main", location));
+            assert!(!allowed(Some("1"), "browser-tab", location));
+            assert!(!allowed(None, "main", location));
+            assert!(!allowed(Some("0"), "main", location));
+        }
+        for location in [
+            "http://localhost:3000/",
+            "https://tauri.localhost.example.org/",
+            "http://tauri.localhost:4000/",
+            "https://user@tauri.localhost/",
+        ] {
+            assert!(!allowed(Some("1"), "main", location));
+        }
+    }
+
+    #[tokio::test]
+    async fn e2e_consent_probe_withdraws_only_the_cancelled_call_and_isolates_grants() {
+        use crate::automation::execution::ExecutionControl;
+        use crate::automation::permission::AutomationSettings;
+        use futures_util::FutureExt;
+
+        let control = ExecutionControl::default();
+        let enf = dispatcher::Enforcement {
+            execution: Some(control.clone()),
+            gate: PermissionGate::new(AutomationSettings {
+                enabled: true,
+                default_tier: Tier::Whitelist,
+                ..Default::default()
+            }),
+            audit: AuditRing::new(),
+            consent: ConsentBroker::new(),
+            policy: PolicyState::default(),
+            consent_event_sink: Some(std::sync::Arc::new(|_| Ok(()))),
+        };
+        let first = run_consent_probe(None, &enf, "session", "first");
+        let second = run_consent_probe(None, &enf, "session", "second");
+        tokio::pin!(first, second);
+        assert!(first.as_mut().now_or_never().is_none());
+        let first_id = enf.consent.pending_requests()[0].id.clone();
+        assert!(second.as_mut().now_or_never().is_none());
+        assert_eq!(enf.consent.pending_requests().len(), 2);
+        assert!(enf.audit.is_empty());
+
+        control.cancel_operation("first");
+        assert!(matches!(
+            first.now_or_never(),
+            Some(Err(AutomationError::PermissionDenied { .. }))
+        ));
+        assert!(second.as_mut().now_or_never().is_none());
+        let mut pending = enf.consent.pending_requests();
+        assert_eq!(pending.len(), 1);
+        let event = pending.pop().unwrap();
+        assert_ne!(event.id, first_id);
+        assert_eq!(event.prompt.command, "automation_e2e_consent_probe");
+        assert_eq!(event.prompt.session_key.as_deref(), Some("session"));
+        assert_eq!(event.prompt.surface, Surface::Workflow);
+        assert!(event.prompt.process_name.is_none() && event.prompt.window_title.is_none());
+        assert!(event.thumbnail.is_none() && event.action.is_none() && !event.remote);
+        enf.consent.resolve_registered(&event.id, true, true, None);
+        assert_eq!(second.now_or_never().unwrap().unwrap(), "second");
+        assert!(enf.consent.pending_requests().is_empty());
+        assert!(enf.consent.has_session_grant(&event.prompt));
+        let mut real_action = event.prompt;
+        real_action.command = "perform_action".into();
+        assert!(!enf.consent.has_session_grant(&real_action));
+
+        let rows = enf.audit.snapshot();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].decision, AuditDecision::Deny);
+        assert_eq!(rows[1].decision, AuditDecision::Consent);
+        for row in rows {
+            assert_eq!(row.command, "automation_e2e_consent_probe");
+            assert!(row.action.is_none());
+        }
+    }
 
     #[tokio::test]
     async fn pending_snapshot_does_not_answer_or_grant_a_request() {

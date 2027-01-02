@@ -5,9 +5,11 @@
 	{$COGNIA_TLS_DIRECTIVE}
 	encode zstd gzip
 
-	@signaling path /signaling*
+	@signaling path /signaling /signaling/healthz
 	handle @signaling {
-		reverse_proxy signaling:7892
+		reverse_proxy signaling:7892 {
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 
 	@share path /v1/share /v1/share/* /v1/share-capabilities /v1/orgs/*/shares /v1/orgs/*/shares/*
