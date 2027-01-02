@@ -22,6 +22,32 @@ const valid = { mode: "fast", retries: 1 }
 const fieldsOf = (params: Record<string, unknown>, stage: "authored" | "resolved" = "resolved") =>
   validatePluginParams(schema, params, stage).fields
 
+it("checks a plugin schema and local references on WebViews with opaque custom schemes", () => {
+  const NativeURL = globalThis.URL
+  const params = {
+    type: "object",
+    definitions: { count: { type: "integer", minimum: 1 } },
+    properties: { retries: { $ref: "#/definitions/count" } },
+  }
+  try {
+    globalThis.URL = class extends NativeURL {
+      constructor(input: string | URL, base?: string | URL) {
+        super(input, base === "resolve://" ? undefined : base)
+      }
+    }
+    expect(pluginParamsSchemaProblems(params)).toEqual([])
+    expect(pluginParamsSchemaProblems({ type: "unknown" })).toEqual([
+      expect.stringContaining("Invalid draft-07 schema"),
+    ])
+    expect(validatePluginParams(params, { retries: 2 }, "resolved").hasErrors).toBe(false)
+    expect(validatePluginParams(params, { retries: 0 }, "resolved").fields).toHaveProperty(
+      "retries"
+    )
+  } finally {
+    globalThis.URL = NativeURL
+  }
+})
+
 describe("validatePluginParams", () => {
   it("accepts params that match the schema", () => {
     expect(

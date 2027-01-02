@@ -10,6 +10,7 @@ import {
   isProviderFailureResult,
   MISSING_STRUCTURED_OUTPUT_MESSAGE,
 } from "@cognia/agent-config-types/turn-outcome"
+import { MEMBER_USAGE_CAP_REACHED } from "../../../providers/http-error-meta.ts"
 import { providerFailureMessage } from "../../../runtimes/claude-agent-sdk/result-terminal.ts"
 
 /**
@@ -74,6 +75,19 @@ export function terminalEventsFromSessionEnded(
       ? (msg.result as Record<string, unknown>)
       : undefined
   const outcome = result ? classifyTurnResult(result, state?.expectStructuredOutput) : undefined
+  if (!msg.error && msg.interrupted === true) return [{ kind: "lifecycle", phase: "interrupted" }]
+  if (
+    (msg.error || outcome?.kind === "failed") &&
+    (msg.code ?? result?.code) === MEMBER_USAGE_CAP_REACHED
+  ) {
+    return [
+      {
+        kind: "failure",
+        code: MEMBER_USAGE_CAP_REACHED,
+        message: msg.error ? String(msg.error) : MEMBER_USAGE_CAP_REACHED,
+      },
+    ]
+  }
   if (msg.error) {
     // The turn's own code when it named one (a gateway refusal such as
     // `member_usage_cap_reached`), so a member's devices can say why.
@@ -96,7 +110,6 @@ export function terminalEventsFromSessionEnded(
       }),
     ]
   }
-  if (msg.interrupted === true) return [{ kind: "lifecycle", phase: "interrupted" }]
   if (!result || !outcome) return [{ kind: "lifecycle", phase: "ended" }]
 
   if (outcome.kind === "failed" && outcome.reason === "structured_output_missing") {

@@ -9,6 +9,8 @@
 // Returns `{}` when neither shape is present — the renderer's message-text
 // extraction (`error-classifier.extractRetryAfterMs`) remains the fallback.
 
+export const MEMBER_USAGE_CAP_REACHED = "member_usage_cap_reached"
+
 /** Structured status / retry hints for the renderer's classifier. */
 export interface HttpErrorMeta {
   code?: string
@@ -163,7 +165,7 @@ export function providerForbidsRetry(err: unknown, depth = 0): boolean {
     const nested = root.error
     const structured =
       nested && typeof nested === "object" ? (nested as Record<string, unknown>) : root
-    if (structured.retryable === false) return true
+    if (structured.retryable === false || structured.code === MEMBER_USAGE_CAP_REACHED) return true
   }
   const nested = e.lastError ?? e.cause
   return nested !== undefined && depth < 4 ? providerForbidsRetry(nested, depth + 1) : false

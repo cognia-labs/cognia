@@ -120,6 +120,24 @@ test("an error end keeps the turn's code, else the result's, else session_error"
   )
 })
 
+test("the member quota stays fatal on a provider execution failure", () => {
+  const code = "member_usage_cap_reached"
+  const result = { type: "result", subtype: "error_during_execution", is_error: true }
+  for (const frame of [
+    { code, error: code, httpStatus: 429, result },
+    { code, result },
+    { result: { ...result, code } },
+  ]) {
+    assert.deepEqual(ended(frame), [{ kind: "failure", code, message: code }])
+  }
+  const [transient] = ended({ error: "rate limited", code: "rate_limit", httpStatus: 429, result })
+  assert.equal(transient!.retryable, true)
+  assert.equal(ended({ result })[0]!.retryable, true)
+  assert.deepEqual(ended({ interrupted: true, code, result }), [
+    { kind: "lifecycle", phase: "interrupted" },
+  ])
+})
+
 test("a stopped turn is interrupted, not ended", () => {
   assert.deepEqual(
     ended({

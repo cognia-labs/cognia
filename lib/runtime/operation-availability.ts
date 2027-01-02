@@ -127,6 +127,11 @@ export type OperationAvailabilityState =
   | "incompatible"
   | "unsupported"
 
+/** `desktop.chatRuntime.states.*` key for an availability state. */
+export function runtimeAvailabilityMessageKey(state: OperationAvailabilityState): string {
+  return state.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())
+}
+
 export type OperationAvailabilityReason =
   | "local-executor"
   | "local-host"

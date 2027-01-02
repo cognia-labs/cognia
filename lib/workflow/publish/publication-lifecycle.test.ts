@@ -3,7 +3,13 @@ jest.mock("@/lib/workflow/credentials/credential-gateway", () => ({
   workflowCredentialStatus: () => mockCredentialStatus(),
 }))
 
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
+import { RuntimeTargetRegistry } from "@/lib/runtime/target-registry"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   createWorkflow,
@@ -408,6 +414,129 @@ describe("workflow publication lifecycle", () => {
       removedSkills: 0,
     })
   })
+
+  it.each([
+    { mounted: "host", selected: "host", invalidated: 0 },
+    { mounted: "host", selected: "standalone", invalidated: 0 },
+    { mounted: "standalone", selected: "standalone", invalidated: 1 },
+  ] as const)(
+    "repairs only owned publications during startup with $mounted mounted and $selected selected",
+    async ({ mounted, selected, invalidated }) => {
+      const accountId = "acct_workflow_mirror"
+      const registry = new RuntimeTargetRegistry()
+      const host = await registry.addTarget({
+        accountId,
+        id: "desk",
+        label: "Desktop",
+        kind: "companion",
+        hostKind: "desktop",
+      })
+      const targets = { host, standalone: await registry.ensureStandaloneTarget(accountId) }
+      await registry.activateTarget(accountId, targets[selected].id)
+      activateAccountDatabase(accountId, targets[mounted].id)
+      try {
+        activateAccountContentCipher(
+          await AccountContentCipher.createForTesting(accountId, getDb().name)
+        )
+        const workflow = await createWorkflow({
+          name: "Paired workflow",
+          nodes: nodesWithInputSchema({ type: "object" }),
+          edges: [],
+        })
+        const published = {
+          at: 10,
+          toolName: "wf_guide",
+          versionId: "host-version",
+          deploymentId: "desktop-production",
+          deploymentRevision: 1,
+        }
+        await getDb().workflows.update(workflow.id, { published })
+        await getDb().workflowDeployments.put({
+          id: published.deploymentId,
+          accountId,
+          workflowId: workflow.id,
+          environment: "production",
+          versionId: published.versionId,
+          revision: 1,
+          status: "active",
+          createdAt: 10,
+          updatedAt: 10,
+        })
+        const skill = await createSkill({
+          name: "Guide",
+          description: "Host publication",
+          content: "Guide",
+          canonicalId: workflowSkillCanonicalId(workflow.id),
+          kind: "workflow",
+          source: "generated",
+        })
+        expect(await getDb().workflowVersions.count()).toBe(0)
+        expect(await reconcileWorkflowPublications()).toEqual({
+          synchronized: 0,
+          invalidated,
+          removedSkills: 0,
+        })
+        expect((await getWorkflow(workflow.id))?.published).toEqual(
+          invalidated ? undefined : published
+        )
+        expect(await getDb().skills.get(skill.id)).toEqual(invalidated ? undefined : skill)
+        if (!invalidated) expect(await skillTombstone(skill.id)).toBeUndefined()
+      } finally {
+        await getDb().delete()
+        lockAccountContentCipher()
+        clearAccountDatabaseSelection()
+        await registry.deleteAccountTargets(accountId)
+        registry.close()
+      }
+    }
+  )
+
+  it.each(["standalone", "companion"] as const)(
+    "does not mark a stale %s reconciliation complete if the database changes during target resolution",
+    async (kind) => {
+      const accountId = "acct_workflow_switch"
+      const registry = new RuntimeTargetRegistry()
+      const local = await registry.ensureStandaloneTarget(accountId)
+      const paired = await registry.addTarget({
+        accountId,
+        id: "desk",
+        label: "Desktop",
+        kind: "companion",
+        hostKind: "desktop",
+      })
+      const [source, next] = kind === "standalone" ? [local, paired] : [paired, local]
+      await registry.activateTarget(accountId, source.id)
+      activateAccountDatabase(accountId, source.id)
+      const lookup = RuntimeTargetRegistry.prototype.getActiveTarget
+      const read = jest.spyOn(RuntimeTargetRegistry.prototype, "getActiveTarget")
+      try {
+        activateAccountContentCipher(
+          await AccountContentCipher.createForTesting(accountId, getDb().name)
+        )
+        const workflow = await createWorkflow({ name: "Switching targets", nodes: [], edges: [] })
+        const published = { at: 10, toolName: "wf_guide", versionId: "prior-version" }
+        await getDb().workflows.update(workflow.id, { published })
+        read.mockImplementationOnce(async (id) => {
+          const active = await lookup.call(registry, id)
+          activateAccountDatabase(accountId, next.id)
+          return active
+        })
+        await expect(reconcileWorkflowPublications()).rejects.toMatchObject({
+          code: "database_scope_changed",
+        })
+        activateAccountDatabase(accountId, source.id)
+        expect((await getWorkflow(workflow.id))?.published).toEqual(published)
+      } finally {
+        read.mockRestore()
+        activateAccountDatabase(accountId, source.id)
+        await getDb().delete()
+        lockAccountContentCipher()
+        clearAccountDatabaseSelection()
+        await registry.deleteAccountTargets(accountId)
+        registry.close()
+      }
+    }
+  )
 
   it("clears a publication that names no version, with its Skill", async () => {
     const workflow = await createWorkflow({

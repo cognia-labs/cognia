@@ -11,6 +11,10 @@ import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 import { describeWorkflowDeletion } from "@/lib/workflow/publish/deletion-impact"
 import type { VisualWorkflow, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -63,6 +67,7 @@ beforeEach(async () => {
   mockUnsync.mockReset().mockResolvedValue(undefined)
 })
 afterEach(async () => {
+  __resetRuntimeSnapshotForTesting()
   clearActiveRuntimeTargetContext()
   await getDb().delete()
   clearAccountDatabaseSelection()
@@ -617,6 +622,106 @@ describe("what a queued change was made from", () => {
     expect(bases(rename)).toEqual([workflowFieldsDigest(row, ["name"]), digest(row)])
     expect(bases(move)).toContain(workflowFieldsDigest(row, ["folderId"]))
   })
+
+  it("uses only the current mirror's exact publication pointer before the Host answers", async () => {
+    const row = await createAuthoredWorkflow({ name: "Published while online" })
+    const db = getDb()
+    const published = {
+      toolName: "offline",
+      at: 1,
+      deploymentId: "host-prod",
+      versionId: "v1",
+      deploymentRevision: 4,
+    }
+    const deployment = {
+      id: published.deploymentId,
+      accountId: "acct_host",
+      workflowId: row.id,
+      environment: "production",
+      versionId: published.versionId,
+      revision: published.deploymentRevision,
+      status: "active",
+      createdAt: 1,
+      updatedAt: 1,
+    } as const
+    await db.workflowDeployments.bulkPut([
+      deployment,
+      { ...deployment, id: "stage", environment: "staging" },
+      { ...deployment, id: "foreign", accountId: "acct_unrelated", environment: "other" },
+    ])
+    await db.workflows.update(row.id, { published })
+    const select = (id: string) =>
+      setRuntimeSnapshot({
+        target: { kind: "companion", id, platform: "mobile", hostKind: "desktop" },
+        connectionState: "offline",
+        vaultState: "unlocked",
+      })
+    const environments = async () => (await shown(row))[row.id].environments
+    select("another-host")
+    expect(await environments()).toEqual([])
+    select(scope.targetId)
+    expect(await environments()).toEqual(["production", "staging"])
+    for (const stale of [
+      { ...published, deploymentId: "missing" },
+      { ...published, versionId: "changed" },
+      { ...published, deploymentRevision: 3 },
+    ]) {
+      await db.workflows.update(row.id, { published: stale })
+      expect(await environments()).toEqual([])
+    }
+    await db.workflows.update(row.id, { published })
+    await deleteAuthoredWorkflows([row], { seen: await shown(row) })
+    expect((await db.workflowDeployments.get("host-prod"))?.status).toBe("disabled")
+    expect((await db.workflowDeployments.get("stage"))?.status).toBe("disabled")
+    expect((await db.workflowDeployments.get("foreign"))?.status).toBe("active")
+  })
+
+  it.each(["mobile", "web"] as const)(
+    "shows and disables only the paired Host's deployment when %s goes offline",
+    async (platform) => {
+      const row = await createAuthoredWorkflow({ name: "Remote release" })
+      const deployments = getDb().workflowDeployments
+      const deployment = {
+        id: "published",
+        accountId: "acct_host",
+        workflowId: row.id,
+        environment: "production",
+        versionId: "v1",
+        revision: 1,
+        status: "active",
+        createdAt: 1,
+        updatedAt: 1,
+      } as const
+      await deployments.bulkPut([
+        deployment,
+        { ...deployment, id: "local", accountId: scope.accountId, environment: "staging" },
+        { ...deployment, id: "other", accountId: "acct_other", environment: "staging" },
+      ])
+      setRuntimeSnapshot({
+        target: { kind: "companion", platform, hostKind: "desktop", id: scope.targetId },
+        vaultState: "unlocked",
+        connectionState: "offline",
+        host: {
+          compatible: true,
+          operations: [],
+          hostStateScope: { accountId: deployment.accountId, runtimeTargetId: "local-host" },
+        },
+      })
+      const seen = await shown(row)
+      expect(seen[row.id].environments).toEqual(["production"])
+      await deleteAuthoredWorkflows([row], { seen })
+      expect((await jobs()).at(-1)).toMatchObject({
+        command: "workflow_delete",
+        payload: { id: row.id, environments: ["production"], baseDigests: [digest(row)] },
+        accountId: scope.accountId,
+        targetId: scope.targetId,
+      })
+      expect(await deployments.get("published")).toMatchObject({ status: "disabled", revision: 2 })
+      for (const id of ["local", "other"]) {
+        expect(await deployments.get(id)).toMatchObject({ status: "active", revision: 1 })
+      }
+    }
+  )
 
   it("names the definition and the environments a delete was decided on", async () => {
     const row = await createAuthoredWorkflow({ name: "Seen" })

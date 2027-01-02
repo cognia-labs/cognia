@@ -6,6 +6,7 @@ import {
   hostGrantsNothing,
   hostSnapshotGrantsNothing,
   resolveOperationAvailability,
+  runtimeAvailabilityMessageKey,
 } from "./operation-availability"
 import type { RuntimeTarget } from "./runtime-target"
 
@@ -35,6 +36,16 @@ function snapshot(overrides: Partial<RuntimeSnapshot> = {}): RuntimeSnapshot {
     ...overrides,
   }
 }
+
+it.each([
+  ["requires-pairing", "requiresPairing"],
+  ["requires-grant", "requiresGrant"],
+  ["requires-unlock", "requiresUnlock"],
+  ["read-only", "readOnly"],
+  ["incompatible", "incompatible"],
+] as const)("maps runtime state %s to the shared message key", (state, key) => {
+  expect(runtimeAvailabilityMessageKey(state)).toBe(key)
+})
 
 describe("resolveOperationAvailability", () => {
   it.each(["connecting", "offline"] as const)(

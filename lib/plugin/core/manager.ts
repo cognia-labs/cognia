@@ -212,6 +212,7 @@ import {
   recordLoadRetry,
   recordLoadSuccess,
 } from "@/lib/plugin/core/resilience-telemetry"
+import { holdAccountSwitchUntil } from "@/lib/accounts/pending-write-flush"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import type { PluginDraft } from "@/lib/db/plugins"
 import type { PluginRow } from "@/lib/db/plugin-types"
@@ -1216,7 +1217,11 @@ export class PluginManager {
   })
   private readonly activationSchedules = new Map<
     string,
-    { scope: ReturnType<typeof captureDatabaseScope>; plan: ScheduleActivation }
+    {
+      scope: ReturnType<typeof captureDatabaseScope>
+      plan: ScheduleActivation
+      releaseWrite?: () => void
+    }
   >()
   private savedScheduleOwners?: {
     scope: ReturnType<typeof captureDatabaseScope>
@@ -1657,15 +1662,30 @@ export class PluginManager {
     activation.scope.assertActive()
     const { suspendedSchedules } = await this.getPluginLifecycleState(pluginId)
     activation.scope.assertActive()
+    if (this.activationWithdrawn(pluginId)) return
     if (suspendedSchedules) {
       await this.updatePluginLifecycleState(pluginId, { suspendedSchedules: undefined })
+      activation.scope.assertActive()
+      if (this.activationWithdrawn(pluginId)) return
     }
-    activation.scope.assertActive()
     if (activation.plan.registrationId) {
       await MODULE_BRIDGE_CAPABILITIES.scheduler.commit(pluginId, activation.plan)
       activation.scope.assertActive()
     }
+    activation.releaseWrite?.()
     this.activationSchedules.delete(pluginId)
+  }
+
+  private async rollbackWithdrawnSchedules(pluginId: string): Promise<void> {
+    const activation = this.activationSchedules.get(pluginId)
+    if (!activation?.releaseWrite) return
+    try {
+      if (this.activationWithdrawn(pluginId)) {
+        await this.unregisterPluginContributions(pluginId, "rollback")
+      }
+    } finally {
+      activation.releaseWrite()
+    }
   }
 
   recordCreatedSchedule(pluginId: string, taskId: string): void {
@@ -1686,7 +1706,8 @@ export class PluginManager {
     target: ScheduleCleanup,
     scope = captureDatabaseScope()
   ): void {
-    this.getPluginDisposableScope(pluginId).track(async () => {
+    const releaseWrite = this.activationSchedules.get(pluginId)?.releaseWrite
+    const cleanup = async () => {
       if (typeof target === "object" && !Array.isArray(target)) target = structuredClone(target)
       this.pendingScheduleCleanup.set(pluginId, target)
       scope.assertActive()
@@ -1701,7 +1722,11 @@ export class PluginManager {
         await scheduler.unregister(pluginId, target === "all" ? undefined : new Set(target))
       }
       this.pendingScheduleCleanup.delete(pluginId)
-    }, "scheduler.rows")
+    }
+    this.getPluginDisposableScope(pluginId).track(
+      () => cleanup().finally(releaseWrite),
+      "scheduler.rows"
+    )
   }
 
   getPluginDisposableScope(pluginId: string): PluginDisposableScope {
@@ -2379,8 +2404,11 @@ export class PluginManager {
       return
     }
     // A package that never registered has no lifecycle record, only the ledger entry.
-    if (!usePluginStore.getState().plugins[pluginId])
-      return this.writeBackendStatus(pluginId, RESTART_REQUIRED_STATUS)
+    if (!usePluginStore.getState().plugins[pluginId]) {
+      if (this.canInvokeNativeHost())
+        await this.writeBackendStatus(pluginId, RESTART_REQUIRED_STATUS)
+      return
+    }
     await this.updatePluginLifecycleState(pluginId, {
       restartRequired: { at: Date.now(), message, hostEpoch: PLUGIN_HOST_EPOCH },
     })
@@ -6554,6 +6582,8 @@ export class PluginManager {
         this.notifiedEnableFailures.set(failure, pluginId)
       }
       throw failure
+    } finally {
+      await this.rollbackWithdrawnSchedules(pluginId)
     }
   }
 
@@ -7409,6 +7439,7 @@ export class PluginManager {
       loggers.manager.error(`[plugin:${pluginId}] resume failed (${reason})`, error)
       throw error
     } finally {
+      await this.rollbackWithdrawnSchedules(pluginId)
       if (start !== undefined) measureRange(`plugin:resume:${pluginId}`, start, performance.now())
     }
   }
@@ -7757,26 +7788,9 @@ export class PluginManager {
     pluginId: string,
     permissions: PluginPermission[]
   ): Promise<void> {
-    const listHeld = (): Promise<Array<string | { permission?: unknown }>> =>
-      this.config.nodeHostInvoker
-        ? this.invokeNativeHost("plugin_permission_list", { pluginId })
-        : listPluginPermissions(pluginId)
-    const revokeHeld = (permission: PluginPermission): Promise<unknown> =>
-      this.config.nodeHostInvoker
-        ? this.invokeNativeHost("plugin_permission_revoke", { pluginId, permission })
-        : revokePluginPermission(pluginId, permission)
     let held: Set<string>
     try {
-      const listed = await listHeld()
-      held = new Set(
-        listed.flatMap((entry) =>
-          typeof entry === "string"
-            ? [entry]
-            : typeof entry?.permission === "string"
-              ? [entry.permission]
-              : []
-        )
-      )
+      held = await this.listLedgerPermissions(pluginId)
     } catch (error) {
       // Unknown ledger state: revoke every withdrawn permission (idempotent).
       recordSilentFailure(
@@ -7793,7 +7807,7 @@ export class PluginManager {
     for (const permission of permissions) {
       if (!held.has(permission)) continue
       try {
-        await revokeHeld(permission)
+        await this.revokeLedgerPermission(pluginId, permission)
       } catch (error) {
         recordPluginPointDiagnostic(pluginId, {
           // Same code as a failed mirror: the ledger is out of line with the guard.
@@ -7891,7 +7905,11 @@ export class PluginManager {
       // It did not come back, so nothing owns the processes any more.
       if (plugin && plugin.status !== "enabled" && plugin.manifest.persistentProcesses?.length) {
         await this.releasePersistentProcesses(plugin.manifest)
-        await revokePluginPermission(pluginId, PERSISTENT_PROCESS_PERMISSION).catch(() => undefined)
+        if (this.canInvokeNativeHost()) {
+          await this.revokeLedgerPermission(pluginId, PERSISTENT_PROCESS_PERMISSION).catch(
+            () => undefined
+          )
+        }
       }
     }
   }
@@ -8616,6 +8634,7 @@ export class PluginManager {
   }
 
   private async syncBackendStatus(pluginId: string, status: LedgerStatus): Promise<void> {
+    if (!this.canInvokeNativeHost()) return
     const running = status === "loaded" || status === "enabled"
     const restart = !running && (await this.lifecycleState.read(pluginId)).restartRequired
     await this.writeBackendStatus(pluginId, restart ? RESTART_REQUIRED_STATUS : status)
@@ -8643,6 +8662,26 @@ export class PluginManager {
     }
   }
 
+  private async listLedgerPermissions(pluginId: string): Promise<Set<string>> {
+    if (!this.config.nodeHostInvoker) return new Set(await listPluginPermissions(pluginId))
+    const grants = await this.invokeNativeHost<Array<string | { permission?: unknown }>>(
+      "plugin_permission_list",
+      { pluginId }
+    )
+    const permissions = new Set<string>()
+    for (const grant of grants) {
+      const permission = typeof grant === "string" ? grant : grant?.permission
+      if (typeof permission === "string" && permission) permissions.add(permission)
+    }
+    return permissions
+  }
+
+  private revokeLedgerPermission(pluginId: string, permission: string): Promise<unknown> {
+    return this.config.nodeHostInvoker
+      ? this.invokeNativeHost("plugin_permission_revoke", { pluginId, permission })
+      : revokePluginPermission(pluginId, permission)
+  }
+
   private async revokePluginPermissions(
     pluginId: string,
     permissions: PluginPermission[]
@@ -8655,25 +8694,20 @@ export class PluginManager {
       guard.registerPlugin(pluginId, [])
     }
 
+    // A paired renderer owns its local grants. The old Host keeps its own
+    // ledger when the renderer detaches, even when that Host is offline.
+    if (!this.canInvokeNativeHost()) return
     const permissionSet = new Set<string>(permissions)
     try {
-      // The Rust command returns PermissionGrant objects; tolerate the legacy
-      // string form too so revoke enumerates every granted permission.
-      const granted = await invoke<Array<string | { permission: string }>>(
-        "plugin_permission_list",
-        { pluginId }
-      )
-      for (const entry of granted) {
-        const permission = typeof entry === "string" ? entry : entry?.permission
-        if (permission) permissionSet.add(permission)
-      }
+      const granted = await this.listLedgerPermissions(pluginId)
+      for (const permission of granted) permissionSet.add(permission)
     } catch (error) {
       recordSilentFailure(
         pluginId,
         {
           site: "manager.revokePluginPermissions.list",
           message: "Could not enumerate granted permissions; revoking declared set only.",
-          expected: !canUseTauriInvoke(),
+          expected: false,
         },
         error
       )
@@ -8686,7 +8720,7 @@ export class PluginManager {
     const revokeFailures: Array<{ permission: string; error: unknown }> = []
     for (const permission of permissionSet) {
       try {
-        await revokePluginPermission(pluginId, permission)
+        await this.revokeLedgerPermission(pluginId, permission)
       } catch (error) {
         revokeFailures.push({ permission, error })
       }
@@ -8699,7 +8733,7 @@ export class PluginManager {
           message: `Failed to revoke ${revokeFailures.length} permission(s) on backend: ${revokeFailures
             .map((f) => f.permission)
             .join(", ")}.`,
-          expected: !canUseTauriInvoke(),
+          expected: false,
         },
         revokeFailures[0].error
       )
@@ -9111,7 +9145,15 @@ export class PluginManager {
       if (!entries?.length && !reconcileSchedules) continue
       if (descriptor.needsScreen && !pluginHostHasScreen()) continue
       try {
-        if (reconcileSchedules) scheduleActivation?.scope.assertActive()
+        if (reconcileSchedules) {
+          if (this.activationWithdrawn(pluginId)) return
+          scheduleActivation.scope.assertActive()
+          holdAccountSwitchUntil(
+            new Promise<void>((resolve) => {
+              scheduleActivation.releaseWrite = resolve
+            })
+          )
+        }
         await descriptor.register(moduleBridgeCtx)
       } catch (err) {
         if (cap === "scheduler") throw err
@@ -9407,7 +9449,6 @@ export class PluginManager {
     const plugin = store.plugins[pluginId]
 
     const activationTasks = this.activationSchedules.get(pluginId)
-    this.activationSchedules.delete(pluginId)
     if (reason === "detach") {
       unregisterScheduledTaskDefsByPlugin(pluginId)
     } else if (
@@ -9426,8 +9467,9 @@ export class PluginManager {
     }
     let scheduleFailure: { error: unknown } | undefined
     const scope = this.disposableScopes.get(pluginId)
+    this.activationSchedules.delete(pluginId)
     if (scope) {
-      const report = await scope.dispose()
+      const report = await scope.dispose().finally(activationTasks?.releaseWrite)
       scheduleFailure = report.failures.find((failure) => failure.label === "scheduler.rows")
       if (!scope.hasUnresolvedResources()) {
         this.disposableScopes.delete(pluginId)
@@ -10354,7 +10396,11 @@ export class PluginManager {
       return this.callPythonFunction<T>(pluginId, handler, args)
     }
     if (plugin.manifest.type === "wasm") {
-      return callWasmExport<T>(pluginId, handler, { arguments: args })
+      // A guest exports no function of that name: `on-event` is its named dispatch.
+      return callWasmExport<T>(pluginId, "on-event", {
+        kind: handler,
+        payload: { arguments: args },
+      })
     }
     const exported = this.loader.getModuleExports(pluginId)?.[handler]
     if (typeof exported !== "function") {

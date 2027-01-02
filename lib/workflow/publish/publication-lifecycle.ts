@@ -9,15 +9,24 @@ import { WorkflowSaveConflictError } from "./save-conflict-error"
 export { WorkflowSaveConflictError } from "./save-conflict-error"
 import type { Skill } from "@cognia/agent-config-types"
 
-import { getDb, withDbReopenRetry } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, withDbReopenRetry } from "@/lib/db/schema"
 import { upsertSkillByCanonicalId, workflowSkillBody } from "@/lib/db/skills"
 import { nextVersionSequence } from "@/lib/db/workflow-deployments"
 import { recordTombstones } from "@/lib/db/tombstones"
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { getActiveAccountId, getOpenAccountDatabaseId } from "@/lib/accounts/active-account-id"
+import {
+  accountDatabaseName,
+  encryptedAccountDatabaseName,
+} from "@/lib/runtime/account-database-name"
+import {
+  encryptedRuntimeTargetDatabaseName,
+  RuntimeTargetRegistry,
+} from "@/lib/runtime/target-registry"
 import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { derivePublishedInterface } from "@/lib/workflow/definition/published-interface"
 import { assertWorkflowWritable } from "@/lib/workflow/definition/read-only"
 import {
+  activeDeploymentsForDeletion,
   assertDeletionSeen,
   type WorkflowDeletionScope,
 } from "@/lib/workflow/publish/deletion-impact"
@@ -775,23 +784,19 @@ export async function deleteWorkflowWithPublication(
     async () => {
       if (seen) await assertDeletionSeen(workflowId, seen)
       const at = Date.now()
-      const [deployments, apps] = await Promise.all([
-        db.workflowDeployments.where("workflowId").equals(workflowId).toArray(),
-        db.workflowApps
-          .where("[accountId+workflowId]")
-          .equals([localAccountId, workflowId])
-          .toArray(),
-      ])
+      const deployments = await activeDeploymentsForDeletion(db, [workflowId])
+      const apps = await db.workflowApps
+        .where("[accountId+workflowId]")
+        .equals([localAccountId, workflowId])
+        .toArray()
       await Promise.all([
         db.workflowDeployments.bulkPut(
-          deployments
-            .filter((row) => row.accountId === localAccountId && row.status === "active")
-            .map((row) => ({
-              ...row,
-              status: "disabled" as const,
-              revision: row.revision + 1,
-              updatedAt: at,
-            }))
+          deployments.map((row) => ({
+            ...row,
+            status: "disabled" as const,
+            revision: row.revision + 1,
+            updatedAt: at,
+          }))
         ),
         db.workflowApps.bulkPut(
           apps
@@ -817,6 +822,28 @@ export interface WorkflowPublicationReconciliationResult {
   removedSkills: number
 }
 
+// Seeding precedes the runtime snapshot on unlock. A paired target mirrors the
+// Host's publication and deployment, but only the Host holds workflowVersions.
+async function ownsWorkflowPublications(databaseName: string): Promise<boolean> {
+  const accountId = getOpenAccountDatabaseId()
+  if (
+    !accountId ||
+    databaseName === accountDatabaseName(accountId) ||
+    databaseName === encryptedAccountDatabaseName(accountId)
+  )
+    return true
+  const registry = new RuntimeTargetRegistry()
+  try {
+    const target = await registry.getActiveTarget(accountId)
+    return (
+      target?.kind === "standalone" &&
+      databaseName === encryptedRuntimeTargetDatabaseName(accountId, target.id)
+    )
+  } finally {
+    registry.close()
+  }
+}
+
 /**
  * Repair persisted publication projections at startup. This is intentionally
  * idempotent and shares the same contract comparison and Skill upsert path as
@@ -824,6 +851,7 @@ export interface WorkflowPublicationReconciliationResult {
  */
 export async function reconcileWorkflowPublications(): Promise<WorkflowPublicationReconciliationResult> {
   const db = getDb()
+  const scope = captureDatabaseScope()
   const [workflowSnapshot, skillSnapshot, versionSnapshot, deploymentSnapshot] = await Promise.all([
     db.workflows.toArray(),
     db.skills.toArray(),
@@ -837,7 +865,10 @@ export async function reconcileWorkflowPublications(): Promise<WorkflowPublicati
     skillSnapshot.some(
       (skill) => skill.kind === "workflow" || workflowIdFromSkillCanonicalId(skill.canonicalId)
     )
-  if (!needsReconciliation) {
+  scope.assertActive()
+  const shouldRepair = needsReconciliation && (await ownsWorkflowPublications(db.name))
+  scope.assertActive()
+  if (!shouldRepair) {
     return { synchronized: 0, invalidated: 0, removedSkills: 0 }
   }
 

@@ -8803,6 +8803,154 @@ describe("PluginManager", () => {
       }
     )
 
+    it.each(["commit", "rollback", "withdraw", "withdraw before commit"] as const)(
+      "keeps pending schedule writes inside the account flush through %s",
+      async (finish) => {
+        const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+        const { getTaskScheduler, stopTaskScheduler } =
+          await import("@/lib/scheduler/task-scheduler")
+        const { manager, plugin } = schedulingFixture()
+        const id = plugin.manifest.id
+        const scheduler = getTaskScheduler()
+        const entered = Promise.withResolvers<void>()
+        const resume = Promise.withResolvers<void>()
+        const disposing = Promise.withResolvers<void>()
+        const finishDisposal = Promise.withResolvers<void>()
+        const readState = manager.getPluginLifecycleState.bind(manager)
+        const lifecycle = jest.spyOn(manager, "getPluginLifecycleState")
+        const hook = jest
+          .spyOn(getPluginLifecycleHooks(), "dispatchOnEnable")
+          .mockImplementationOnce(async () => {
+            if (finish === "rollback") {
+              manager.getPluginDisposableScope(id).track(() => {
+                disposing.resolve()
+                return finishDisposal.promise
+              }, "slow-resource")
+            }
+            entered.resolve()
+            await resume.promise
+            if (finish === "rollback") throw new Error("cancel activation")
+            if (finish === "withdraw before commit") {
+              lifecycle.mockImplementationOnce(async (key) => {
+                const state = await readState(key)
+                manager.cancelBoot()
+                return state
+              })
+            }
+          })
+        const enabling = manager.enablePlugin(id, "startup")
+        const outcome =
+          finish === "rollback"
+            ? expect(enabling).rejects.toThrow("cancel activation")
+            : expect(enabling).resolves.toBeUndefined()
+        try {
+          await Promise.race([entered.promise, enabling])
+          const [row] = await scheduler.getAllTasks("plugin", { includePluginRegistration: true })
+          expect(row).toHaveProperty("pluginRegistration.pending", [
+            expect.objectContaining({ id: expect.any(String) }),
+          ])
+          let revoked = false
+          const flush = Promise.resolve(flushPendingAccountWrites()).then(() => {
+            revoked = true
+          })
+          await new Promise((resolve) => setImmediate(resolve))
+          expect(revoked).toBe(false)
+          if (finish === "withdraw") manager.cancelBoot()
+          resume.resolve()
+          if (finish === "rollback") {
+            await Promise.race([disposing.promise, outcome])
+            await new Promise((resolve) => setImmediate(resolve))
+            expect(revoked).toBe(true)
+          }
+          await flush
+          expect(revoked).toBe(true)
+          const saved = await scheduler.getAllTasks("plugin", { includePluginRegistration: true })
+          if (finish === "commit") {
+            expect(saved.map((task) => task.id)).toEqual([row.id])
+            expect(saved[0]).toHaveProperty("pluginRegistration", { id: expect.any(String) })
+          } else {
+            expect(saved).toEqual([])
+          }
+        } finally {
+          resume.resolve()
+          finishDisposal.resolve()
+          lifecycle.mockRestore()
+          hook.mockRestore()
+          await outcome
+          for (const task of await scheduler.getAllTasks("plugin")) {
+            if (task.createdBy?.kind === "plugin" && task.createdBy.pluginId === id)
+              await scheduler.deleteTask(task.id)
+          }
+          stopTaskScheduler()
+        }
+      }
+    )
+
+    it("holds a switch for a resumed schedule commit and releases it before onResume completes", async () => {
+      const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+      const { getTaskScheduler, stopTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      const { manager, plugin } = schedulingFixture()
+      const id = plugin.manifest.id
+      const scheduler = getTaskScheduler()
+      await manager.enablePlugin(id)
+      await manager.suspendPlugin(id)
+      allowSchedulerPluginReload(manager, plugin)
+      const reachedCommit = Promise.withResolvers<void>()
+      const commit = Promise.withResolvers<void>()
+      const reachedHook = Promise.withResolvers<void>()
+      const finishHook = Promise.withResolvers<void>()
+      const save = scheduler.setPluginScheduleRegistration.bind(scheduler)
+      const registration = jest
+        .spyOn(scheduler, "setPluginScheduleRegistration")
+        .mockImplementation(async (key, update) => {
+          if (!Array.isArray(update) && "commit" in update) {
+            reachedCommit.resolve()
+            await commit.promise
+          }
+          return save(key, update)
+        })
+      const hook = jest
+        .spyOn(getPluginLifecycleHooks(), "dispatchOnResume")
+        .mockImplementationOnce(async () => {
+          reachedHook.resolve()
+          await finishHook.promise
+        })
+      const resuming = manager.resumePlugin(id)
+      try {
+        await Promise.race([reachedCommit.promise, resuming])
+        expect(registration).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ commit: expect.any(Array) })
+        )
+        let done = false
+        const flush = Promise.resolve(flushPendingAccountWrites()).then(() => {
+          done = true
+        })
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(done).toBe(false)
+        commit.resolve()
+        await Promise.race([reachedHook.promise, resuming])
+        expect(hook).toHaveBeenCalled()
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(done).toBe(true)
+        await flush
+        const rows = await scheduler.getAllTasks("plugin", { includePluginRegistration: true })
+        expect(rows).toHaveLength(1)
+        expect(rows[0]).toHaveProperty("pluginRegistration", { id: expect.any(String) })
+      } finally {
+        commit.resolve()
+        finishHook.resolve()
+        await resuming
+        hook.mockRestore()
+        registration.mockRestore()
+        for (const task of await scheduler.getAllTasks("plugin")) {
+          if (task.createdBy?.kind === "plugin" && task.createdBy.pluginId === id)
+            await scheduler.deleteTask(task.id)
+        }
+        stopTaskScheduler()
+      }
+    })
+
     it("does not retire a schedule when temporary unload has to retry cleanup", async () => {
       const { manager, plugin, store } = schedulingFixture()
       const { getTaskScheduler, stopTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
@@ -11857,6 +12005,36 @@ describe("PluginManager", () => {
         )
       })
 
+      it.each(["mobile", "browser", "headless"] as const)(
+        "keeps failed %s reload cleanup off the paired Host",
+        async (runtimeProfile) => {
+          mockCanUseTauriInvoke.mockReturnValue(false)
+          const invoker = jest.fn(async (command: string) =>
+            command === "plugin_permission_list" ? ["process:persistent"] : undefined
+          )
+          useStore(owner("serves"))
+          const manager = new PluginManager({
+            pluginDirectory: "/plugins",
+            runtimeProfile,
+            nodeHostInvoker: runtimeProfile === "headless" ? (invoker as never) : undefined,
+          })
+          jest.spyOn(manager, "enablePlugin").mockRejectedValue(new Error("broken build"))
+          mockTransportCall.mockClear()
+          await expect(manager.reloadPlugin("serves")).rejects.toThrow("broken build")
+          expect(native("release")).toHaveLength(0)
+          expect(mockTransportCall).not.toHaveBeenCalledWith(
+            "plugin_permission_revoke",
+            expect.anything()
+          )
+          if (runtimeProfile === "headless") {
+            expect(invoker).toHaveBeenCalledWith("plugin_permission_revoke", {
+              pluginId: "serves",
+              permission: "process:persistent",
+            })
+          }
+        }
+      )
+
       it("keep their plugin from being suspended as idle", async () => {
         const plugin = owner("serves")
         plugin.manifest.idleSuspend = true
@@ -12523,6 +12701,85 @@ describe("PluginManager", () => {
       }
       return store
     }
+
+    it.each(["mobile", "browser", "tauri", "headless"] as const)(
+      "clears local grants and only updates a native owner's ledger on %s unload",
+      async (runtimeProfile) => {
+        const native = runtimeProfile === "tauri"
+        mockCanUseTauriInvoke.mockReturnValue(native)
+        mockInvoke.mockImplementation(async (command) =>
+          command === "plugin_permission_list" ? ["filesystem:read"] : undefined
+        )
+        mockTransportCall.mockImplementation(async (command) =>
+          command === "plugin_permission_list"
+            ? ["notification", { permission: "clipboard:read" }]
+            : undefined
+        )
+        const invoker = jest.fn(async (command: string) =>
+          command === "plugin_permission_list" ? [{ permission: "notification" }] : undefined
+        )
+        const id = "grant-owner"
+        const plugin = createServicePlugin(id, { permissions: ["clipboard:read"] })
+        plugin.status = "enabled"
+        const base = createServiceStore([plugin])
+        const store = {
+          ...base,
+          unloadPlugin: jest.fn(async () => base.setPluginStatus(id, "installed")),
+          unregisterPluginTool: jest.fn(),
+          unregisterPluginComponent: jest.fn(),
+          unregisterPluginMode: jest.fn(),
+          unregisterPluginCommand: jest.fn(),
+        }
+        mockGetState.mockReturnValue(store)
+        const manager = new PluginManager({
+          pluginDirectory: "/plugins",
+          runtimeProfile,
+          nodeHostInvoker: runtimeProfile === "headless" ? (invoker as never) : undefined,
+        })
+        await manager.unloadPlugin(id, { temporary: true })
+
+        expect(mockGuard.revokeAll).toHaveBeenCalledWith(id)
+        expect(store.plugins[id].status).toBe("installed")
+        const permission = { pluginId: id, permission: "clipboard:read" }
+        if (native) {
+          expect(mockTransportCall).toHaveBeenCalledWith("plugin_permission_revoke", permission)
+          expect(mockTransportCall).toHaveBeenCalledWith("plugin_permission_revoke", {
+            pluginId: id,
+            permission: "notification",
+          })
+          expect(mockTransportCall).not.toHaveBeenCalledWith("plugin_permission_revoke", {
+            pluginId: id,
+            permission: "filesystem:read",
+          })
+          expect(mockInvoke).toHaveBeenCalledWith("plugin_set_status", {
+            pluginId: id,
+            status: "installed",
+          })
+        } else {
+          expect(mockTransportCall).not.toHaveBeenCalledWith(
+            "plugin_permission_list",
+            expect.anything()
+          )
+          expect(mockTransportCall).not.toHaveBeenCalledWith(
+            "plugin_permission_revoke",
+            expect.anything()
+          )
+          expect(mockInvoke).not.toHaveBeenCalledWith("plugin_permission_list", expect.anything())
+          expect(mockInvoke).not.toHaveBeenCalledWith("plugin_set_status", expect.anything())
+          if (runtimeProfile === "headless") {
+            expect(invoker).toHaveBeenCalledWith("plugin_set_status", {
+              pluginId: id,
+              status: "installed",
+            })
+            expect(invoker).toHaveBeenCalledWith("plugin_permission_revoke", permission)
+            expect(invoker).toHaveBeenCalledWith("plugin_permission_revoke", {
+              pluginId: id,
+              permission: "notification",
+            })
+          }
+        }
+      }
+    )
 
     it.each(["fresh", "unknown", "known"] as const)(
       "baselines migration history through the manager (%s)",
@@ -13907,6 +14164,14 @@ describe("PluginManager", () => {
         pluginId: "missing",
         status: "restart_required",
       })
+    })
+
+    it("skips the native restart ledger on a client without a native Host", async () => {
+      mockCanUseTauriInvoke.mockReturnValue(false)
+      mockGetState.mockReturnValue(createServiceStore([]))
+      const manager = new PluginManager({ pluginDirectory: "/plugins", runtimeProfile: "mobile" })
+      await manager.setRestartRequired("missing", "the manifest is missing")
+      expect(mockInvoke).not.toHaveBeenCalledWith("plugin_set_status", expect.anything())
     })
 
     it("tears down required consumers before a draining provider", async () => {

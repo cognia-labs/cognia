@@ -113,11 +113,8 @@ async function emitMessageEvent(
 ): Promise<void> {
   if (!isTauri()) return
   try {
-    const moduleId = "@tauri-apps/api/event"
-    const mod = (await import(/* webpackIgnore: true */ moduleId)) as {
-      emit: (event: string, payload: unknown) => Promise<void>
-    }
-    await mod.emit(`claude://message-${kind}`, payload)
+    const { emitLocalEvent } = await import("@/lib/tauri/transport-tauri")
+    await emitLocalEvent(`claude://message-${kind}`, payload)
   } catch {
     // Tauri unavailable or transport hiccup — best effort.
   }

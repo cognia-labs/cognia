@@ -1,5 +1,9 @@
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { getDb } from "@/lib/db/schema"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
+import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { isPlaceholderRuntimeTargetId } from "@/lib/runtime/runtime-target"
+import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { workflowDefinitionDigest } from "@/lib/workflow/remote/definition"
 import { unfinishedWorkflowRunIds } from "@/lib/workflow/runtime/run-admission"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -59,6 +63,52 @@ export function unusedDeletionScope(workflow: VisualWorkflow): WorkflowDeletionS
   }
 }
 
+export async function activeDeploymentsForDeletion(
+  db: CogniaDB,
+  workflowIds: readonly string[],
+  definitions?: readonly (VisualWorkflow | undefined)[]
+) {
+  const accountId = getActiveAccountId()
+  const { target, host } = getRuntimeSnapshot()
+  const scope = getActiveRuntimeTargetContext()
+  const paired =
+    target?.kind === "companion" &&
+    !isPlaceholderRuntimeTargetId(target.id) &&
+    scope?.accountId === accountId &&
+    scope.targetId === target.id &&
+    db.name === encryptedRuntimeTargetDatabaseName(accountId, target.id)
+  const rows = await db.workflowDeployments
+    .where("workflowId")
+    .anyOf(workflowIds)
+    .filter((row) => row.status === "active")
+    .toArray()
+
+  if (!paired) return rows.filter((row) => row.accountId === accountId)
+  const owner = host?.compatible && host.hostStateScope?.accountId
+  if (owner) return rows.filter((row) => row.accountId === owner)
+  if (!rows.length) return rows
+
+  // On an offline start the Host manifest may not have arrived. Only an exact
+  // publication pointer in this target's mirror identifies a different owner.
+  const workflows = definitions ?? (await db.workflows.bulkGet([...workflowIds]))
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  const owners = new Map<string, string>()
+  for (const workflow of workflows) {
+    const published = workflow?.published
+    if (!workflow || !published?.deploymentId) continue
+    const row = byId.get(published.deploymentId)
+    if (
+      row?.workflowId === workflow.id &&
+      row.environment === "production" &&
+      row.versionId === published.versionId &&
+      row.revision === published.deploymentRevision
+    ) {
+      owners.set(workflow.id, row.accountId)
+    }
+  }
+  return rows.filter((row) => row.accountId === (owners.get(row.workflowId) ?? accountId))
+}
+
 async function deletionSources(workflowIds: readonly string[]) {
   const db = getDb()
   const accountId = getActiveAccountId()
@@ -70,11 +120,7 @@ async function deletionSources(workflowIds: readonly string[]) {
     .anyOf(workflowIds)
     .filter((app) => app.accountId === accountId && Boolean(app.currentReleaseId))
     .toArray()
-  const deployments = await db.workflowDeployments
-    .where("workflowId")
-    .anyOf(workflowIds)
-    .filter((row) => row.accountId === accountId && row.status === "active")
-    .toArray()
+  const deployments = await activeDeploymentsForDeletion(db, workflowIds, workflows)
   const runs = await Promise.all(workflowIds.map(unfinishedWorkflowRunIds))
   return { workflows, deployments, apps, runs }
 }

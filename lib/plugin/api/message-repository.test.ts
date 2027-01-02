@@ -38,6 +38,24 @@ beforeEach(async () => {
   })
 })
 
+it("broadcasts committed desktop message mutations to paired clients in order", async () => {
+  jest.mocked(isTauri).mockReturnValue(true)
+  try {
+    await messageRepository.create("s1", { id: "m2", role: "user", content: "new" } as never)
+    await messageRepository.update("m2", { content: "edited" })
+    await messageRepository.delete("m2")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const ids = { sessionId: "s1", messageId: "m2" }
+    expect(emit.mock.calls.filter(([topic]) => topic.startsWith("claude://message-"))).toEqual([
+      ["claude://message-added", ids],
+      ["claude://message-updated", { ...ids, updates: { content: "edited" } }],
+      ["claude://message-deleted", ids],
+    ])
+  } finally {
+    jest.mocked(isTauri).mockReturnValue(false)
+  }
+})
+
 it("invalidates the provider context for remote/plugin edits and deletions", async () => {
   await messageRepository.update("m1", { content: "corrected" })
   expect(invalidateTranscriptRuntime).toHaveBeenCalledWith("s1")

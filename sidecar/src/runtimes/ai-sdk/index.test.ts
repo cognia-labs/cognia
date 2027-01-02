@@ -5806,6 +5806,7 @@ test("a refusal that forbids retries ends the turn on the first attempt", async 
   for (const [label, forbids] of [
     ["x-should-retry header", { responseHeaders: { "x-should-retry": "false" } }],
     ["retryable:false body", {}],
+    ["member quota code alone", {}],
   ] as const) {
     const { events, emit } = captureEmit()
     let calls = 0

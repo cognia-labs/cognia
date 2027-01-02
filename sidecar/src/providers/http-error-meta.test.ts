@@ -87,6 +87,7 @@ test("SDK retry wrappers retain the final structured failure and bound cyclic ca
 })
 
 test("providerForbidsRetry: the x-should-retry header and a retryable:false body both say no", () => {
+  assert.equal(providerForbidsRetry({ statusCode: 429, data: { retryable: false } }), true)
   assert.equal(
     providerForbidsRetry({ statusCode: 429, responseHeaders: { "X-Should-Retry": "false" } }),
     true
@@ -106,6 +107,17 @@ test("providerForbidsRetry: the x-should-retry header and a retryable:false body
       lastError: { statusCode: 429, responseHeaders: new Headers({ "x-should-retry": "false" }) },
     }),
     true
+  )
+})
+
+test("a structured member cap code vetoes retries when the adapter loses retry hints", () => {
+  const refusal = { code: "member_usage_cap_reached" }
+  assert.equal(providerForbidsRetry({ statusCode: 429, data: { error: refusal } }), true)
+  assert.equal(providerForbidsRetry({ lastError: { responseBody: JSON.stringify(refusal) } }), true)
+  assert.equal(providerForbidsRetry({ statusCode: 429, error: { message: refusal.code } }), false)
+  assert.equal(
+    providerForbidsRetry({ statusCode: 503, data: { code: "member_usage_unavailable" } }),
+    false
   )
 })
 
