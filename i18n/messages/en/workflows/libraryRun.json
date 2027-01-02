@@ -1,0 +1,13 @@
+{
+  "alreadyQueued": "{name} is already queued — it runs once when your desktop is back.",
+  "changed": "{name} changed since it was shown, so it wasn't run. Look at it again, then run it.",
+  "failed": "Couldn't start the run: {message}",
+  "handedOff": "{name} was sent to the Host that runs it ({target}).",
+  "missing": "{name} no longer exists.",
+  "notPublished": "{name} isn't published yet. Publish it to run it from here, or open it to run a preview.",
+  "openRun": "Open",
+  "queued": "{name} is queued — it runs when your desktop is reachable.",
+  "refused": "{name} didn't run: {detail}",
+  "started": "{name} is running.",
+  "waiting": "{name} waits for a free slot."
+}

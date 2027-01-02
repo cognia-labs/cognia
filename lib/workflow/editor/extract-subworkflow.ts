@@ -70,11 +70,15 @@ export type SubworkflowDraft = Pick<
 
 export interface SubworkflowExtraction {
   child: SubworkflowDraft
-  /** `workflow` with the call in place of the extracted steps. */
-  replaceIn(
-    workflow: VisualWorkflow,
-    call: { workflowId: string; label: string }
-  ): { workflow: VisualWorkflow; callId: string }
+  /**
+   * The workflow this was worked out on, with the call in place of the
+   * extracted steps. It fits no other graph: one edited since has to be
+   * extracted from again.
+   */
+  withCall(call: { workflowId: string; label: string }): {
+    workflow: VisualWorkflow
+    callId: string
+  }
 }
 
 export interface ExtractionLabels {
@@ -397,7 +401,7 @@ export function extractSubworkflow(
 
   return {
     child,
-    replaceIn: (current, { workflowId, label }) => {
+    withCall: ({ workflowId, label }) => {
       const callId = `n_${nanoid(8)}`
       const input = Object.fromEntries([...inputs].map(([read, name]) => [name, `{{ ${read} }}`]))
       const call: WorkflowNode = {
@@ -408,17 +412,17 @@ export function extractSubworkflow(
         position: { x: centre.x / outermost.length, y: centre.y / outermost.length },
         data: { label, params: { workflowId, ...(inputs.size > 0 ? { input } : {}) } },
       }
-      const kept = stays(current.nodes).map((node) =>
+      const kept = stays(nodes).map((node) =>
         heldBy(withOutputs(node, callId), (id) => !moved.has(id))
       )
-      const pinData = Object.entries(current.pinData ?? {}).filter(([id]) => !moved.has(id))
+      const pinData = Object.entries(workflow.pinData ?? {}).filter(([id]) => !moved.has(id))
       return {
         callId,
         workflow: {
-          ...current,
+          ...workflow,
           nodes: [...kept, call],
           edges: [
-            ...current.edges.filter((edge) => !moved.has(edge.source) && !moved.has(edge.target)),
+            ...workflow.edges.filter((edge) => !moved.has(edge.source) && !moved.has(edge.target)),
             ...once(inbound, (e) => [e.source, e.sourceHandle ?? e.label]).map((edge) => {
               const { targetHandle: _targetHandle, ...rest } = edge
               return { ...rest, id: `e_${nanoid(8)}`, target: callId }

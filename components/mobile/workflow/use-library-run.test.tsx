@@ -64,8 +64,16 @@ describe("useLibraryRun", () => {
     [
       { status: "handed-off", targetRef: "host-b" } as const,
       "success",
-      'handedOff:{"name":"Digest"}',
+      'handedOff:{"name":"Digest","target":"host-b"}',
     ],
+    [{ status: "changed" } as const, "warning", 'changed:{"name":"Digest"}'],
+    [{ status: "missing" } as const, "warning", 'missing:{"name":"Digest"}'],
+    [
+      { status: "source-unavailable", skillId: "review" } as const,
+      "warning",
+      'notRunnable:{"skillId":"review"}',
+    ],
+    [{ status: "dormant", count: 2 } as const, "warning", 'dormantNotRunnable:{"count":2}'],
     [
       { status: "refused", reason: "input-schema-violation", detail: "missing q" } as const,
       "error",
@@ -88,6 +96,11 @@ describe("useLibraryRun", () => {
     expect(options.action.label).toBe("openRun")
     options.action.onClick()
     expect(push).toHaveBeenCalledWith("/workflows/run?id=wf_1&runId=run_9")
+  })
+
+  it("does not call a run started that waits for a slot", async () => {
+    await run({ status: "started", workflowId: "wf_1", runId: "run_9", waiting: true })
+    expect(toast.success).toHaveBeenCalledWith('waiting:{"name":"Digest"}', expect.anything())
   })
 
   it("reports a failure to start and answers null", async () => {

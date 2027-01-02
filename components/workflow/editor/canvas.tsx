@@ -19,13 +19,18 @@ import { useShallow } from "zustand/react/shallow"
 import { toast } from "sonner"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
-import { getWorkflow, WorkflowSaveConflictError } from "@/lib/db/workflows"
-import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
+import type {
+  VisualWorkflow,
+  WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import { WorkflowSaveConflictError } from "@/lib/db/workflows"
+import { workflowDefinitionDigest } from "@/lib/workflow/remote/definition"
+import { unusedDeletionScope } from "@/lib/workflow/publish/deletion-impact"
+import { createAuthoredWorkflow, deleteAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
 import { extractSubworkflow } from "@/lib/workflow/editor/extract-subworkflow"
 import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
 import { defaultLabelFor, type EditorStore, type EditorState } from "@/lib/workflow/editor/store"
-import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
+import { persistEditorWorkflow, reloadStoredWorkflow } from "@/lib/workflow/editor/persist-workflow"
 import { downloadWorkflowJson, importWorkflowJson } from "@/lib/workflow/editor/workflow-json"
 import { outputHandlesFor } from "@/lib/workflow/editor/node-handles"
 import { useRunStatusBridge } from "@/lib/workflow/runtime/run-status-bridge"
@@ -80,6 +85,7 @@ import { DerivedWorkflowBanner } from "./derived-workflow-banner"
 import { ReproSessionBanner } from "./repro-session-banner"
 import { useRunInputs } from "./run-inputs"
 import { usePreviewRun } from "./use-preview-run"
+import { useReloadLatest } from "./use-reload-latest"
 
 /** The right rail's shipped width and floor, as percentages of the editor. */
 const WORKFLOW_RIGHT_DEFAULT_PERCENT = 28
@@ -364,16 +370,15 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
   // Mini-toolbar "More" signal → open the canvas context menu at the
   // anchor coordinates the toolbar reported, then clear the request so the
   // same click doesn't re-trigger on the next render.
-  const requestedContextMenu = useStore((s) => s.requestedContextMenu)
-  useEffect(() => {
-    if (!requestedContextMenu) return
-    setCtxMenu({
-      open: true,
-      position: requestedContextMenu.screenAnchor,
-      target: requestedContextMenu.target,
-    })
-    useStore.getState().clearRequestedContextMenu()
-  }, [requestedContextMenu, useStore])
+  useEffect(
+    () =>
+      useStore.subscribe(({ requestedContextMenu: request, clearRequestedContextMenu }) => {
+        if (!request) return
+        setCtxMenu({ open: true, position: request.screenAnchor, target: request.target })
+        clearRequestedContextMenu()
+      }),
+    [useStore]
+  )
 
   // React Flow change/connect/drag/move handlers now live inside
   // `<FlowCanvas>` (the only per-frame subscriber). See flow-canvas.tsx.
@@ -423,13 +428,10 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
   const [spotlightOpen, setSpotlightOpen] = useState(false)
 
   // Add-node-from-handle (C2): a connection released on the empty pane stages a
-  // pendingConnectFrom; opening the palette lets the user pick the kind, then
+  // pendingConnectFrom, which shows the palette so the user can pick the kind;
   // `handleAddFromPalette` creates + connects it. Closing the palette clears it.
-  const pendingConnectFrom = useStore((s) => s.pendingConnectFrom)
-  useEffect(() => {
-    if (!pendingConnectFrom) return
-    setPaletteOpen(true)
-  }, [pendingConnectFrom])
+  const connecting = useStore((s) => s.pendingConnectFrom !== null)
+  const paletteShown = paletteOpen || connecting
   const handlePaletteOpenChange = useCallback(
     (open: boolean) => {
       setPaletteOpen(open)
@@ -510,6 +512,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
     }
   }, [useStore])
 
+  const reloadLatest = useReloadLatest(useStore)
   const handleSave = useCallback(async () => {
     if (saving) return
     // A compiled playbook workflow is never saved (ADR-0254); say how to get
@@ -536,12 +539,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
     } catch (err) {
       if (err instanceof WorkflowSaveConflictError) {
         toast.error(t("saveConflict"), {
-          action: {
-            label: t("reloadLatest"),
-            onClick: () => {
-              useStore.getState().loadWorkflow(err.currentWorkflow)
-            },
-          },
+          action: { label: t("reloadLatest"), onClick: () => void reloadLatest() },
         })
       } else {
         toast.error(err instanceof Error ? err.message : t("saveFailed"))
@@ -549,7 +547,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
     } finally {
       setSaving(false)
     }
-  }, [saving, readOnly, useStore, t, tValidation, tPlaybook])
+  }, [saving, readOnly, useStore, reloadLatest, t, tValidation, tPlaybook])
 
   const router = useRouter()
   const { ask: askRunInputs, dialog: runInputsDialog } = useRunInputs(useStore)
@@ -589,12 +587,9 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
   const handleRun = useCallback(() => void run({ mode: "full" }), [run])
 
   const handleRevert = useCallback(async () => {
-    const row = await getWorkflow(workflowId)
-    // Never persisted (brand-new workflow) — nothing to revert to.
-    if (!row) return
-    useStore.getState().loadWorkflow(row)
-    toast.success(tToolbar("reverted"))
-  }, [workflowId, useStore, tToolbar])
+    // False for a workflow that was never saved: nothing to revert to.
+    if (await reloadStoredWorkflow(useStore)) toast.success(tToolbar("reverted"))
+  }, [useStore, tToolbar])
 
   // Extract the current node selection into a new sub-workflow (C5): build a
   // child workflow from the selected subset + their internal edges, persist it,
@@ -606,8 +601,9 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
       toast.info(tPlaybook("readOnlySave"))
       return
     }
-    const workflow = useStore.getState().toWorkflow()
-    const extraction = extractSubworkflow(workflow, useStore.getState().selectedNodeIds, {
+    const { editRevision, selectedNodeIds, toWorkflow: snapshot } = useStore.getState()
+    const workflow = snapshot()
+    const extraction = extractSubworkflow(workflow, selectedNodeIds, {
       trigger: defaultLabelFor("trigger.manual"),
       output: defaultLabelFor("io.output"),
     })
@@ -623,17 +619,50 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
         ...extraction.child,
       })
       const state = useStore.getState()
-      const { workflow: parent, callId } = extraction.replaceIn(state.toWorkflow(), {
+      // The canvas stays open while the sub-workflow is created. Looking
+      // around is fine; an edit means the two no longer fit together.
+      const definition = (wf: VisualWorkflow) =>
+        workflowDefinitionDigest({ ...wf, viewport: undefined })
+      if (
+        state.editRevision !== editRevision &&
+        definition(state.toWorkflow()) !== definition(workflow)
+      ) {
+        toast.warning(t("extractChanged", { name: child.name }), {
+          duration: Infinity,
+          action: {
+            label: t("extractChangedOpen"),
+            onClick: () => router.push(`/workflows/editor?id=${encodeURIComponent(child.id)}`),
+          },
+          cancel: {
+            label: t("extractChangedDelete"),
+            onClick: () =>
+              void deleteAuthoredWorkflows([child], {
+                seen: { [child.id]: unusedDeletionScope(child) },
+              }).then(
+                ([outcome]) => {
+                  if (outcome.status === "changed") {
+                    toast.warning(t("extractChangedKept", { name: child.name }))
+                  } else if (outcome.status !== "deleted") {
+                    toast.error(outcome.error)
+                  }
+                },
+                (error) => toast.error(error instanceof Error ? error.message : String(error))
+              ),
+          },
+        })
+        return
+      }
+      const { workflow: parent, callId } = extraction.withCall({
         workflowId: child.id,
         label: child.name,
       })
-      state.applyWorkflowTransaction(parent)
+      if (!state.applyWorkflowTransaction(parent)) throw new Error(t("saveFailed"))
       state.setSelectedNodes([callId])
       toast.success(t("extracted", { name: child.name }))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("saveFailed"))
     }
-  }, [readOnly, useStore, workflowName, t, tPlaybook])
+  }, [readOnly, useStore, router, workflowName, t, tPlaybook])
 
   const handleUndo = useCallback(() => useStore.temporal.getState().undo(), [useStore])
   const handleRedo = useCallback(() => useStore.temporal.getState().redo(), [useStore])
@@ -732,7 +761,10 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
   // CanvasInner fires during a node drag (setNodes + alignment-guide state) —
   // inline arrows here would defeat the memo by changing identity each render.
   const handleOpenPalette = useCallback(() => setPaletteOpen(true), [])
-  const togglePalette = useCallback(() => setPaletteOpen((v) => !v), [])
+  const togglePalette = useCallback(
+    () => handlePaletteOpenChange(!paletteShown),
+    [handlePaletteOpenChange, paletteShown]
+  )
   const handleOpenSpotlight = useCallback(() => setSpotlightOpen(true), [])
   const handleOpenShortcuts = useCallback(() => setShortcutsOpen(true), [])
   const handleAddSticky = useCallback(
@@ -780,7 +812,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
       }
       // Tab → keyboard create+connect (C3): with exactly one node selected,
       // stage a node to its right wired from its default output handle. The
-      // pendingConnectFrom effect then opens the palette to pick the kind.
+      // palette shows while one is pending, to pick the kind.
       if (e.key === "Tab" && !mod && !e.shiftKey) {
         if (isEditableTarget(e.target)) return
         const state = useStore.getState()
@@ -1159,7 +1191,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
         </ResizablePanel>
       </ResizablePanelGroup>
       <CommandPalette
-        open={paletteOpen}
+        open={paletteShown}
         onOpenChange={handlePaletteOpenChange}
         currentWorkflowId={workflowId}
         onAddNode={handleAddFromPalette}

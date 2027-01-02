@@ -213,7 +213,7 @@ export function WorkflowLibrary() {
       setDifyFiles((waiting) => [...waiting, ...queued])
       if (files.length === 0) return
     }
-    let imported = 0
+    const created = new Set<string>()
     const failed: string[] = []
     const allParsed: ReturnType<typeof parseWorkflowsImport> = []
     for (const file of files) {
@@ -239,23 +239,32 @@ export function WorkflowLibrary() {
       }))
       try {
         await createAuthoredWorkflows(workflows)
-        imported += workflows.length
+        for (const { id } of workflows) created.add(id)
       } catch {
         failed.push(...workflows.map((workflow) => workflow.draft.name))
       }
     }
-    if (imported > 0) toast.success(t("import.success", { count: imported }))
-    if (plan.externalReferences.length > 0 && imported > 0) {
+    if (created.size > 0) toast.success(t("import.success", { count: created.size }))
+    if (plan.externalReferences.length > 0 && created.size > 0) {
       const existing = await getDb().workflows.bulkGet(plan.externalReferences)
       const missingCount = existing.filter((row) => !row).length
       if (missingCount > 0) {
         toast.warning(t("import.unresolvedReferences", { count: missingCount }))
       }
     }
+    const unpinned = plan.unresolvedVersions.filter(({ workflowId }) => created.has(workflowId))
+    if (unpinned.length > 0) {
+      toast.warning(
+        t("import.unresolvedVersions", {
+          count: unpinned.length,
+          steps: unpinned.map(({ step }) => step).join(", "),
+        })
+      )
+    }
     if (failed.length > 0) {
       toast.error(t("import.failed", { count: failed.length }), { description: failed.join(", ") })
     }
-    if (imported === 0 && failed.length === 0) toast.message(t("import.empty"))
+    if (created.size === 0 && failed.length === 0) toast.message(t("import.empty"))
   }
 
   const handleDragStart = (event: DragStartEvent) => {

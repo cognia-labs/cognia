@@ -4,11 +4,12 @@
  * lives in one place.
  */
 
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import type { EditorStore } from "./store"
 import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { assertWorkflowWritable } from "@/lib/workflow/definition/read-only"
+import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import type { WorkflowVersionExport } from "@/lib/workflow/versioning/version-workbench"
 import {
   validateGraphIntegrity,
@@ -180,6 +181,13 @@ export interface PreparedWorkflowImportPlan {
   groups: PreparedImportedWorkflow[][]
   /** Distinct workflow ids referenced by nodes that were NOT part of the imported batch. */
   externalReferences: string[]
+  /**
+   * Steps pinned to a version of a workflow of the batch. A file holds no
+   * versions, and the copy has none yet, so these steps keep a pin that fails
+   * their run until the user picks a version: running another one instead would
+   * answer for the wrong workflow.
+   */
+  unresolvedVersions: { workflowId: string; stepId: string; step: string }[]
 }
 
 function defaultAllocateImportWorkflowId(): string {
@@ -189,8 +197,8 @@ function defaultAllocateImportWorkflowId(): string {
 /**
  * Prepare a batch of parsed imported workflows for persistence (ADV-09):
  *   1. Allocate fresh workflow ids for every entry and map `oldId → newId`.
- *   2. Rewrite in-bundle references (`flow.subworkflow` and
- *      `trigger.workflow.completed`) to the fresh ids.
+ *   2. Point the steps that name another workflow of the batch (each kind says
+ *      in its catalog entry which params do, `workflowRef`) at its fresh id.
  *   3. Strip stale `published` envelopes so fresh copies require explicit publish.
  *   4. Group the workflows that refer to one another, and report references to
  *      workflows outside the batch so the caller can warn the user.
@@ -212,23 +220,31 @@ export function prepareImportedWorkflowsForCreation(
   }
 
   const externalRefSet = new Set<string>()
+  const unresolvedVersions: PreparedWorkflowImportPlan["unresolvedVersions"] = []
   const linked = new Map(allocated.map(({ id }) => [id, new Set<string>()]))
 
-  const rewriteRef = (
-    ownerId: string,
-    rawTarget: unknown
-  ): { next: string; changed: boolean } | undefined => {
-    if (typeof rawTarget !== "string") return undefined
-    const trimmed = rawTarget.trim()
-    if (!trimmed) return undefined
-    const mapped = idMap.get(trimmed)
-    if (mapped) {
-      linked.get(ownerId)!.add(mapped)
-      linked.get(mapped)!.add(ownerId)
-      return { next: mapped, changed: mapped !== rawTarget }
+  const relinked = (ownerId: string, node: WorkflowNode): WorkflowNode => {
+    const ref = nodeCatalogEntry(node.type, node.typeVersion).workflowRef
+    if (!ref) return node
+    const params = (node.data?.params ?? {}) as Record<string, unknown>
+    const target = typeof params[ref.id] === "string" ? (params[ref.id] as string).trim() : ""
+    // An expression only names a workflow once the step runs.
+    if (!target || target.includes("{{")) return node
+    const counts = !ref.when || params[ref.when.param] === ref.when.is
+    const copy = idMap.get(target)
+    if (!copy) {
+      if (counts) externalRefSet.add(target)
+      return node
     }
-    externalRefSet.add(trimmed)
-    return undefined
+    if (counts) {
+      linked.get(ownerId)!.add(copy)
+      linked.get(copy)!.add(ownerId)
+      const version = ref.version ? params[ref.version] : undefined
+      if (typeof version === "string" && version.trim()) {
+        unresolvedVersions.push({ workflowId: ownerId, stepId: node.id, step: node.data.label })
+      }
+    }
+    return { ...node, data: { ...node.data, params: { ...params, [ref.id]: copy } } }
   }
 
   const byId = new Map<string, PreparedImportedWorkflow>()
@@ -237,19 +253,7 @@ export function prepareImportedWorkflowsForCreation(
     delete cloned.id
     delete cloned.published
     if (Array.isArray(cloned.nodes)) {
-      cloned.nodes = cloned.nodes.map((node) => {
-        const params = (node.data?.params ?? {}) as Record<string, unknown>
-        if (node.type === "flow.subworkflow" || node.type === "trigger.workflow.completed") {
-          const rewritten = rewriteRef(item.id, params.workflowId)
-          if (rewritten?.changed) {
-            return {
-              ...node,
-              data: { ...node.data, params: { ...params, workflowId: rewritten.next } },
-            }
-          }
-        }
-        return node
-      })
+      cloned.nodes = cloned.nodes.map((node) => relinked(item.id, node))
     }
     byId.set(item.id, {
       id: item.id,
@@ -272,5 +276,6 @@ export function prepareImportedWorkflowsForCreation(
   return {
     groups,
     externalReferences: [...externalRefSet],
+    unresolvedVersions,
   }
 }

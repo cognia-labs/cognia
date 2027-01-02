@@ -59,7 +59,7 @@ function split(wf: VisualWorkflow, ...ids: string[]) {
   const extraction = extract(wf, ...ids)
   if ("reason" in extraction) throw new Error(`refused: ${JSON.stringify(extraction)}`)
   const child = asWorkflow(extraction)
-  const { workflow: parent, callId } = extraction.replaceIn(wf, {
+  const { workflow: parent, callId } = extraction.withCall({
     workflowId: "wf_child",
     label: "Child",
   })

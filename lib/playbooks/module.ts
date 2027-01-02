@@ -15,10 +15,10 @@ export default defineHostModule({
   stage: "beta",
   acceptance: { realSmoke: "pending" },
   dependsOn: [],
-  // "Open as workflow" in the skill detail calls the sync; the editor page and
-  // the library run dialog read through `loadFreshWorkflow`.
+  // "Open as workflow" in the skill detail calls the sync; the editor page reads
+  // through `loadFreshWorkflow`.
   api: ["lib/playbooks/derived-workflow.ts"],
-  // The same fresh read for runners outside the UI (`/workflow`, the eval
+  // The fresh read every run starts from (the library, `/workflow`, the eval
   // target), which reach it through the workflow module instead of importing
   // this one (ADR-0254 §2).
   provides: [{ port: "fresh-workflows", load: () => import("./fresh-workflows-port") }],

@@ -3,7 +3,7 @@
   "revert": "还原到已保存",
   "revertCancel": "取消",
   "revertConfirm": "还原",
-  "revertConfirmDescription": "放弃所有未保存的更改并恢复到该工作流上次保存的版本？此操作无法撤销。",
+  "revertConfirmDescription": "用该工作流上次保存的版本替换未保存的更改？在关闭该工作流之前，可以用撤销找回这些更改。",
   "revertConfirmTitle": "还原未保存的更改？",
   "reverted": "已还原到上次保存的版本",
   "run": "试跑草稿",

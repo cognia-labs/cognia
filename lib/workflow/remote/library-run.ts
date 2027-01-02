@@ -1,22 +1,25 @@
 /**
- * A workflow library's Run on a phone: a formal run of the PUBLISHED
- * workflow, where it lives.
+ * A workflow library's Run, where the workflow lives.
  *
- * On a paired phone the run is queued to the Host (`workflow_trigger_manual`),
+ * What runs is what the person saw: the published version, or the saved draft
+ * of an unpublished workflow. Once it is another one, the run is refused and
+ * the person looks again, because what they entered was for the one shown.
+ *
+ * On a paired client the run is queued to the Host (`workflow_trigger_manual`),
  * which admits the published deployment and answers with the run, or refuses
  * with a reason the queue keeps (`lib/workflow/remote/host-commands.ts`). A
  * workflow the synced row says is not published is not queued at all: it
- * could only be refused, and "queued" was the one thing the phone used to say
- * while the Host quietly ran nothing. Its editor's Run previews the draft.
+ * could only be refused. Its editor's Run previews the draft.
  *
- * A standalone phone owns its workflows, and no queue runner serves it, so
- * the run happens here, the way the desktop library runs one: the published
- * deployment when there is one, otherwise a preview of the saved draft.
- *
- * Either way a workflow that declares start inputs asks for them first.
+ * Everywhere else the workflow runs here: the published deployment when there
+ * is one, otherwise a preview of the saved draft.
  */
 
 import { enqueueUnlessQueued } from "@/lib/db/mobile-outbound-queue"
+import { getWorkflowRun } from "@/lib/db/workflows"
+import { readFreshWorkflow } from "@/lib/workflow/library/fresh-workflow"
+import type { FreshWorkflowRead } from "@/types/modules/ports/fresh-workflows"
+import type { WorkflowEnvironment } from "@cognia/plugin-contract/types/workflow/deployment"
 import type {
   VisualWorkflow,
   WorkflowTriggeredFrom,
@@ -25,6 +28,7 @@ import type {
 import { declaredInputs, runInputSchema } from "@/lib/workflow/definition/published-interface"
 import { askRunInputs } from "@/lib/workflow/runs/run-inputs-request"
 
+import { workflowDefinitionDigest } from "./definition"
 import type { startWorkflowPreviewRun, triggerPublishedWorkflowRun } from "./host-commands"
 import { workflowRunRefusalOf } from "./run-rejection"
 import { workflowWriteAuthority } from "./write-authority"
@@ -38,19 +42,43 @@ export type LibraryRunOutcome =
   | { status: "not-published" }
   /** The person closed the form that asks for start inputs. */
   | { status: "cancelled" }
-  /** Standalone: the run exists here. */
-  | { status: "started"; workflowId: string; runId: string }
-  /** Standalone: placement chose another Host for the published run. */
+  /** The run exists here. `waiting`: for a free slot of its workflow. */
+  | { status: "started"; workflowId: string; runId: string; waiting?: true }
+  /** Placement chose another Host for the published run. */
   | { status: "handed-off"; targetRef: string }
-  /** Standalone: admission refused it. */
+  /** Something else would run than what the person saw. Nothing started. */
+  | { status: "changed" }
+  | { status: "missing" }
+  /** It follows a playbook that can no longer be compiled. */
+  | { status: "source-unavailable"; skillId: string }
+  /** It follows a playbook with steps this version cannot run. */
+  | { status: "dormant"; count: number }
+  /** Admission refused it. */
   | { status: "refused"; reason: string; detail: string }
+
+/** The published version, or the saved draft, that somebody saw and means to run. */
+export type LibraryRunSource =
+  | { kind: "published"; environment?: WorkflowEnvironment; versionId?: string }
+  | { kind: "draft"; definitionDigest?: string }
+
+export interface LibraryRunRequest {
+  workflow: Pick<VisualWorkflow, "id" | "name">
+  source: LibraryRunSource
+  /** What the run starts with. */
+  input?: unknown
+  /** See `StartWorkflowPreviewRunInput.ignorePins`. */
+  ignorePins?: true
+  triggeredBy?: WorkflowTriggeredFrom
+}
 
 export interface LibraryRunDeps {
   authority: () => "local" | "host"
   askInputs: typeof askRunInputs
   enqueueUnlessQueued: typeof enqueueUnlessQueued
   triggerPublished: typeof triggerPublishedWorkflowRun
-  startPreview: (input: Parameters<typeof startWorkflowPreviewRun>[0]) => Promise<{ runId: string }>
+  startPreview: (...args: Parameters<typeof startWorkflowPreviewRun>) => Promise<{ runId: string }>
+  loadFresh: (workflowId: string) => Promise<FreshWorkflowRead>
+  getRun: typeof getWorkflowRun
 }
 
 const defaultDeps: LibraryRunDeps = {
@@ -61,62 +89,131 @@ const defaultDeps: LibraryRunDeps = {
   // paired phone's library never needs it.
   triggerPublished: async (input) =>
     (await import("./host-commands")).triggerPublishedWorkflowRun(input),
-  startPreview: async (input) => (await import("./host-commands")).startWorkflowPreviewRun(input),
+  startPreview: async (...args) =>
+    (await import("./host-commands")).startWorkflowPreviewRun(...args),
+  loadFresh: readFreshWorkflow,
+  getRun: getWorkflowRun,
 }
+
+/** Refusals that say the library showed something else than what runs now. */
+const CHANGED: ReadonlySet<string> = new Set([
+  "deployment-changed",
+  "deployment-not-found",
+  "draft_changed",
+])
 
 /** A library Run has a person in front of it (risk gates ask them). */
 const LIBRARY_ORIGIN: WorkflowTriggeredFrom = { source: "ui" }
 
 export type LibraryRunTarget = Pick<
   VisualWorkflow,
-  "id" | "name" | "nodes" | "interface" | "published"
+  "id" | "name" | "nodes" | "interface" | "published" | "derivedFrom"
 >
 
+/** What a library row shows: its published version, or its draft. */
+export function shownRunSource(workflow: LibraryRunTarget): LibraryRunSource {
+  const { published, derivedFrom } = workflow
+  if (published) {
+    return { kind: "published", ...(published.versionId ? { versionId: published.versionId } : {}) }
+  }
+  // A compiled row is not a draft anybody wrote: its playbook is what runs.
+  return derivedFrom
+    ? { kind: "draft" }
+    : { kind: "draft", definitionDigest: workflowDefinitionDigest(workflow as VisualWorkflow) }
+}
+
+/** Run what the row shows, after asking for the start inputs it declares. */
 export async function runWorkflowFromLibrary(
   workflow: LibraryRunTarget,
   overrides: Partial<LibraryRunDeps> = {}
 ): Promise<LibraryRunOutcome> {
   const deps: LibraryRunDeps = { ...defaultDeps, ...overrides }
 
-  const onHost = deps.authority() === "host"
-  if (onHost && !workflow.published) return { status: "not-published" }
+  const source = shownRunSource(workflow)
+  if (source.kind === "draft" && deps.authority() === "host") return { status: "not-published" }
 
   const schema = runInputSchema(workflow)
-  let inputs: Record<string, unknown> | undefined
+  let input: Record<string, unknown> | undefined
   if (schema && declaredInputs(schema).length > 0) {
-    inputs = await deps.askInputs({ name: workflow.name, schema })
-    if (!inputs) return { status: "cancelled" }
+    input = await deps.askInputs({ name: workflow.name, schema })
+    if (!input) return { status: "cancelled" }
   }
+  return startLibraryRun({ workflow, source, ...(input ? { input } : {}) }, overrides)
+}
 
-  if (onHost) {
+/** Start the run a person asked for, and answer as soon as it is accepted. */
+export async function startLibraryRun(
+  { workflow, source, input, ignorePins, triggeredBy = LIBRARY_ORIGIN }: LibraryRunRequest,
+  overrides: Partial<LibraryRunDeps> = {}
+): Promise<LibraryRunOutcome> {
+  const deps: LibraryRunDeps = { ...defaultDeps, ...overrides }
+  const workflowId = workflow.id
+
+  if (deps.authority() === "host") {
+    // The command runs the production version, and nothing else.
+    if (source.kind === "draft" || (source.environment ?? "production") !== "production") {
+      return { status: "not-published" }
+    }
     const { alreadyQueued } = await deps.enqueueUnlessQueued({
       command: "workflow_trigger_manual",
-      payload: { workflowId: workflow.id, ...(inputs ? { input: inputs } : {}) },
+      payload: {
+        workflowId,
+        ...(source.versionId ? { versionId: source.versionId } : {}),
+        ...(input === undefined ? {} : { input }),
+      },
       label: workflow.name,
     })
     return alreadyQueued ? { status: "already-queued" } : { status: "queued" }
   }
 
+  // A compiled row may come from an older playbook (ADR-0254 §2).
+  const fresh = await deps.loadFresh(workflowId)
+  if (fresh.status === "not-found") return { status: "missing" }
+  if (fresh.status === "source-unavailable") {
+    return {
+      status: "source-unavailable",
+      skillId: fresh.workflow.derivedFrom?.skillId ?? workflowId,
+    }
+  }
+  if (fresh.dormantSteps > 0) return { status: "dormant", count: fresh.dormantSteps }
+
   try {
-    if (!workflow.published) {
-      const { runId } = await deps.startPreview({
-        workflowId: workflow.id,
-        mode: "full",
-        ...(inputs ? { inputs } : {}),
-        triggeredBy: LIBRARY_ORIGIN,
-      })
-      return { status: "started", workflowId: workflow.id, runId }
+    if (source.kind === "draft") {
+      if (fresh.workflow.published) return { status: "changed" }
+      const { runId } = await deps.startPreview(
+        {
+          workflowId,
+          mode: "full",
+          ...(source.definitionDigest ? { definitionDigest: source.definitionDigest } : {}),
+          ...(input === undefined ? {} : { inputs: input as Record<string, unknown> }),
+          ...(ignorePins ? { ignorePins } : {}),
+          triggeredBy,
+        },
+        { getWorkflow: async () => fresh.workflow }
+      )
+      return { status: "started", workflowId, runId }
     }
     const accepted = await deps.triggerPublished({
-      workflowId: workflow.id,
-      ...(inputs ? { input: inputs } : {}),
-      triggeredBy: LIBRARY_ORIGIN,
+      workflowId,
+      ...(source.environment ? { environment: source.environment } : {}),
+      ...(source.versionId ? { versionId: source.versionId } : {}),
+      ...(input === undefined ? {} : { input }),
+      triggeredBy,
     })
-    return accepted.status === "admitted"
-      ? { status: "started", workflowId: workflow.id, runId: accepted.runId }
-      : { status: "handed-off", targetRef: accepted.targetRef }
+    if (accepted.status !== "admitted") {
+      return { status: "handed-off", targetRef: accepted.targetRef }
+    }
+    const { runId } = accepted
+    const run = await deps.getRun(runId)
+    return {
+      status: "started",
+      workflowId,
+      runId,
+      ...(run?.status === "pending" && run.queuedAt ? { waiting: true } : {}),
+    }
   } catch (error) {
     const refusal = workflowRunRefusalOf(error)
+    if (refusal && CHANGED.has(refusal.reason)) return { status: "changed" }
     if (refusal) return { status: "refused", ...refusal }
     throw error
   }

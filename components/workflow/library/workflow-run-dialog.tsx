@@ -2,16 +2,14 @@
 
 /**
  * WorkflowRunDialog — start a fresh run of a saved workflow straight from the
- * library, optionally with a JSON trigger payload. Reuses the orchestrator's
- * the published placement bridge when a deployment exists, or the draft
- * orchestrator otherwise (a `trigger.manual` event from the desktop).
- * Live progress is surfaced globally by `WorkflowRunToaster`, so this dialog
- * only confirms the run started.
+ * library, optionally with a JSON trigger payload. `startLibraryRun` runs what
+ * the dialog shows, where the workflow lives: the published version of the
+ * chosen environment, or the saved draft. Live progress is surfaced globally
+ * by `WorkflowRunToaster`, so this dialog only says what came of the start.
  */
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
-import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { PlayIcon } from "lucide-react"
@@ -34,13 +32,14 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { getWorkflowDeployment } from "@/lib/db/workflow-deployments"
-import { loadFreshWorkflow } from "@/lib/playbooks/derived-workflow"
-import { executeDeployedWorkflow } from "@/lib/workflow/runtime/execution-authority"
-import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
-import { dispatchTrigger } from "@/lib/workflow/runtime/trigger-bridge"
-import type { WorkflowAdmissionReceipt } from "@/lib/workflow/runtime/placed-trigger"
-import { workflowRunHref } from "@/lib/workflow/runs/run-href"
-import type { TriggerEvent, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
+import {
+  shownRunSource,
+  startLibraryRun,
+  type LibraryRunSource,
+} from "@/lib/workflow/remote/library-run"
+import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
+import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { useLibraryRunProblem, useLibraryRunReport } from "./use-library-run-report"
 
 export interface WorkflowRunDialogProps {
   workflow: WorkflowRow
@@ -61,24 +60,35 @@ export function parseRunPayload(text: string): { ok: true; value: unknown } | { 
 
 export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunDialogProps) {
   const t = useTranslations("workflows.card")
-  const tPlaybook = useTranslations("workflows.playbook")
-  const router = useRouter()
+  const problemOf = useLibraryRunProblem()
+  const report = useLibraryRunReport()
   const [payloadText, setPayloadText] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [selectedEnv, setSelectedEnv] = useState<"production" | "staging">("production")
-  const stagingDeployment = useLiveQuery(
-    () => (open ? getWorkflowDeployment(workflow.id, "staging") : Promise.resolve(undefined)),
-    [open, workflow.id]
-  )
-  const hasStaging = stagingDeployment?.status === "active"
-  const isPublished = Boolean(workflow.published?.deploymentId)
-  const effectiveEnv: "production" | "staging" | "draft" =
-    hasStaging && (selectedEnv === "staging" || !isPublished)
-      ? "staging"
-      : isPublished
-        ? "production"
-        : "draft"
+  const onHost = workflowWriteAuthority() === "host"
+  // Only the Host knows its staging version, so a paired client asks for none.
+  // `asked` tells the answer from the one of a dialog that was still closed.
+  const staging = useLiveQuery(async () => {
+    const row = open && !onHost ? await getWorkflowDeployment(workflow.id, "staging") : undefined
+    return { asked: open, versionId: row?.status === "active" ? row.versionId : undefined }
+  }, [open, onHost, workflow.id])
+  const stagingVersion = staging?.asked ? staging.versionId : undefined
+  const isPublished = Boolean(workflow.published)
+  const runsStaging = Boolean(stagingVersion) && (selectedEnv === "staging" || !isPublished)
+  const source = useMemo<LibraryRunSource | undefined>(() => {
+    if (!open) return undefined
+    return runsStaging
+      ? { kind: "published", environment: "staging", versionId: stagingVersion }
+      : shownRunSource(workflow)
+  }, [open, runsStaging, stagingVersion, workflow])
+
+  // What the person last had in front of them. Publishing, saving or taking the
+  // workflow offline meanwhile changes what Run would do under their hands.
+  const shown = source && staging?.asked ? JSON.stringify(source) : undefined
+  const [seen, setSeen] = useState<string | undefined>(undefined)
+  if (!open && seen !== undefined) setSeen(undefined)
+  if (shown !== undefined && seen === undefined) setSeen(shown)
 
   const handleRun = async () => {
     const parsed = parseRunPayload(payloadText)
@@ -86,107 +96,42 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
       setError(t("runDialog.invalidJson"))
       return
     }
+    if (!source || shown === undefined) return
+    if (shown !== seen) {
+      setSeen(shown)
+      setError(t("runDialog.changed"))
+      return
+    }
     setError(null)
     setBusy(true)
     try {
-      // The library row may be a playbook-derived copy compiled from an older
-      // playbook: run what the playbook compiles to now (ADR-0254 §2).
-      const fresh = await loadFreshWorkflow(workflow.id)
-      if (fresh.status === "not-found") {
-        setError(t("runDialog.missing"))
+      const outcome = await startLibraryRun({
+        workflow,
+        source,
+        input: parsed.value,
+        ignorePins: true,
+        triggeredBy: { source: "desktop" },
+      })
+      const problem = problemOf(workflow.name, outcome)
+      if (problem) {
+        setError(problem)
         return
       }
-      if (fresh.status === "source-unavailable") {
-        setError(
-          tPlaybook("notRunnable", { skillId: fresh.workflow.derivedFrom?.skillId ?? workflow.id })
-        )
-        return
-      }
-      if (fresh.dormant.length > 0) {
-        setError(tPlaybook("dormantNotRunnable", { count: fresh.dormant.length }))
-        return
-      }
-      const current = fresh.workflow
-      const trigger: TriggerEvent = {
-        workflowId: current.id,
-        kind: "trigger.manual",
-        payload: parsed.value,
-        originAt: Date.now(),
-      }
-      let receipt: WorkflowAdmissionReceipt | undefined
-      if (effectiveEnv === "staging") {
-        let notifyAdmitted!: (runId: string) => void
-        const admitted = new Promise<string>((resolve) => {
-          notifyAdmitted = resolve
-        })
-        const executionPromise = executeDeployedWorkflow({
-          workflowId: current.id,
-          environment: "staging",
-          entrypoint: "desktop",
-          caller: "workflow-library-ui",
-          triggerKind: "trigger.manual",
-          payload: parsed.value,
-          triggeredBy: { source: "desktop" },
-          onAdmitted: (runId) => {
-            receipt = { kind: "run", runId }
-            notifyAdmitted(runId)
-          },
-        })
-        await Promise.race([
-          admitted,
-          executionPromise.then((res) => {
-            if (!receipt && res?.runId) receipt = { kind: "run", runId: res.runId }
-          }),
-        ])
-        void executionPromise.catch(() => undefined)
-      } else if (current.published?.deploymentId) {
-        await dispatchTrigger(trigger, {
-          triggeredBy: { source: "desktop" },
-          onAdmitted: (admitted) => {
-            receipt = admitted
-          },
-        })
-      } else {
-        // Draft previews stay local; only immutable published artifacts are placeable.
-        let notifyPersisted!: (runId: string) => void
-        const persisted = new Promise<string>((resolve) => {
-          notifyPersisted = resolve
-        })
-        const runPromise = runWorkflow({
-          workflow: current,
-          trigger,
-          triggeredBy: { source: "desktop" },
-          onPersisted: (runId) => {
-            receipt = { kind: "run", runId }
-            notifyPersisted(runId)
-          },
-        })
-        await Promise.race([
-          persisted,
-          runPromise.then((res) => {
-            if (!receipt && res?.runId) receipt = { kind: "run", runId: res.runId }
-          }),
-        ])
-        void runPromise.catch(() => undefined)
-      }
-      if (receipt?.kind === "handoff") {
-        toast.success(t("runHandedOff", { target: receipt.targetRef }))
-      } else if (receipt?.kind === "run") {
-        const href = workflowRunHref(current.id, receipt.runId)
-        toast.success(t("runStarted"), {
-          action: { label: t("openRun"), onClick: () => router.push(href) },
-        })
-      } else {
-        toast.success(t("runStarted"))
-      }
+      report(workflow.name, outcome)
       onOpenChange(false)
       setPayloadText("")
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("runDialog.invalidJson"))
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
   }
+
+  const notRunnable = onHost && !isPublished
+  const version =
+    workflow.published?.versionId ??
+    workflow.published?.deploymentId ??
+    t("runDialog.envProduction")
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -195,12 +140,15 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
           <DialogTitle>{t("runDialog.title", { name: workflow.name })}</DialogTitle>
           <DialogDescription>{t("runDialog.description")}</DialogDescription>
         </DialogHeader>
-        {hasStaging ? (
+        {stagingVersion ? (
           <div className="space-y-1.5">
             <Label htmlFor="workflow-run-environment">{t("runDialog.environmentLabel")}</Label>
             <Select
-              value={effectiveEnv === "staging" ? "staging" : "production"}
-              onValueChange={(value) => setSelectedEnv(value as "production" | "staging")}
+              value={runsStaging ? "staging" : "production"}
+              onValueChange={(value) => {
+                setSelectedEnv(value as "production" | "staging")
+                setSeen(undefined)
+              }}
             >
               <SelectTrigger
                 id="workflow-run-environment"
@@ -221,15 +169,11 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
           className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
           data-testid="workflow-run-mode-banner"
         >
-          {effectiveEnv === "staging"
-            ? t("runDialog.modeStaging", {
-                version: stagingDeployment?.versionId ?? "",
-              })
+          {runsStaging
+            ? t("runDialog.modeStaging", { version: stagingVersion ?? "" })
             : isPublished
-              ? t("runDialog.modePublished", {
-                  version: workflow.published?.versionId ?? workflow.published?.deploymentId ?? "",
-                })
-              : t("runDialog.modeDraft")}
+              ? t(onHost ? "runDialog.modeHost" : "runDialog.modePublished", { version })
+              : t(onHost ? "runDialog.modeHostDraft" : "runDialog.modeDraft")}
         </p>
         <div className="space-y-2">
           <Label htmlFor="workflow-run-payload">{t("runDialog.payloadLabel")}</Label>
@@ -255,9 +199,13 @@ export function WorkflowRunDialog({ workflow, open, onOpenChange }: WorkflowRunD
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             {t("runDialog.cancel")}
           </Button>
-          <Button onClick={handleRun} disabled={busy} data-testid="workflow-run-submit">
+          <Button
+            onClick={handleRun}
+            disabled={busy || notRunnable || shown === undefined}
+            data-testid="workflow-run-submit"
+          >
             <PlayIcon className="mr-1 size-4" />
-            {effectiveEnv === "staging"
+            {runsStaging
               ? t("runDialog.runStagingButton")
               : isPublished
                 ? t("runDialog.runPublishedButton")

@@ -216,6 +216,51 @@ describe("WorkflowLibrary", () => {
     }
   })
 
+  it("names the steps pinned to a version that the file does not hold (W35)", async () => {
+    const warning = jest.spyOn(toast, "warning")
+    const bundle = JSON.stringify({
+      version: 1,
+      workflows: [
+        {
+          id: "wf_evals",
+          name: "Evals",
+          nodes: [
+            {
+              id: "eval",
+              type: "eval.run",
+              typeVersion: 1,
+              position: { x: 0, y: 0 },
+              data: {
+                label: "Score it",
+                params: {
+                  datasetId: "ds",
+                  targetKind: "workflow",
+                  workflowId: "wf_target",
+                  versionId: "v1",
+                },
+              },
+            },
+          ],
+          edges: [],
+        },
+        { id: "wf_target", name: "Target", nodes: [], edges: [] },
+      ],
+    })
+    render(<WorkflowLibrary />)
+    await screen.findByTestId("workflow-empty-root")
+    fireEvent.change(screen.getByTestId("workflow-import-input"), {
+      target: { files: [new File([bundle], "bundle.json")] },
+    })
+    await waitFor(() => expect(warning).toHaveBeenCalledTimes(1))
+    expect(warning.mock.calls[0][0]).toContain("Score it")
+    const rows = await listWorkflows()
+    const target = rows.find((row) => row.name === "Target")!
+    expect(rows.find((row) => row.name === "Evals")!.nodes[0].data.params).toMatchObject({
+      workflowId: target.id,
+    })
+    warning.mockRestore()
+  })
+
   it("shows what a Dify file becomes before importing it, one file after the other", async () => {
     const folder = await createFolder({ name: "Reports" })
     useWorkflowLibraryStore.setState({ currentFolderId: folder.id })

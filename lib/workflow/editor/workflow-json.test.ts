@@ -315,5 +315,54 @@ describe("workflow-json", () => {
       // Out-of-bundle reference is left intact and surfaced in externalReferences.
       expect(plan.externalReferences).toEqual(["wf_external_only"])
     })
+
+    // W35: `eval.run` came in with the workflow it evaluates and went on
+    // evaluating the original, or nothing.
+    it("points an evaluation at the copy it was imported with, and says its version is missing", () => {
+      let counter = 0
+      const evaluation = (id: string, params: Record<string, unknown>) => ({
+        id,
+        type: "eval.run" as const,
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: id, params: { datasetId: "ds", ...params } },
+      })
+      const plan = prepareImportedWorkflowsForCreation(
+        [
+          {
+            id: "wf_evals",
+            name: "Evals",
+            nodes: [
+              evaluation("latest", { targetKind: "workflow", workflowId: "wf_target" }),
+              evaluation("pinned", {
+                targetKind: "workflow",
+                workflowId: "wf_target",
+                versionId: "v1",
+              }),
+              evaluation("chat", { targetKind: "chat", model: "m", workflowId: "wf_gone" }),
+              evaluation("dynamic", { targetKind: "workflow", workflowId: "{{ $vars.target }}" }),
+            ],
+            edges: [],
+          },
+          { id: "wf_target", name: "Target", nodes: [], edges: [] },
+        ],
+        () => `wf_new_${++counter}`
+      )
+      expect(plan.groups).toHaveLength(1)
+      const [evals, target] = plan.groups[0]
+      const params = evals.draft.nodes!.map((node) => node.data.params as Record<string, unknown>)
+      expect(params.map(({ workflowId }) => workflowId)).toEqual([
+        target.id,
+        target.id,
+        "wf_gone",
+        "{{ $vars.target }}",
+      ])
+      // The pin stays, so the run fails instead of evaluating another version.
+      expect(params[1].versionId).toBe("v1")
+      expect(plan.unresolvedVersions).toEqual([
+        { workflowId: evals.id, stepId: "pinned", step: "pinned" },
+      ])
+      expect(plan.externalReferences).toEqual([])
+    })
   })
 })

@@ -78,7 +78,7 @@ describe("<TriggerButton />", () => {
     })
     const queue = await listByStatus("pending")
     expect(queue[0].command).toBe("workflow_trigger_manual")
-    expect(queue[0].payload).toEqual({ workflowId: "wf-1" })
+    expect(queue[0].payload).toEqual({ workflowId: "wf-1", versionId: "ver_1" })
     expect(queue[0].label).toBe("Daily Digest")
     expect(toastSuccess).toHaveBeenCalledWith("Queued Daily Digest")
   })

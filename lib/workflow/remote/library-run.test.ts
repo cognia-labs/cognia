@@ -1,7 +1,26 @@
 import { WorkflowRunRejectedError } from "./run-rejection"
-import { runWorkflowFromLibrary, type LibraryRunDeps } from "./library-run"
+import type { FreshWorkflowRead } from "@/types/modules/ports/fresh-workflows"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { workflowDefinitionDigest } from "./definition"
+import {
+  runWorkflowFromLibrary,
+  shownRunSource,
+  startLibraryRun,
+  type LibraryRunDeps,
+  type LibraryRunTarget,
+} from "./library-run"
 
 const published = { versionId: "ver_1", deploymentId: "dep_1" } as never
+
+/** The stored row of the unpublished workflow these tests run. */
+const fresh = { id: "wf_1", name: "Draft", nodes: [] } as unknown as VisualWorkflow
+const ready = (workflow: VisualWorkflow): FreshWorkflowRead => ({
+  status: "ready",
+  workflow,
+  dormantSteps: 0,
+})
+const digestOf = (workflow: LibraryRunTarget) =>
+  workflowDefinitionDigest(workflow as VisualWorkflow)
 
 function deps(overrides: Partial<LibraryRunDeps> = {}) {
   return {
@@ -14,6 +33,8 @@ function deps(overrides: Partial<LibraryRunDeps> = {}) {
     enqueueUnlessQueued: jest.fn(async () => ({ row: {} as never, alreadyQueued: false })),
     triggerPublished: jest.fn(async () => ({ status: "admitted" as const, runId: "run_pub" })),
     startPreview: jest.fn(async () => ({ runId: "run_preview" })),
+    loadFresh: jest.fn(async (): Promise<FreshWorkflowRead> => ready(fresh)),
+    getRun: jest.fn(async () => undefined),
     ...overrides,
   } satisfies LibraryRunDeps
 }
@@ -26,7 +47,7 @@ describe("runWorkflowFromLibrary on a paired phone", () => {
     ).resolves.toEqual({ status: "queued" })
     expect(d.enqueueUnlessQueued).toHaveBeenCalledWith({
       command: "workflow_trigger_manual",
-      payload: { workflowId: "wf_1" },
+      payload: { workflowId: "wf_1", versionId: "ver_1" },
       label: "Digest",
     })
     expect(d.triggerPublished).not.toHaveBeenCalled()
@@ -63,6 +84,7 @@ describe("runWorkflowFromLibrary on a standalone phone", () => {
     ).resolves.toEqual({ status: "started", workflowId: "wf_1", runId: "run_pub" })
     expect(d.triggerPublished).toHaveBeenCalledWith({
       workflowId: "wf_1",
+      versionId: "ver_1",
       triggeredBy: { source: "ui" },
     })
     expect(d.enqueueUnlessQueued).not.toHaveBeenCalled()
@@ -77,11 +99,15 @@ describe("runWorkflowFromLibrary on a standalone phone", () => {
       workflowId: "wf_1",
       runId: "run_preview",
     })
-    expect(d.startPreview).toHaveBeenCalledWith({
-      workflowId: "wf_1",
-      mode: "full",
-      triggeredBy: { source: "ui" },
-    })
+    expect(d.startPreview).toHaveBeenCalledWith(
+      {
+        workflowId: "wf_1",
+        mode: "full",
+        definitionDigest: digestOf(fresh),
+        triggeredBy: { source: "ui" },
+      },
+      { getWorkflow: expect.any(Function) }
+    )
   })
 
   it("reports a handoff to another Host and an admission refusal", async () => {
@@ -137,7 +163,9 @@ describe("runWorkflowFromLibrary with declared start inputs", () => {
     await expect(runWorkflowFromLibrary(live, d)).resolves.toEqual({ status: "queued" })
     expect(d.askInputs).toHaveBeenCalledWith({ name: "Digest", schema: inputSchema })
     expect(d.enqueueUnlessQueued).toHaveBeenCalledWith(
-      expect.objectContaining({ payload: { workflowId: "wf_1", input: { query: "V" } } })
+      expect.objectContaining({
+        payload: { workflowId: "wf_1", versionId: "ver_1", input: { query: "V" } },
+      })
     )
   })
 
@@ -149,7 +177,8 @@ describe("runWorkflowFromLibrary with declared start inputs", () => {
     )
     await runWorkflowFromLibrary(draft, d)
     expect(d.startPreview).toHaveBeenCalledWith(
-      expect.objectContaining({ workflowId: "wf_1", inputs: { query: "V" } })
+      expect.objectContaining({ workflowId: "wf_1", inputs: { query: "V" } }),
+      expect.anything()
     )
   })
 
@@ -168,7 +197,106 @@ describe("runWorkflowFromLibrary with declared start inputs", () => {
     await runWorkflowFromLibrary({ ...live, interface: {} }, d)
     expect(d.askInputs).not.toHaveBeenCalled()
     expect(d.enqueueUnlessQueued).toHaveBeenCalledWith(
-      expect.objectContaining({ payload: { workflowId: "wf_1" } })
+      expect.objectContaining({ payload: { workflowId: "wf_1", versionId: "ver_1" } })
     )
+  })
+})
+
+describe("startLibraryRun runs what the person saw (W04, W05, W07)", () => {
+  const here = (over: Partial<LibraryRunDeps> = {}) => deps({ authority: () => "local", ...over })
+  const workflow = { id: "wf_1", name: "Digest" }
+  const live = { kind: "published", versionId: "ver_1" } as const
+
+  it.each(["deployment-changed", "deployment-not-found"])(
+    "answers that it changed when admission says %s",
+    async (reason) => {
+      const d = here({
+        triggerPublished: jest.fn(async () => {
+          throw new WorkflowRunRejectedError(reason, "gone")
+        }),
+      })
+      await expect(startLibraryRun({ workflow, source: live }, d)).resolves.toEqual({
+        status: "changed",
+      })
+      expect(d.startPreview).not.toHaveBeenCalled()
+    }
+  )
+
+  it("does not run a draft that was saved again or published since", async () => {
+    const source = { kind: "draft", definitionDigest: "old" } as const
+    const saved = here({
+      startPreview: jest.fn(async () => {
+        throw new WorkflowRunRejectedError("draft_changed", "another definition")
+      }),
+    })
+    await expect(startLibraryRun({ workflow, source }, saved)).resolves.toEqual({
+      status: "changed",
+    })
+    const nowPublished = here({
+      loadFresh: async () => ready({ ...fresh, published: { at: 1, toolName: "d" } }),
+    })
+    await expect(startLibraryRun({ workflow, source }, nowPublished)).resolves.toEqual({
+      status: "changed",
+    })
+    expect(nowPublished.startPreview).not.toHaveBeenCalled()
+  })
+
+  it("passes the environment on, and never queues another one than production", async () => {
+    const staging = { ...live, environment: "staging" } as const
+    const d = here()
+    await startLibraryRun({ workflow, source: staging }, d)
+    expect(d.triggerPublished).toHaveBeenCalledWith(
+      expect.objectContaining({ environment: "staging", versionId: "ver_1" })
+    )
+    const paired = deps()
+    await expect(startLibraryRun({ workflow, source: staging }, paired)).resolves.toEqual({
+      status: "not-published",
+    })
+    expect(paired.enqueueUnlessQueued).not.toHaveBeenCalled()
+  })
+
+  it("tells a run that waits for a slot from one that started", async () => {
+    const d = here({
+      getRun: jest.fn(async () => ({ status: "pending", queuedAt: 5 }) as never),
+    })
+    await expect(startLibraryRun({ workflow, source: live }, d)).resolves.toEqual({
+      status: "started",
+      workflowId: "wf_1",
+      runId: "run_pub",
+      waiting: true,
+    })
+  })
+
+  it("runs what a playbook compiles to now, and nothing it cannot", async () => {
+    const compiled = { ...fresh, derivedFrom: { kind: "playbook", skillId: "review" } } as never
+    expect(shownRunSource(compiled)).toEqual({ kind: "draft" })
+    const startPreview = jest.fn(async () => ({ runId: "run_preview" }))
+    const d = here({ loadFresh: async () => ready(compiled), startPreview })
+    await startLibraryRun({ workflow, source: { kind: "draft" }, ignorePins: true }, d)
+    const [input, overrides] = startPreview.mock.calls[0] as unknown as [
+      { ignorePins?: true },
+      { getWorkflow: () => Promise<unknown> },
+    ]
+    expect(input.ignorePins).toBe(true)
+    await expect(overrides.getWorkflow()).resolves.toBe(compiled)
+
+    const outcomes: [FreshWorkflowRead, unknown][] = [
+      [{ status: "not-found" }, { status: "missing" }],
+      [
+        { status: "source-unavailable", workflow: compiled },
+        { status: "source-unavailable", skillId: "review" },
+      ],
+      [
+        { status: "ready", workflow: compiled, dormantSteps: 1 },
+        { status: "dormant", count: 1 },
+      ],
+    ]
+    for (const [loaded, outcome] of outcomes) {
+      const blocked = here({ loadFresh: async () => loaded })
+      await expect(
+        startLibraryRun({ workflow, source: { kind: "draft" } }, blocked)
+      ).resolves.toEqual(outcome)
+      expect(blocked.startPreview).not.toHaveBeenCalled()
+    }
   })
 })

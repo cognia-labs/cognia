@@ -859,6 +859,22 @@ describe("WorkflowEditorCanvas — save toast", () => {
     )
     expect((await getWorkflow(wf.id))?.name).toBe("Saved by Tab A")
     expect(store.getState().dirty).toBe(true)
+
+    // W34: the offer outlives the conflict. Editing goes on, and the other tab
+    // saves again, before it is taken.
+    act(() => store.getState().setName("Edited after the conflict"))
+    await getDb().workflows.update(wf.id, { name: "Saved again", updatedAt: wf.updatedAt + 90 })
+    const [, options] = jest.mocked(toast.error).mock.calls.at(-1)!
+    act(() => (options!.action as { onClick: (event: unknown) => void }).onClick({}))
+    await waitFor(() => expect(store.getState().baseWorkflow.name).toBe("Saved again"))
+    expect(store.getState().dirty).toBe(false)
+    expect(toast.success).toHaveBeenCalledWith(canvasToastMessages.reloaded)
+
+    act(() => store.temporal.getState().undo())
+    expect(store.getState()).toMatchObject({
+      dirty: true,
+      baseWorkflow: { name: "Edited after the conflict" },
+    })
   })
 })
 
@@ -878,6 +894,26 @@ describe("WorkflowEditorCanvas — keyboard create+connect (C3)", () => {
     expect(pending?.sourceId).toBe("n_a")
     // Positioned to the right of the source node.
     expect(pending?.dropPos.x).toBeGreaterThan(0)
+
+    // The palette shows while the connection waits for a kind, and closing it drops both.
+    expect(await screen.findByTestId("workflow-command-palette-input")).toBeInTheDocument()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })
+    await waitFor(() =>
+      expect(screen.queryByTestId("workflow-command-palette-input")).not.toBeInTheDocument()
+    )
+    expect(store.getState().pendingConnectFrom).toBeNull()
+  })
+
+  it("opens the context menu a node's toolbar asked for, once", async () => {
+    const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
+    const wf = await createWorkflow({ name: "menu" })
+    renderWithProviders(<WorkflowEditorCanvas workflow={{ ...buildSample(), id: wf.id }} />)
+    const store = getEditorStore(wf.id)!
+    act(() =>
+      store.getState().requestContextMenu({ kind: "node", nodeId: "n_a" }, { x: 10, y: 20 })
+    )
+    expect(await screen.findByRole("menu")).toBeInTheDocument()
+    expect(store.getState().requestedContextMenu).toBeNull()
   })
 })
 
@@ -957,6 +993,57 @@ describe("WorkflowEditorCanvas — extract to sub-workflow (C5)", () => {
     // n_b was replaced; the rewired edge feeds the subworkflow node from n_a.
     const sub = store.getState().nodes.find((n) => n.data.kind === "flow.subworkflow")!
     expect(store.getState().edges.some((e) => e.source === "n_a" && e.target === sub.id)).toBe(true)
+
+    act(() => store.temporal.getState().undo())
+    expect(store.getState().nodes.map(({ id }) => id)).toEqual(["n_a", "n_b"])
+  })
+
+  // W33: the plan was made before the sub-workflow was written, and applied to
+  // whatever the canvas held afterwards.
+  it("replaces nothing when the workflow was edited while the sub-workflow was created", async () => {
+    jest.mocked(toast.warning).mockClear()
+    jest.mocked(toast.success).mockClear()
+    const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
+    const wf = await createWorkflow({ name: "parent" })
+    const sample: VisualWorkflow = { ...buildSample(), id: wf.id }
+    renderWithProviders(<WorkflowEditorCanvas workflow={sample} />)
+    const store = getEditorStore(wf.id)!
+    act(() => store.getState().setSelectedNodes(["n_b"]))
+    act(() => {
+      fireEvent.click(screen.getByTestId("wf-sel-extract"))
+      store.getState().updateNodeData("n_b", { label: "Edited meanwhile" })
+      store.getState().removeNodes(["n_a"])
+    })
+
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1))
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(store.getState().nodes.map(({ data }) => data.label)).toEqual(["Edited meanwhile"])
+
+    // The sub-workflow that was created is the user's to open or to drop.
+    const [child] = (await getDb().workflows.toArray()).filter(({ id }) => id !== wf.id)
+    const [message, options] = jest.mocked(toast.warning).mock.calls[0]
+    expect(message).toContain(child.name)
+    const button = (which: "action" | "cancel") =>
+      options![which] as { label: string; onClick: (event: unknown) => void }
+    expect(button("action").label).toBe(canvasToastMessages.extractChangedOpen)
+    button("cancel").onClick({})
+    await waitFor(async () => expect(await getWorkflow(child.id)).toBeUndefined())
+  })
+
+  it("is not held up by looking around meanwhile", async () => {
+    const { getEditorStore } = await import("@/lib/workflow/editor/store-registry")
+    const wf = await createWorkflow({ name: "parent" })
+    renderWithProviders(<WorkflowEditorCanvas workflow={{ ...buildSample(), id: wf.id }} />)
+    const store = getEditorStore(wf.id)!
+    act(() => store.getState().setSelectedNodes(["n_b"]))
+    act(() => {
+      fireEvent.click(screen.getByTestId("wf-sel-extract"))
+      store.getState().setViewport({ x: 40, y: 0, zoom: 2 })
+    })
+    await waitFor(() =>
+      expect(store.getState().nodes.some((n) => n.data.kind === "flow.subworkflow")).toBe(true)
+    )
+    expect(store.getState().viewport).toEqual({ x: 40, y: 0, zoom: 2 })
   })
 })
 
