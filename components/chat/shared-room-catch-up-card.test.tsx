@@ -33,6 +33,11 @@ jest.mock("@/lib/ai/headless-turn-llm-client", () => ({
 jest.mock("@/lib/db/settings", () => ({
   getSettings: async () => ({}),
 }))
+// Reads the message table, which this environment does not have.
+jest.mock("@/lib/execution/personal-visibility", () => ({
+  ...jest.requireActual("@/lib/execution/personal-visibility"),
+  prepareOwnerHistory: async (messages: unknown[]) => ({ messages }),
+}))
 
 import { SharedRoomCatchUpCard, catchUpLanguage } from "./shared-room-catch-up-card"
 

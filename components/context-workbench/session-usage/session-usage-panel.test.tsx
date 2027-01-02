@@ -215,7 +215,7 @@ describe("SessionUsagePanel", () => {
   it("measures the window against the conversation's effective built-in model", () => {
     reportState.value = report([row(1)])
     render(<SessionUsagePanel session={session} messages={[]} />)
-    expect(mockWindowModel).toHaveBeenLastCalledWith(session, undefined)
+    expect(mockWindowModel).toHaveBeenLastCalledWith(session)
     expect(mockWindowInput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         sessionId: "s1",
