@@ -28,7 +28,7 @@ import {
   CONVERSATION_KEY_SEP,
   parseConversationKey,
 } from "@cognia/plugin-contract/types/connectors/event"
-import { getDb } from "@/lib/db/schema"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { roomKindOf } from "@/lib/chat/room/kind"
 import { initialRoomMemoryFields } from "@/lib/chat/room/settings"
 import { assertChannelMayLink } from "./ssh-workspace-channel"
@@ -437,6 +437,25 @@ export async function rebindConversationToSession(
   return updated
 }
 
+/** Whether any conversation still has list state to move, or no read state yet. */
+async function hasLegacyConversationListState(db: CogniaDB): Promise<boolean> {
+  const bound = await db.sessions
+    .filter((session) => !session.agentTurnOwner && !!session.platformBinding)
+    .toArray()
+  if (!bound.length) return false
+  const readStates = await db.sessionState.bulkGet(bound.map((session) => session.id))
+  if (readStates.includes(undefined)) return true
+  const conversationKeys = new Set(bound.map((session) => session.platformBinding!.conversationKey))
+  const unconsumed = await db.conversationOverrides
+    .filter(
+      (override) =>
+        (Object.hasOwn(override, "pinned") || Object.hasOwn(override, "archived")) &&
+        conversationKeys.has(override.conversationKey)
+    )
+    .count()
+  return unconsumed > 0
+}
+
 /**
  * Consume legacy Inbox list preferences into the shared session model.
  * Removing consumed fields makes subsequent unpin/unarchive operations stable.
@@ -448,6 +467,10 @@ export async function migrateLegacyConversationListState(scope?: {
   overwrite?: boolean
 }): Promise<void> {
   const db = getDb()
+  // The write below locks the conversation and message tables, and this runs at
+  // every start: the conversation being opened waited behind it for nothing.
+  // Everything is read again inside the lock.
+  if (!scope && !(await hasLegacyConversationListState(db))) return
   await db.transaction(
     "rw",
     db.sessions,

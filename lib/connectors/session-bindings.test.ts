@@ -555,6 +555,31 @@ describe("resolveConversationLinkSession", () => {
 })
 
 describe("legacy conversation list state", () => {
+  it("locks nothing at a start with nothing to move", async () => {
+    const db = getDb()
+    await db.sessions.bulkAdd([
+      imSession("read", 2),
+      { ...imSession("desktop", 1), platformBinding: undefined },
+    ])
+    await db.sessionState.add({ sessionId: "read", lastReadAt: 1, unreadCount: 0, updatedAt: 1 })
+    await db.conversationOverrides.add({
+      id: "o",
+      conversationKey: KEY,
+      sessionId: "read",
+      createdAt: 1,
+      updatedAt: 3,
+      lastReadAt: 1,
+    })
+    const transaction = jest.spyOn(db, "transaction")
+    try {
+      await migrateLegacyConversationListState()
+      // The conversation being opened would wait behind a write over these tables.
+      expect(transaction.mock.calls.filter(([mode]) => String(mode).startsWith("rw"))).toEqual([])
+    } finally {
+      transaction.mockRestore()
+    }
+  })
+
   it("preserves old Inbox preferences once and never resurrects a canonical clear", async () => {
     const db = getDb()
     await db.sessions.add(imSession("s", 2))
