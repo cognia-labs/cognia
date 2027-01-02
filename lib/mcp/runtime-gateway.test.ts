@@ -28,6 +28,7 @@ const mockManagedConnection = {
   providerId: "local",
   providerRef: { kind: "mcp", serverId: "managed" },
   providerFingerprint: "fp",
+  enabledSurfaces: ["chat", "workflow"],
 }
 const mockGatewayDb = {
   serviceConnections: { get: jest.fn(async () => ({ ...mockManagedConnection })) },
@@ -115,6 +116,7 @@ function fixtureOpen(delayMs = 0) {
 describe("MCP Runtime Gateway", () => {
   beforeEach(() => {
     mockManagedConnection.status = "connected"
+    mockManagedConnection.enabledSurfaces = ["chat", "workflow"]
     mockManagedConnection.updatedAt = "2026-01-01T00:00:00.000Z"
     mockAppendMcpAuditLog.mockClear()
     mockCapabilityCache.clear()
@@ -143,6 +145,30 @@ describe("MCP Runtime Gateway", () => {
     await expect(gateway.discover(input)).rejects.toThrow(/unavailable/)
     expect(fixture.callTool).not.toHaveBeenCalled()
     expect(fixture.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("refuses a managed call from a surface the service is not offered in", async () => {
+    const fixture = fixtureOpen()
+    const gateway = new McpRuntimeGateway({ open: fixture.open, retryDelayMs: 0 })
+    mockManagedConnection.enabledSurfaces = ["chat"]
+    const call = { scopeId: "surface", server: managed, toolName: "do" }
+    await expect(gateway.invoke({ ...call, surface: "workflow" })).rejects.toThrow(
+      /not offered in workflow/
+    )
+    expect(fixture.callTool).not.toHaveBeenCalled()
+    await gateway.invoke({ ...call, surface: "chat", interactive: true })
+    expect(fixture.callTool).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports whether a settings discovery was kept", async () => {
+    const found = { tools: [{ name: "do" }], resources: [], prompts: [] }
+    const { updatedAt } = mockManagedConnection
+    await expect(recordMcpCapabilities(managed, found, updatedAt)).resolves.toBe(true)
+    expect(mockCapabilityCache.size).toBe(1)
+    mockCapabilityCache.clear()
+    mockManagedConnection.updatedAt = "2026-01-01T00:02:00.000Z"
+    await expect(recordMcpCapabilities(managed, found, updatedAt)).resolves.toBe(false)
+    expect(mockCapabilityCache.size).toBe(0)
   })
 
   it("does not let a gateway or settings discovery republish after its connection paused", async () => {

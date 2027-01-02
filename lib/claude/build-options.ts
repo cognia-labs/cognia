@@ -168,8 +168,9 @@ import {
 import {
   buildMcpDisallowedToolPatterns,
   listEnabledMcpServers,
-  loadMcpCachedToolsForServers,
-  loadMcpServerToolNames,
+  cachedMcpToolNames,
+  loadMcpToolCacheSnapshot,
+  mcpCachedToolsForServers,
   resolveMcpDisallowedToolNames,
 } from "@/lib/db/mcp-servers"
 import {
@@ -3746,10 +3747,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       )
       if (policies.length > 0) opts.toolPermissionRules = policies
       const denied = new Set(opts.disallowedTools ?? [])
-      // Async because glob deny rules expand against the capability cache —
-      // a pattern the user saved has to keep covering tools the server grew
-      // after they saved it.
-      for (const tool of await resolveMcpDisallowedToolNames(chosen)) denied.add(tool)
+      // One read per turn: glob deny rules expand against it, because a pattern
+      // the user saved has to keep covering tools the server grew after they
+      // saved it, and the sidecar is offered the tools it lists.
+      const toolCache = await loadMcpToolCacheSnapshot(chosen.map((server) => server.id))
+      for (const tool of resolveMcpDisallowedToolNames(chosen, toolCache)) denied.add(tool)
       const disallowedPatterns =
         typeof buildMcpDisallowedToolPatterns === "function"
           ? buildMcpDisallowedToolPatterns(chosen)
@@ -3770,10 +3772,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           )
           opts.allowedTools = [...new Set([...opts.allowedTools, ...selectedTools])]
         }
-        for (const tool of await resolveModeMcpDeniedToolNames(
-          chosen,
-          modeMcp,
-          loadMcpServerToolNames
+        for (const tool of resolveModeMcpDeniedToolNames(chosen, modeMcp, (serverId) =>
+          cachedMcpToolNames(toolCache, serverId)
         ))
           denied.add(tool)
       }
@@ -3804,8 +3804,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       })
       chosen = chosen.filter((server) => Object.hasOwn(opts.mcpServers ?? {}, server.name))
       setRunAuthorityMcpServerIds(opts, chosen)
-      if (chosen.length > 0 && typeof loadMcpCachedToolsForServers === "function") {
-        const cachedTools = await loadMcpCachedToolsForServers(chosen)
+      if (chosen.length > 0) {
+        const cachedTools = mcpCachedToolsForServers(chosen, toolCache)
         if (Object.keys(cachedTools).length > 0) {
           if (chosen.some((server) => server.managedBy && server.toolRiskRules?.length)) {
             const { defaultMcpRuntimeGateway } = await import("@/lib/mcp/runtime-gateway")

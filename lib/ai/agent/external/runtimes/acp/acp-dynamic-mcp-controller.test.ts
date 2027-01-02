@@ -1,6 +1,12 @@
 jest.mock("@/lib/mcp/credential-resolver", () => ({
   resolveMcpRuntimeCredential: jest.fn(async (server) => ({ server })),
 }))
+const mockSaved = jest.fn()
+const mockFree = jest.fn()
+jest.mock("@/lib/db/mcp-servers", () => ({ getMcpServer: async () => mockSaved() }))
+jest.mock("@/lib/db/external-services", () => ({
+  filterActiveMcpConnections: async (servers: unknown[]) => (mockFree() ? servers : []),
+}))
 import type { McpServer } from "@cognia/agent-config-types"
 
 import { CogniaAcpDynamicMcpController } from "./acp-dynamic-mcp-controller"
@@ -64,6 +70,38 @@ describe("CogniaAcpDynamicMcpController", () => {
     ).rejects.toThrow("Unknown MCP-over-ACP connection")
     await controller.disconnect({ connectionId: "connection-1" }, { sessionId: "session-1" })
     expect(close).toHaveBeenCalled()
+  })
+
+  // A paused service's server keeps its own switch and trust, so those alone
+  // would let an agent go on using it.
+  it("refuses a server whose service is paused, also on an open connection", async () => {
+    mockSaved.mockReturnValue(server)
+    mockFree.mockReturnValue(true)
+    const request = jest.fn(async () => ({ tools: [] }))
+    const close = jest.fn(async () => undefined)
+    const open = jest.fn(async () => ({ client: { request } as never, transport: {}, close }))
+    const controller = new CogniaAcpDynamicMcpController({ open, createConnectionId: () => "c" })
+    const session = { sessionId: "s", signal: new AbortController().signal, notify: jest.fn() }
+    const connect = () => controller.connect({ serverId: "server-1" }, session)
+    await connect()
+
+    mockFree.mockReturnValue(false)
+    await expect(
+      controller.message(
+        { connectionId: "c", method: "tools/list" },
+        { sessionId: "s", notification: false }
+      )
+    ).rejects.toThrow("no longer available")
+    expect(request).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
+    await expect(connect()).rejects.toThrow("was not found")
+    await expect(
+      controller.statelessMessage(
+        { serverId: "server-1", requestId: "r", method: "tools/list" } as never,
+        { notify: jest.fn() }
+      )
+    ).rejects.toMatchObject({ code: -32002 })
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
   it("rejects disabled or missing registered servers", async () => {

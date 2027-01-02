@@ -52,7 +52,6 @@ export interface BatchMcpDiscoveryOptions {
   /** Optional liveness check so deleted/disabled/edited servers are skipped cleanly. */
   isStillValid?: (server: McpServer, fingerprint: string) => boolean
   onUpdate: (serverId: string, state: McpProbeState | undefined) => void
-  onSuccess?: (server: McpServer, result: McpDiscoveryResult) => void | Promise<void>
 }
 
 export interface BatchMcpDiscoverySummary {
@@ -64,8 +63,7 @@ export interface BatchMcpDiscoverySummary {
 
 /**
  * Probe `servers` with bounded concurrency. Cancelled checks clear their
- * server's probe state back to unchecked (`undefined`). Post-probe persistence
- * errors in `onSuccess` are isolated so a reachable server is never double-counted.
+ * server's probe state back to unchecked (`undefined`).
  */
 export async function runBatchMcpDiscovery(
   servers: readonly McpServer[],
@@ -133,11 +131,6 @@ export async function runBatchMcpDiscovery(
           toolCount: result.toolCount,
           durationMs: result.durationMs,
         })
-        try {
-          await options.onSuccess?.(server, result)
-        } catch {
-          // Persistence failure does not change the connectivity outcome.
-        }
       } else {
         summary.failed += 1
         options.onUpdate(server.id, {

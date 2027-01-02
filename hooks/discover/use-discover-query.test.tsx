@@ -85,20 +85,20 @@ jest.mock("@/lib/platform/capabilities", () => ({
   detectHostProfile: () => "desktop",
 }))
 jest.mock("@/lib/mcp/discovery", () => ({
-  discoverMcpServerViaSidecar: async () => ({
-    ok: true,
-    tools: [{ name: "get_design_context" }, { name: "get_metadata" }],
-    resources: [],
-    prompts: [],
-  }),
+  // The shared test leaves what it found in the service catalog.
+  testMcpServer: async (server: unknown) => {
+    const tools = [{ name: "get_design_context" }, { name: "get_metadata" }]
+    jest
+      .requireActual("@/lib/external-services/providers/mcp")
+      .projectManagedMcpCapabilities(server, { tools, resources: [], prompts: [] }, ["chat"])
+    return { ok: true, tools }
+  },
 }))
 const mockMcpBulkGet = jest.fn(async (_ids: string[]): Promise<unknown[]> => [])
 const listServiceConnectionsMock = jest.fn<Promise<unknown[]>, []>(async () => [])
 jest.mock("@/lib/db/external-services", () => ({
   ...jest.requireActual("@/lib/db/external-services"),
   listServiceConnections: () => listServiceConnectionsMock(),
-  getServiceConnection: async (id: string) =>
-    (await listServiceConnectionsMock()).find((row) => (row as { id: string }).id === id),
 }))
 const listIntegrationEntriesMock = jest.fn<unknown[], []>(() => [])
 jest.mock("@/lib/integrations/registry", () => ({

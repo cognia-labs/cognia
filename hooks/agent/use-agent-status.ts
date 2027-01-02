@@ -8,7 +8,7 @@
 // We keep three numbers per agent:
 //   - inFileCount: how many entries the agent's file currently holds
 //   - projectedCount: how many of OUR servers syncToAgent writes to that agent
-//     (appsEnabled[agent] = true and admitted by trust)
+//     (appsEnabled[agent] = true, admitted by trust, its service not paused)
 //   - parseError: surfaces a "we can't parse the file, fix it by hand" hint
 
 import { useEffect, useState } from "react"
@@ -16,8 +16,9 @@ import { useLiveQuery } from "dexie-react-hooks"
 
 import { MCP_AGENT_ADAPTERS, type McpAgentAdapter } from "@/lib/mcp/config-adapters"
 import { readAgentConfig } from "@/lib/native/agent-config"
+import { filterActiveMcpConnections } from "@/lib/db/external-services"
 import { listMcpServers } from "@/lib/db/mcp-servers"
-import { isProjectedToAgent } from "@/lib/mcp/agent-config-sync"
+import { isProjectedToAgent } from "@/lib/mcp/server-definition"
 import { isTauri } from "@/lib/tauri"
 import type { AgentId, McpServer } from "@cognia/agent-config-types"
 
@@ -136,13 +137,12 @@ export interface UseAgentStatusesResult {
 
 export function useAgentStatuses(serverSnapshot?: McpServer[]): UseAgentStatusesResult {
   const [snapshots, setSnapshots] = useState<Record<AgentId, FileSnapshot> | null>(null)
-  const liveServers = useLiveQuery(
-    () => serverSnapshot ?? listMcpServers(),
-    serverSnapshot ? [serverSnapshot] : []
-  )
   // Undefined until a server list has loaded: drift against an empty list
   // would flag every entry in every file for one render.
-  const loadedServers = serverSnapshot ?? liveServers
+  const loadedServers = useLiveQuery(
+    async () => filterActiveMcpConnections(serverSnapshot ?? (await listMcpServers())),
+    [serverSnapshot]
+  )
   const servers = loadedServers ?? []
 
   useEffect(() => {
@@ -166,8 +166,8 @@ export function useAgentStatuses(serverSnapshot?: McpServer[]): UseAgentStatuses
     const apps = s.appsEnabled ?? {}
     for (const id of Object.keys(apps)) {
       const key = id as AgentId
-      // The same predicate `syncToAgent` writes by: a pending or blocked row
-      // is never in the file, so it is neither counted nor "missing".
+      // The same rule `syncToAgent` writes by: a pending, blocked or paused
+      // row is never in the file, so it is neither counted nor "missing".
       if (!isProjectedToAgent(s, key)) continue
       projectedCount[key] = (projectedCount[key] ?? 0) + 1
       const set = projectedNames[key] ?? new Set<string>()

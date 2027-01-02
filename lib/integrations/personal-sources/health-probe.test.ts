@@ -6,6 +6,8 @@ jest.mock("@/lib/mcp/sync-coordinator", () => ({
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { probeAllPersonalDataSources, probePersonalDataSource } from "./health-probe"
 import { setPersonalSourceEnabled, upsertPersonalSourceMcpServer } from "./presets"
 
@@ -163,18 +165,29 @@ describe("personal-sources health-probe (F7)", () => {
     })
 
     // Nonexistent binary / failed handshake must NEVER report `ready`.
+    const credentialContext: PersonalCredentialContext = {
+      localAuthorization: LOCAL_PERSON_RUN,
+    }
+    const discover = jest.fn(async () => ({
+      ok: false,
+      toolCount: 0,
+      tools: [],
+      resources: [],
+      prompts: [],
+      durationMs: 4,
+      error: "spawn nonexistent-personal-source-binary-test ENOENT",
+    }))
     const unreachable = await probePersonalDataSource("outlook", {
       credentialStore: store,
-      discoverMcpServer: async () => ({
-        ok: false,
-        toolCount: 0,
-        tools: [],
-        resources: [],
-        prompts: [],
-        durationMs: 4,
-        error: "spawn nonexistent-personal-source-binary-test ENOENT",
-      }),
+      credentialContext,
+      discoverMcpServer: discover,
     })
+    // Whose login this is travels along, as it does for a real call.
+    expect(discover).toHaveBeenCalledWith(
+      expect.objectContaining({ id: server.id }),
+      undefined,
+      expect.objectContaining({ credentialContext })
+    )
     expect(unreachable).toMatchObject({
       status: "unreachable",
       serverId: server.id,

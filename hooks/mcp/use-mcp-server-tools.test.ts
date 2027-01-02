@@ -12,19 +12,15 @@ let mockRows: unknown[] | undefined = []
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockRows }))
 jest.mock("@/lib/db/schema", () => ({ getDb: () => ({ mcpCapabilityCache: {} }) }))
 
-const discoverMcpServerViaSidecar = jest.fn()
+const testMcpServer = jest.fn()
 jest.mock("@/lib/mcp/discovery", () => ({
-  discoverMcpServerViaSidecar: (...a: unknown[]) => discoverMcpServerViaSidecar(...a),
-}))
-
-const recordMcpCapabilities = jest.fn().mockResolvedValue(undefined)
-jest.mock("@/lib/mcp/runtime-gateway", () => ({
-  recordMcpCapabilities: (...a: unknown[]) => recordMcpCapabilities(...a),
+  testMcpServer: (...a: unknown[]) => testMcpServer(...a),
 }))
 
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useMcpServerTools } from "./use-mcp-server-tools"
 import { isTauri } from "@/lib/tauri"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { McpServer } from "@cognia/agent-config-types"
 
 const mockIsTauri = isTauri as jest.Mock
@@ -42,8 +38,7 @@ const server = {
 beforeEach(() => {
   mockIsTauri.mockReturnValue(true)
   mockRows = []
-  discoverMcpServerViaSidecar.mockReset()
-  recordMcpCapabilities.mockClear()
+  testMcpServer.mockReset()
 })
 
 describe("useMcpServerTools", () => {
@@ -109,8 +104,8 @@ describe("useMcpServerTools", () => {
     expect(result.current.tools.map((t) => t.name)).toEqual(["still_known"])
   })
 
-  it("caches a successful discovery", async () => {
-    discoverMcpServerViaSidecar.mockResolvedValue({
+  it("runs the shared server test as the person at this computer", async () => {
+    testMcpServer.mockResolvedValue({
       ok: true,
       toolCount: 1,
       tools: [{ name: "a" }],
@@ -120,16 +115,14 @@ describe("useMcpServerTools", () => {
     })
     const { result } = renderHook(() => useMcpServerTools(server))
     await act(() => result.current.discover())
-    expect(recordMcpCapabilities).toHaveBeenCalledWith(server, {
-      tools: [{ name: "a" }],
-      resources: [],
-      prompts: [],
+    expect(testMcpServer).toHaveBeenCalledWith(server, {
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
     })
     expect(result.current.error).toBeNull()
   })
 
-  it("surfaces a failed discovery without caching it and scopes errors to serverId", async () => {
-    discoverMcpServerViaSidecar.mockResolvedValue({
+  it("surfaces a failed discovery and scopes errors to serverId", async () => {
+    testMcpServer.mockResolvedValue({
       ok: false,
       toolCount: 0,
       tools: [],
@@ -143,7 +136,6 @@ describe("useMcpServerTools", () => {
     })
     await act(() => result.current.discover())
     await waitFor(() => expect(result.current.error).toBe("spawn ENOENT"))
-    expect(recordMcpCapabilities).not.toHaveBeenCalled()
 
     // Switching to another server clears the previous server's error without remounting.
     rerender({ s: { ...server, id: "mcp_2", name: "other" } })
@@ -151,10 +143,24 @@ describe("useMcpServerTools", () => {
   })
 
   it("surfaces a thrown discovery", async () => {
-    discoverMcpServerViaSidecar.mockRejectedValue(new Error("gateway down"))
+    testMcpServer.mockRejectedValue(new Error("gateway down"))
     const { result } = renderHook(() => useMcpServerTools(server))
     await act(() => result.current.discover())
     await waitFor(() => expect(result.current.error).toBe("gateway down"))
+  })
+
+  it("explains a refusal in the user's language", async () => {
+    testMcpServer.mockResolvedValue({ ok: false, error: "internal", refusal: "changed" })
+    const { result } = renderHook(() => useMcpServerTools(server))
+    await act(() => result.current.discover())
+    await waitFor(() => expect(result.current.error).toMatch(/Test it again/))
+  })
+
+  it("does not ask a server whose service is off", async () => {
+    const { result } = renderHook(() => useMcpServerTools(server, "paused"))
+    expect(result.current).toMatchObject({ canDiscover: false, hold: "paused" })
+    await act(() => result.current.discover())
+    expect(testMcpServer).not.toHaveBeenCalled()
   })
 
   it("no-ops off the desktop", async () => {
@@ -162,13 +168,13 @@ describe("useMcpServerTools", () => {
     const { result } = renderHook(() => useMcpServerTools(server))
     expect(result.current.canDiscover).toBe(false)
     await act(() => result.current.discover())
-    expect(discoverMcpServerViaSidecar).not.toHaveBeenCalled()
+    expect(testMcpServer).not.toHaveBeenCalled()
   })
 
   it("no-ops with no server", async () => {
     const { result } = renderHook(() => useMcpServerTools(undefined))
     expect(result.current.canDiscover).toBe(false)
     await act(() => result.current.discover())
-    expect(discoverMcpServerViaSidecar).not.toHaveBeenCalled()
+    expect(testMcpServer).not.toHaveBeenCalled()
   })
 })

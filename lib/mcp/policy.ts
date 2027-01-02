@@ -152,6 +152,23 @@ function isPrivateHostname(hostname: string): boolean {
 }
 
 /**
+ * The address on this computer or a private network that a remote server points
+ * at without permission to reach it, as `host:port`. Trusting such a server is
+ * a second choice beside trusting its definition, so the review has to name the
+ * address. A URL held in the keyring is not readable here; the sidecar's guard
+ * still refuses it.
+ */
+export function unapprovedLocalNetworkHost(
+  server: Pick<McpServer, "transport" | "config">
+): string | null {
+  const { url, allowPrivateNetwork } = server.config
+  if (server.transport === "stdio" || allowPrivateNetwork === true) return null
+  if (typeof url !== "string" || !URL.canParse(url)) return null
+  const { hostname, host } = new URL(url)
+  return isPrivateHostname(hostname) ? host : null
+}
+
+/**
  * Validate the configured endpoint before any remote MCP/OAuth request.
  *
  * `trustedOrigin` is the one origin that the user confirmed for a plugin

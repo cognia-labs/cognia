@@ -4,12 +4,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import type { McpServer } from "@cognia/agent-config-types"
 import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
-import {
-  getServiceConnection,
-  listServiceConnections,
-  matchesActiveMcpConnection,
-  updateServiceConnectionStatus,
-} from "@/lib/db/external-services"
+import { listServiceConnections, updateServiceConnectionStatus } from "@/lib/db/external-services"
 import { getDb } from "@/lib/db/schema"
 import {
   getExternalServiceCatalogRevision,
@@ -23,6 +18,7 @@ import {
   type McpServiceCheck,
   type ServiceProviderView,
 } from "@/lib/external-services/service-view"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { detectHostProfile } from "@/lib/platform/capabilities"
 import {
   getRuntimeTargetContextRevision,
@@ -71,38 +67,19 @@ async function loadServices(revision: number) {
   }
 }
 
-async function testServer(
-  server: McpServer,
-  connection: ServiceConnection,
-  signal: AbortSignal,
-  revision: number
-): Promise<McpServiceCheck> {
-  const [{ discoverMcpServerViaSidecar }, { projectManagedMcpCapabilities }] = await Promise.all([
-    import("@/lib/mcp/discovery"),
-    import("@/lib/external-services/providers/mcp"),
-  ])
+async function testServer(server: McpServer, signal: AbortSignal): Promise<McpServiceCheck> {
+  const { testMcpServer } = await import("@/lib/mcp/discovery")
   signal.throwIfAborted()
-  const result = await discoverMcpServerViaSidecar(server, signal)
+  const result = await testMcpServer(server, {
+    credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    signal,
+  })
   signal.throwIfAborted()
-  const current = await getServiceConnection(connection.id)
-  signal.throwIfAborted()
-  if (
-    revision !== getRuntimeTargetContextRevision() ||
-    current?.updatedAt !== connection.updatedAt ||
-    !matchesActiveMcpConnection(server, current)
-  )
-    return { state: "failed" }
-  const owner = server.managedBy!
-  const registered = projectManagedMcpCapabilities(
-    server,
-    result.ok ? result : { tools: [], resources: [], prompts: [] }
-  )
-  if (!result.ok || !registered) return { state: "failed" }
-  const count = listExternalCapabilities({
-    pluginId: owner.pluginId,
-    serviceId: owner.serviceId,
-    providerId: owner.providerId,
-  }).filter((entry) => entry.kind !== "ui").length
+  if (!result.ok) return { state: "failed", refusal: result.refusal }
+  const { pluginId, serviceId, providerId } = server.managedBy!
+  const count = listExternalCapabilities({ pluginId, serviceId, providerId }).filter(
+    (entry) => entry.kind !== "ui"
+  ).length
   return count ? { state: "verified", count } : { state: "empty" }
 }
 
@@ -134,8 +111,14 @@ export function useServiceViews(active: boolean, currentGateway?: Gateway) {
   const gateway =
     currentGateway ?? (active && detectHostProfile() === "desktop" ? "local" : "missing")
   const serviceViews = useMemo(
-    () => buildServiceViews(services, connections, { gateway, revision, servers, checks: results }),
-    [services, connections, gateway, revision, servers, results]
+    () =>
+      buildServiceViews(
+        services,
+        connections,
+        // Before the rows are read, no server can be called missing.
+        current && { gateway, revision, servers, checks: results }
+      ),
+    [services, connections, gateway, revision, servers, results, current]
   )
   const orphans = useMemo(
     () => orphanServiceConnections(services, connections),
@@ -182,13 +165,23 @@ export function useServiceViews(active: boolean, currentGateway?: Gateway) {
     pending.current.set(key, controller)
     publish(key, { state: "checking" })
     try {
-      const result = await testServer(server, connection, controller.signal, revision)
+      const result = await testServer(server, controller.signal)
       if (!controller.signal.aborted) publish(key, result)
     } catch {
       if (!controller.signal.aborted) publish(key, { state: "failed" })
     } finally {
       if (pending.current.get(key) === controller) pending.current.delete(key)
     }
+  }
+  /** Set a managed server up again that the user deleted. It comes back unreviewed and off. */
+  const provisionService = async (pluginId: string) => {
+    const [{ usePluginStore }, { reconcilePluginExternalServiceConnections }] = await Promise.all([
+      import("@/stores/plugin-runtime"),
+      import("@/lib/external-services/lifecycle"),
+    ])
+    const plugin = usePluginStore.getState().plugins[pluginId]
+    if (!plugin) throw new Error(`Plugin "${pluginId}" is not loaded`)
+    await reconcilePluginExternalServiceConnections(pluginId, plugin.manifest)
   }
   const toggleConnection = async (connection: ServiceConnection) => {
     const pause = connection.status !== "suspended"
@@ -210,6 +203,7 @@ export function useServiceViews(active: boolean, currentGateway?: Gateway) {
     orphans,
     toggleConnection,
     testProvider,
+    provisionService,
     loading: active && !current,
     error: current?.error ?? null,
   }

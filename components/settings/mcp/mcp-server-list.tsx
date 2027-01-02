@@ -4,6 +4,7 @@ import { useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 
 import type { McpServer } from "@cognia/agent-config-types"
+import type { ManagedMcpHold } from "@/lib/external-services/suspension"
 import type { McpProbeState } from "@/lib/mcp/batch-discovery"
 import { McpServerRow, type McpRowDensity } from "./mcp-server-row"
 import { groupServers, type McpGroupBy } from "./mcp-server-utils"
@@ -23,6 +24,8 @@ interface Props {
   /** serverId → number of detected agents this server is projected into. */
   agentCounts?: ReadonlyMap<string, number>
   probeStates?: ReadonlyMap<string, McpProbeState>
+  /** serverId → why a managed server is not being used. */
+  holds?: ReadonlyMap<string, ManagedMcpHold>
   onOpen: (id: string) => void
   onToggleSelect: (id: string) => void
   onToggleFavorite: (id: string) => void
@@ -64,6 +67,7 @@ export function McpServerList({
   deniedToolCounts,
   agentCounts,
   probeStates,
+  holds,
   onOpen,
   onToggleSelect,
   onToggleFavorite,
@@ -156,6 +160,7 @@ export function McpServerList({
                 deniedToolCount={deniedToolCounts.get(server.id) ?? 0}
                 agentCount={agentCounts?.get(server.id)}
                 probeState={probeStates?.get(server.id)}
+                hold={holds?.get(server.id)}
                 tabIndex={server.id === rovingId ? 0 : -1}
                 onOpen={onOpen}
                 onToggleSelect={onToggleSelect}

@@ -8,9 +8,12 @@ import type {
 
 import {
   canToggleServiceConnection,
+  managedMcpHold,
   projectServiceConnection,
   restoredServiceStatus,
+  type ManagedMcpHold,
 } from "@/lib/external-services/suspension"
+import { enqueueSyncJobsForConnectionChange, wakeSyncCoordinator } from "./mcp-sync-jobs"
 import { getDb } from "./schema"
 import type { DerivedDataTarget } from "@/lib/external-services/derived-data-registry"
 
@@ -63,12 +66,21 @@ export async function putServiceConnection(
 ): Promise<ServiceConnection> {
   assertConnection(connection)
   const db = getDb()
-  return db.transaction("rw", db.serviceConnections, async () => {
-    const current = await db.serviceConnections.get(connection.id)
-    const row = projectServiceConnection(current, connection)
-    await db.serviceConnections.put(row)
-    return row
-  })
+  const mcp = connection.providerRef.kind === "mcp"
+  const row = await db.transaction(
+    "rw",
+    // Callers project account rows inside a transaction that holds no MCP table.
+    mcp ? [db.serviceConnections, db.mcpServers, db.mcpSyncJobs] : [db.serviceConnections],
+    async () => {
+      const current = await db.serviceConnections.get(connection.id)
+      const row = projectServiceConnection(current, connection)
+      await db.serviceConnections.put(row)
+      if (mcp) await enqueueSyncJobsForConnectionChange([{ before: current, after: row }], db)
+      return row
+    }
+  )
+  if (mcp) wakeSyncCoordinator()
+  return row
 }
 
 export async function getServiceConnection(id: string): Promise<ServiceConnection | undefined> {
@@ -105,7 +117,8 @@ export async function updateServiceConnectionStatus(
   status: ServiceConnectionStatus | "resume"
 ): Promise<ServiceConnection> {
   const db = getDb()
-  return db.transaction("rw", db.serviceConnections, db.mcpCapabilityCache, async () => {
+  const tables = [db.serviceConnections, db.mcpCapabilityCache, db.mcpServers, db.mcpSyncJobs]
+  const updated = await db.transaction("rw", tables, async () => {
     const current = await db.serviceConnections.get(id)
     if (!current) throw new Error(`Service connection "${id}" was not found`)
     if (
@@ -139,39 +152,59 @@ export async function updateServiceConnectionStatus(
       row = { ...rest, status, updatedAt }
     }
     await db.serviceConnections.put(row)
+    await enqueueSyncJobsForConnectionChange([{ before: current, after: row }], db)
     return row
   })
+  if (updated.providerRef.kind === "mcp") wakeSyncCoordinator()
+  return updated
+}
+
+/** Rewrite some of a plugin's connections, and other apps' configs with them. */
+async function modifyPluginConnections(
+  pluginId: string,
+  matches: (row: ServiceConnection) => boolean,
+  modify: (row: ServiceConnection) => void
+): Promise<void> {
+  const db = getDb()
+  const updatedAt = nowIso()
+  const changes: Array<{ before: ServiceConnection; after: ServiceConnection }> = []
+  await db.transaction("rw", db.serviceConnections, db.mcpServers, db.mcpSyncJobs, async () => {
+    await db.serviceConnections
+      .where("pluginId")
+      .equals(pluginId)
+      .filter(matches)
+      .modify((row) => {
+        const before = { ...row }
+        modify(row)
+        row.updatedAt = updatedAt
+        changes.push({ before, after: { ...row } })
+      })
+    await enqueueSyncJobsForConnectionChange(changes, db)
+  })
+  if (changes.some(({ after }) => after.providerRef.kind === "mcp")) wakeSyncCoordinator()
 }
 
 export async function suspendPluginServiceConnections(pluginId: string): Promise<number> {
-  const updatedAt = nowIso()
   let suspended = 0
-  await getDb()
-    .serviceConnections.where("pluginId")
-    .equals(pluginId)
-    .filter(canToggleServiceConnection)
-    .modify((row) => {
-      if (row.status === "suspended") {
-        row.suspendedBy = "both"
-      } else {
-        row.suspendedFromStatus = row.status
-        row.status = "suspended"
-        row.suspendedBy = "plugin"
-        suspended++
-      }
-      row.updatedAt = updatedAt
-    })
+  await modifyPluginConnections(pluginId, canToggleServiceConnection, (row) => {
+    if (row.status === "suspended") {
+      row.suspendedBy = "both"
+    } else {
+      row.suspendedFromStatus = row.status
+      row.status = "suspended"
+      row.suspendedBy = "plugin"
+      suspended++
+    }
+  })
   return suspended
 }
 
 export async function resumePluginServiceConnections(pluginId: string): Promise<number> {
-  const updatedAt = nowIso()
   let resumed = 0
-  await getDb()
-    .serviceConnections.where("pluginId")
-    .equals(pluginId)
-    .filter((row) => row.suspendedBy === "plugin" || row.suspendedBy === "both")
-    .modify((row) => {
+  await modifyPluginConnections(
+    pluginId,
+    (row) => row.suspendedBy === "plugin" || row.suspendedBy === "both",
+    (row) => {
       if (row.suspendedBy === "both") {
         row.suspendedBy = "user"
       } else {
@@ -180,8 +213,8 @@ export async function resumePluginServiceConnections(pluginId: string): Promise<
         delete row.suspendedBy
         resumed++
       }
-      row.updatedAt = updatedAt
-    })
+    }
+  )
   return resumed
 }
 
@@ -193,19 +226,36 @@ export function matchesActiveMcpConnection(
   server: McpServer,
   connection: ServiceConnection | undefined
 ): boolean {
-  const owner = server.managedBy
-  return (
-    !!owner &&
-    !!connection &&
-    connection.status !== "suspended" &&
-    connection.status !== "blocked" &&
-    connection.status !== "needs-auth" &&
-    connection.providerRef.kind === "mcp" &&
-    connection.providerRef.serverId === server.id &&
-    connection.pluginId === owner.pluginId &&
-    connection.serviceId === owner.serviceId &&
-    connection.providerId === owner.providerId &&
-    connection.providerFingerprint === owner.specFingerprint
+  return Boolean(server.managedBy) && managedMcpHold(server, connection) === null
+}
+
+/** Why each held managed server may not be used. Servers that are free to run are absent. */
+export async function loadManagedMcpHolds(
+  servers: readonly McpServer[]
+): Promise<Map<string, ManagedMcpHold>> {
+  const managed = servers.flatMap((server) =>
+    server.managedBy
+      ? [
+          {
+            server,
+            connectionId: managedMcpConnectionId(
+              server.managedBy.pluginId,
+              server.managedBy.serviceId,
+              server.managedBy.providerId
+            ),
+          },
+        ]
+      : []
+  )
+  if (managed.length === 0) return new Map()
+  const rows = await getDb().serviceConnections.bulkGet(
+    managed.map(({ connectionId }) => connectionId)
+  )
+  return new Map(
+    managed.flatMap(({ server }, index) => {
+      const hold = managedMcpHold(server, rows[index])
+      return hold ? [[server.id, hold] as const] : []
+    })
   )
 }
 
@@ -225,17 +275,8 @@ export async function getActiveManagedMcpConnection(
 }
 
 export async function filterActiveMcpConnections(servers: McpServer[]): Promise<McpServer[]> {
-  const ids = servers.flatMap(({ managedBy }) =>
-    managedBy
-      ? [managedMcpConnectionId(managedBy.pluginId, managedBy.serviceId, managedBy.providerId)]
-      : []
-  )
-  if (ids.length === 0) return servers
-  const rows = await getDb().serviceConnections.bulkGet(ids)
-  let index = 0
-  return servers.filter(
-    (server) => !server.managedBy || matchesActiveMcpConnection(server, rows[index++])
-  )
+  const holds = await loadManagedMcpHolds(servers)
+  return holds.size === 0 ? servers : servers.filter((server) => !holds.has(server.id))
 }
 
 export async function putCapabilityGrant(grant: CapabilityGrant): Promise<CapabilityGrant> {
@@ -321,10 +362,15 @@ export async function invalidateCapabilityGrants(
 
 export async function removeServiceConnection(id: string): Promise<void> {
   const db = getDb()
-  await db.transaction("rw", [db.serviceConnections, db.capabilityGrants], async () => {
+  const tables = [db.serviceConnections, db.capabilityGrants, db.mcpServers, db.mcpSyncJobs]
+  const removed = await db.transaction("rw", tables, async () => {
+    const before = await db.serviceConnections.get(id)
     await db.capabilityGrants.where("connectionId").equals(id).delete()
     await db.serviceConnections.delete(id)
+    if (before) await enqueueSyncJobsForConnectionChange([{ before }], db)
+    return before
   })
+  if (removed?.providerRef.kind === "mcp") wakeSyncCoordinator()
 }
 
 export async function putOpenApiImport(row: OpenApiImportRow): Promise<OpenApiImportRow> {
@@ -404,7 +450,14 @@ export async function removePluginExternalServiceState(
 
   await db.transaction(
     "rw",
-    [db.serviceConnections, db.capabilityGrants, db.openApiImports, db.mcpCapabilityCache],
+    [
+      db.serviceConnections,
+      db.capabilityGrants,
+      db.openApiImports,
+      db.mcpCapabilityCache,
+      db.mcpServers,
+      db.mcpSyncJobs,
+    ],
     async () => {
       for (const connectionId of connectionIds) {
         await db.capabilityGrants.where("connectionId").equals(connectionId).delete()
@@ -414,8 +467,13 @@ export async function removePluginExternalServiceState(
       for (const serverId of mcpServerIds) {
         await db.mcpCapabilityCache.where("serverId").equals(serverId).delete()
       }
+      await enqueueSyncJobsForConnectionChange(
+        connections.map((before) => ({ before })),
+        db
+      )
     }
   )
+  if (mcpServerIds.length > 0) wakeSyncCoordinator()
   return {
     connectionIds,
     mcpServerIds,

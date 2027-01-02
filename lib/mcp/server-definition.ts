@@ -1,5 +1,6 @@
 import type { McpServerWireConfig } from "@cognia/agent-config-types/claude-agent-sdk-options"
 import type {
+  AgentId,
   McpConfigValue,
   McpServer,
   McpServerConfig,
@@ -41,6 +42,18 @@ export function isValidMcpClientMetadataUrl(raw: string): boolean {
 export function isMcpServerTrusted(server: Pick<McpServer, "trust">): boolean {
   const state = server.trust?.state ?? "legacy"
   return state === "trusted" || state === "legacy"
+}
+
+/**
+ * Whether this row asks to be kept in the agent's config file: switched on for
+ * that agent and admitted by trust. A plugin-managed server also needs a live
+ * service connection (`managedMcpHold`), which the row does not carry.
+ */
+export function isProjectedToAgent(
+  server: Pick<McpServer, "appsEnabled" | "trust">,
+  agentId: AgentId
+): boolean {
+  return server.appsEnabled?.[agentId] === true && isMcpServerTrusted(server)
 }
 
 /** Whether a server may execute: globally enabled and trusted (or a pre-governance legacy row). */

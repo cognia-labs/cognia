@@ -8,8 +8,9 @@
 // CRUD ops (e.g. importing 10 servers in a loop) results in one file write
 // per agent.
 
-import type { AgentId, McpServer } from "@cognia/agent-config-types"
+import type { AgentId } from "@cognia/agent-config-types"
 import { isTauri } from "@/lib/tauri"
+import { filterActiveMcpConnections } from "@/lib/db/external-services"
 import {
   bulkImportMcpServers,
   listMcpServers,
@@ -33,7 +34,7 @@ import {
 import { resolveBuiltinMcpConfig } from "./builtin/resolve"
 import { getBuiltinMcpRuntimeContext } from "./builtin/runtime-context"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
-import { isMcpServerTrusted } from "@/lib/mcp/server-definition"
+import { isProjectedToAgent } from "@/lib/mcp/server-definition"
 
 // ---- Sync (Cognia → Agent) ----------------------------------------------
 
@@ -57,18 +58,6 @@ export interface SyncErr {
 }
 
 export type SyncResult = SyncOk | SyncSkipped | SyncErr
-
-/**
- * Whether `syncToAgent` writes this server into the agent's config file:
- * switched on for that agent and admitted by trust. Pending or blocked rows
- * are never projected, so they are never "missing" from the file either.
- */
-export function isProjectedToAgent(
-  server: Pick<McpServer, "appsEnabled" | "trust">,
-  agentId: AgentId
-): boolean {
-  return server.appsEnabled?.[agentId] === true && isMcpServerTrusted(server)
-}
 
 /**
  * Project the current set of `appsEnabled[agent]=true` servers into the
@@ -95,10 +84,13 @@ export async function syncToAgent(
   if (!adapter.writable) return { ok: false, skipped: true, reason: "read-only" }
 
   const all = await listMcpServers()
-  const targets = all.filter((s) => isProjectedToAgent(s, agentId))
+  // A paused or unavailable service is off everywhere, so its entry leaves too.
+  const targets = await filterActiveMcpConnections(
+    all.filter((s) => isProjectedToAgent(s, agentId))
+  )
   // M01: Only names actively projected to this agent plus explicit tombstones
   // for entries Cognia previously projected here belong in `managedNames`.
-  // Untargeted, pending, disabled, or other-agent registry rows must never
+  // Untargeted, pending, paused, or other-agent registry rows must never
   // claim ownership of same-named user entries in this agent's config file.
   const managedNames: ReadonlySet<string> = new Set([...targets.map((s) => s.name), ...tombstones])
 

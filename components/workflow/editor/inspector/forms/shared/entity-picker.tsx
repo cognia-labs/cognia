@@ -37,7 +37,9 @@ import { listWorkflows } from "@/lib/db/workflows"
 import { listTwins } from "@/lib/db/twins"
 import { listKnowledgeBases } from "@/lib/db/knowledge-bases"
 import { listAdapterInstances } from "@/lib/db/adapter-instances"
+import type { McpServer } from "@cognia/agent-config-types"
 import { usePort } from "@/hooks/modules/use-port"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
 import { isTauri } from "@/lib/tauri"
 import { ModelField, withoutSetupLock } from "@/components/shared/model-field"
@@ -488,6 +490,12 @@ export function McpServerPicker({ allowExpression = true, ...props }: WrapperPro
   )
 }
 
+/** Opening this picker is the person's own action, so their sign-in to the server may be used. */
+const probeAsLocalPerson = (server: McpServer) =>
+  discoverMcpServerViaSidecar(server, undefined, {
+    credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+  })
+
 /**
  * Tool selector for the `action.mcp.invokeTool` node. Probes the selected
  * server's tools via the sidecar Runtime Gateway (renderer-safe — the MCP SDK
@@ -499,9 +507,9 @@ export function McpServerPicker({ allowExpression = true, ...props }: WrapperPro
 export function McpToolPicker({
   serverId,
   allowExpression = true,
-  probe = discoverMcpServerViaSidecar,
+  probe = probeAsLocalPerson,
   ...props
-}: WrapperProps & { serverId: string; probe?: typeof discoverMcpServerViaSidecar }) {
+}: WrapperProps & { serverId: string; probe?: typeof probeAsLocalPerson }) {
   const t = useTranslations("workflows.forms.mcpInvokeTool")
   const [state, setState] = useState<{ tools: string[]; error?: string; probed: boolean }>({
     tools: [],

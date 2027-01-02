@@ -7018,6 +7018,18 @@ export interface McpServer {
     contributionId: string
     sourceVersion: string
     specFingerprint: string
+    /**
+     * What the package declared when this row was last reconciled. The row's
+     * own fields hold what the user has now, so an upgrade compares two
+     * declarations instead of mistaking a user's choice for the vendor's.
+     * Absent on rows reconciled before the record existed.
+     */
+    declaration?: {
+      transport: McpTransport
+      config: Record<string, unknown>
+      surfaces: Array<"chat" | "workflow" | "inbox">
+      disallowedTools: string[]
+    }
   }
   /** Reviewed risk policy copied from the contributing service package. */
   toolRiskRules?: Array<{

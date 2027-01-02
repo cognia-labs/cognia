@@ -26,6 +26,14 @@ export interface McpPreset {
   /** Optional canonical docs URL. */
   docsUrl?: string
   tags?: string[]
+  /**
+   * Set when a plugin already runs this preset as a managed service. Adding
+   * the preset makes a second server the plugin does not know about.
+   */
+  managedService?: {
+    /** The vendor does not admit Cognia yet, to a copy no more than to the service. */
+    vendorPending: boolean
+  }
 }
 
 export const MCP_PRESETS: McpPreset[] = [

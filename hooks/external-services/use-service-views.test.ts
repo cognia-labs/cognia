@@ -6,14 +6,14 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 const mockRows = jest.fn()
 const mockServers = jest.fn()
 const mockCatalog = jest.fn()
-const mockDiscover = jest.fn()
+const mockTest = jest.fn()
+const mockReconcile = jest.fn()
 const mockRouteListeners = new Set<() => void>()
 let mockRevision = 1
 
 jest.mock("@/lib/db/external-services", () => ({
   ...jest.requireActual("@/lib/db/external-services"),
   listServiceConnections: () => mockRows(),
-  getServiceConnection: async () => (await mockRows())[0],
 }))
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({ mcpServers: { bulkGet: (ids: string[]) => mockServers(ids) } }),
@@ -25,7 +25,15 @@ jest.mock("@/lib/external-services/catalog", () => ({
   subscribeExternalServiceCatalog: () => () => {},
 }))
 jest.mock("@/lib/mcp/discovery", () => ({
-  discoverMcpServerViaSidecar: (...args: unknown[]) => mockDiscover(...args),
+  testMcpServer: (...args: unknown[]) => mockTest(...args),
+}))
+jest.mock("@/lib/external-services/lifecycle", () => ({
+  reconcilePluginExternalServiceConnections: (...args: unknown[]) => mockReconcile(...args),
+}))
+jest.mock("@/stores/plugin-runtime", () => ({
+  usePluginStore: {
+    getState: () => ({ plugins: { "figma-plugin": { manifest: { id: "figma-plugin" } } } }),
+  },
 }))
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   getRuntimeTargetContextRevision: () => mockRevision,
@@ -37,10 +45,32 @@ jest.mock("@/lib/runtime/runtime-target-context", () => ({
 
 import {
   __resetExternalServiceCatalogForTesting,
+  registerExternalCapabilities,
   registerExternalServices,
-  listExternalCapabilities,
 } from "@/lib/external-services/catalog"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useServiceViews } from "./use-service-views"
+
+/** What the shared test leaves in the catalog, and what it reports. */
+function found(...names: string[]) {
+  registerExternalCapabilities(
+    "figma-plugin",
+    "figma",
+    "desktop",
+    names.map((name) => ({
+      pluginId: "figma-plugin",
+      serviceId: "figma",
+      providerId: "desktop",
+      capabilityId: name,
+      kind: "tool" as const,
+      risk: "read" as const,
+      policyKnown: true,
+      surfaces: ["chat" as const],
+    })),
+    "replace"
+  )
+  return { ok: true }
+}
 
 beforeEach(() => {
   mockRows.mockReset().mockResolvedValue([
@@ -84,7 +114,7 @@ beforeEach(() => {
   __resetExternalServiceCatalogForTesting()
   registerExternalServices("figma-plugin", [mockCatalog()[0].definition])
   mockCatalog.mockClear()
-  mockDiscover.mockReset()
+  mockTest.mockReset()
   mockRevision += 1
 })
 
@@ -99,7 +129,7 @@ it("does no catalog or database work while its tab is inactive", async () => {
 
 it("joins only referenced servers and drops a late result after switching Host", async () => {
   const first = Promise.withResolvers<unknown>()
-  mockDiscover.mockReturnValue(first.promise)
+  mockTest.mockReturnValue(first.promise)
   const { result } = renderHook(() => useServiceViews(true, "local"))
   await waitFor(() => expect(result.current.loading).toBe(false))
   expect(mockServers).toHaveBeenCalledWith(["server"])
@@ -107,49 +137,44 @@ it("joins only referenced servers and drops a late result after switching Host",
   act(() => {
     void result.current.testProvider(original)
   })
-  await waitFor(() => expect(mockDiscover).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(mockTest).toHaveBeenCalledTimes(1))
   act(() => {
     mockRevision++
     for (const f of mockRouteListeners) f()
   })
-  expect(mockDiscover.mock.calls[0][1].aborted).toBe(true)
-  await act(async () =>
-    first.resolve({ ok: true, tools: [{ name: "test" }], resources: [], prompts: [] })
-  )
+  expect(mockTest.mock.calls[0][1].signal.aborted).toBe(true)
+  await act(async () => first.resolve({ ok: true }))
   await waitFor(() => expect(result.current.loading).toBe(false))
   expect(result.current.serviceViews[0].connected).toBe(false)
   expect(result.current.serviceViews[0].providers[0].mcp?.state).toBe("untested")
-  expect(listExternalCapabilities()).toEqual([])
 })
 
-it.each(["suspended", "resumed"])(
-  "drops late capabilities when a %s connection has changed before live-query delivery",
-  async (status) => {
-    const response = Promise.withResolvers<unknown>()
-    mockDiscover.mockReturnValue(response.promise)
-    const { result } = renderHook(() => useServiceViews(true, "local"))
-    await waitFor(() => expect(result.current.loading).toBe(false))
-    const provider = result.current.serviceViews[0].providers[0]
-    let running: Promise<void>
-    act(() => {
-      running = result.current.testProvider(provider)
-    })
-    await waitFor(() => expect(mockDiscover).toHaveBeenCalledTimes(1))
-    mockRows.mockResolvedValue([
-      {
-        ...provider.connection,
-        status: status === "suspended" ? "suspended" : "pending",
-        updatedAt: "later",
-      },
-    ])
-    await act(async () => {
-      response.resolve({ ok: true, tools: [{ name: "old" }], resources: [], prompts: [] })
-      await running
-    })
-    expect(listExternalCapabilities()).toEqual([])
-    expect(result.current.serviceViews[0].connected).toBe(false)
-  }
-)
+it("tests the saved server as the person at this computer and passes on a refusal", async () => {
+  mockTest.mockResolvedValue({ ok: false, refusal: "identity-refused" })
+  const { result } = renderHook(() => useServiceViews(true, "local"))
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  await act(() => result.current.testProvider(result.current.serviceViews[0].providers[0]))
+  expect(mockTest).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "server" }),
+    expect.objectContaining({ credentialContext: { localAuthorization: LOCAL_PERSON_RUN } })
+  )
+  expect(result.current.serviceViews[0].providers[0].mcp).toMatchObject({
+    state: "failed",
+    refusal: "identity-refused",
+  })
+})
+
+it("offers to set a deleted server up again, once the rows are read", async () => {
+  mockRows.mockResolvedValue([])
+  const { result } = renderHook(() => useServiceViews(true, "local"))
+  expect(result.current.serviceViews[0].providers[0].action).toEqual({ kind: "none" })
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  expect(result.current.serviceViews[0].providers[0].action).toEqual({ kind: "provision" })
+
+  await act(() => result.current.provisionService("figma-plugin"))
+  expect(mockReconcile).toHaveBeenCalledWith("figma-plugin", { id: "figma-plugin" })
+  await expect(result.current.provisionService("gone")).rejects.toThrow(/not loaded/)
+})
 
 it("reports a failed read without claiming an empty service is connected", async () => {
   const error = new Error("Synthetic local store unavailable")
@@ -161,12 +186,7 @@ it("reports a failed read without claiming an empty service is connected", async
 })
 
 it("withdraws a previous success and aborts an in-flight refresh if local access disappears", async () => {
-  mockDiscover.mockResolvedValueOnce({
-    ok: true,
-    tools: [{ name: "test" }],
-    prompts: [],
-    resources: [],
-  })
+  mockTest.mockImplementationOnce(async () => found("test"))
   const { result, rerender } = renderHook(
     ({ local }) => useServiceViews(true, local ? "local" : "paired"),
     { initialProps: { local: true } }
@@ -181,27 +201,24 @@ it("withdraws a previous success and aborts an in-flight refresh if local access
   expect(result.current.serviceViews[0].connected).toBe(false)
 
   const second = Promise.withResolvers<unknown>()
-  mockDiscover.mockReturnValueOnce(second.promise)
+  mockTest.mockReturnValueOnce(second.promise)
   act(() => {
     void check()
   })
-  await waitFor(() => expect(mockDiscover).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(mockTest).toHaveBeenCalledTimes(2))
   rerender({ local: false })
-  expect(mockDiscover.mock.calls[1][1].aborted).toBe(true)
-  await act(async () =>
-    second.resolve({ ok: true, tools: [{ name: "old" }], prompts: [], resources: [] })
-  )
+  expect(mockTest.mock.calls[1][1].signal.aborted).toBe(true)
+  await act(async () => second.resolve({ ok: true }))
   rerender({ local: true })
   expect(result.current.serviceViews[0].connected).toBe(false)
 })
 
-it("keeps connected status and chat routes in step after success, empty discovery, and failure", async () => {
-  const sample = { ok: true, tools: [{ name: "figma_context" }], prompts: [], resources: [] }
-  mockDiscover
-    .mockResolvedValueOnce(sample)
-    .mockResolvedValueOnce({ ...sample, tools: [] })
-    .mockResolvedValueOnce(sample)
-    .mockResolvedValueOnce({ ...sample, ok: false })
+it("follows what each test found", async () => {
+  mockTest
+    .mockImplementationOnce(async () => found("figma_context"))
+    .mockImplementationOnce(async () => found())
+    .mockImplementationOnce(async () => found("figma_context"))
+    .mockResolvedValueOnce({ ok: false })
   const { result } = renderHook(() => useServiceViews(true, "local"))
   await waitFor(() => expect(result.current.loading).toBe(false))
   const check = () => result.current.testProvider(result.current.serviceViews[0].providers[0])
@@ -210,8 +227,5 @@ it("keeps connected status and chat routes in step after success, empty discover
     const view = result.current.serviceViews[0]
     expect(view.providers[0].mcp?.state).toBe(expected)
     expect(view.connected).toBe(expected === "verified")
-    expect(
-      listExternalCapabilities({ surface: "chat" }).map((entry) => entry.capabilityId)
-    ).toEqual(expected === "verified" ? ["figma_context"] : [])
   }
 })

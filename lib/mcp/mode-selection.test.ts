@@ -37,9 +37,9 @@ describe("filterServersByModeSelection", () => {
 })
 
 describe("resolveModeMcpDeniedToolNames", () => {
-  it("denies every known unselected tool on each selected server, namespaced", async () => {
+  it("denies every known unselected tool on each selected server, namespaced", () => {
     const tools: Record<string, string[]> = { a: ["query", "crawl"], b: ["read", "write", "rm"] }
-    const denied = await resolveModeMcpDeniedToolNames(
+    const denied = resolveModeMcpDeniedToolNames(
       [
         { id: "a", name: "search" },
         { id: "b", name: "files" },
@@ -49,15 +49,15 @@ describe("resolveModeMcpDeniedToolNames", () => {
         { serverId: "b", toolName: "read" },
         { serverId: "b", toolName: "write" },
       ],
-      async (serverId) => tools[serverId] ?? []
+      (serverId) => tools[serverId] ?? []
     )
     expect(denied).toEqual(["mcp__files__rm", "mcp__search__crawl"])
   })
 
-  it("does not touch servers the selection does not name", async () => {
-    const load = jest.fn(async () => ["x"])
+  it("does not touch servers the selection does not name", () => {
+    const load = jest.fn(() => ["x"])
     expect(
-      await resolveModeMcpDeniedToolNames(
+      resolveModeMcpDeniedToolNames(
         [{ id: "other", name: "other" }],
         [{ serverId: "a", toolName: "q" }],
         load

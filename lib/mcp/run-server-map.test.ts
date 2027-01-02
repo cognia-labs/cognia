@@ -128,3 +128,46 @@ describe("ADR-0243 personal OAuth admission", () => {
     }
   )
 })
+
+describe("resolving many servers in one turn (P03)", () => {
+  const fleet = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      ...remote,
+      id: `srv-${index}`,
+      name: `remote-${index}`,
+    })) as McpServer[]
+
+  it("looks up a bounded number at once and keeps the order and outcome of each", async () => {
+    let active = 0
+    let peak = 0
+    mockLoadEntry.mockReset()
+    mockLoadEntry.mockImplementation(async (id: string) => {
+      active += 1
+      peak = Math.max(peak, active)
+      const index = Number(id.slice("srv-".length))
+      // Later servers answer first.
+      await new Promise((resolve) => setTimeout(resolve, (20 - index) % 5))
+      active -= 1
+      if (index % 7 === 3) throw new Error("keychain locked")
+      return { accessToken: `token-${index}` }
+    })
+    const onRefusal = jest.fn()
+    const servers = fleet(20)
+    const map = await buildRunMcpServerMap(servers, {
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+      isTauri: () => true,
+      onRefusal,
+    })
+
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(8)
+    expect(onRefusal.mock.calls).toEqual(
+      [3, 10, 17].map((index) => [servers[index], "credential-unavailable"])
+    )
+    expect(Object.keys(map)).toHaveLength(17)
+    for (const [name, config] of Object.entries(map))
+      expect(config).toMatchObject({
+        headers: { Authorization: `Bearer token-${name.slice("remote-".length)}` },
+      })
+  })
+})

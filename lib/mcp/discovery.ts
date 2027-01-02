@@ -1,14 +1,25 @@
 /**
  * MCP server discovery from settings: the Host checks policy, resolves
- * secrets and audits, then the sidecar gateway lists the server's
- * capabilities over an ephemeral connection.
+ * the sign-in and secrets and audits, then the sidecar gateway lists the
+ * server's capabilities over an ephemeral connection.
  */
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
 
 import { defaultClient } from "@/lib/ai/agent/execution/sidecar-feature-client"
+import { getActiveManagedMcpConnection, loadManagedMcpHolds } from "@/lib/db/external-services"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"
+import {
+  PersonalCredentialRefusedError,
+  type PersonalCredentialContext,
+} from "@/lib/execution/personal-credential"
+import type { ManagedMcpHold } from "@/lib/external-services/suspension"
+import { mcpServerConfigFingerprint } from "@/lib/mcp/batch-discovery"
+import { resolveMcpRuntimeCredential } from "@/lib/mcp/credential-resolver"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
 import { evaluateMcpPolicy, gatewayDenial, type McpExecutionGrant } from "@/lib/mcp/policy"
+
+/** Why there is no answer of the server to show. Settings has a sentence for each. */
+export type McpDiscoveryRefusal = ManagedMcpHold | "identity-refused" | "changed"
 
 export interface McpDiscoveryResult {
   ok: boolean
@@ -18,6 +29,7 @@ export interface McpDiscoveryResult {
   prompts: McpCapabilityCacheRow["prompts"]
   durationMs: number
   error?: string
+  refusal?: McpDiscoveryRefusal
 }
 
 function failedMcpDiscovery(
@@ -44,13 +56,21 @@ function appendMcpAuditSafely(
 }
 
 export interface McpDiscoveryDependencies {
+  /** Whose sign-in to the server may be used. The same rule decides it for a real call. */
+  credentialContext?: PersonalCredentialContext
+  resolveCredential?: typeof resolveMcpRuntimeCredential
   requestResult?: typeof defaultClient.requestResult
   resolveSecrets?: typeof resolveMcpSecrets
   appendAudit?: typeof appendMcpAuditLog
   now?: () => number
 }
 
-/** Resolve credentials in the host and discover through the sidecar gateway. */
+/**
+ * Resolve credentials in the host and discover through the sidecar gateway.
+ *
+ * Nothing is sent to a managed server whose service is paused or unavailable:
+ * pausing a service means that Cognia no longer talks to it.
+ */
 export async function discoverMcpServerViaSidecar(
   server: McpServer,
   abortSignal?: AbortSignal,
@@ -59,37 +79,58 @@ export async function discoverMcpServerViaSidecar(
   const now = dependencies.now ?? (() => Date.now())
   const requestResult = dependencies.requestResult ?? defaultClient.requestResult
   const resolveSecrets = dependencies.resolveSecrets ?? resolveMcpSecrets
+  const resolveCredential = dependencies.resolveCredential ?? resolveMcpRuntimeCredential
   const appendAudit = dependencies.appendAudit ?? appendMcpAuditLog
   const startedAt = now()
-  const policy = evaluateMcpPolicy({
-    server,
-    surface: "settings",
-    interactive: false,
-  })
-  if (policy.decision !== "allow") {
-    const result = failedMcpDiscovery(new Error(policy.reason), startedAt, now())
+  const audit = (
+    result: McpDiscoveryResult,
+    decision: "allow" | "deny" | "ask",
+    errorCode?: string
+  ) =>
     appendMcpAuditSafely(
       {
         ts: startedAt,
         tool: "capabilities/list",
         scope: "n/a",
-        allowed: false,
+        allowed: decision === "allow",
         latencyMs: result.durationMs,
         direction: "outbound",
         phase: "discover",
         serverId: server.id,
         executionSurface: "settings",
-        decision: policy.decision,
+        decision,
         durationMs: result.durationMs,
-        errorCode: "policy-denied",
+        ...(errorCode ? { errorCode } : {}),
       },
       appendAudit
     )
+  const refuse = (
+    message: string,
+    decision: "deny" | "ask",
+    errorCode: string,
+    refusal?: McpDiscoveryRefusal
+  ) => {
+    const result = { ...failedMcpDiscovery(new Error(message), startedAt, now()), refusal }
+    audit(result, decision, errorCode)
     return result
   }
 
+  const policy = evaluateMcpPolicy({ server, surface: "settings", interactive: false })
+  if (policy.decision !== "allow") return refuse(policy.reason, policy.decision, "policy-denied")
+  const hold = (await loadManagedMcpHolds([server])).get(server.id)
+  if (hold)
+    return refuse(
+      `MCP server ${server.name} belongs to a service that is off: ${hold}`,
+      "deny",
+      "service-held",
+      hold
+    )
+
   try {
-    const config = await resolveSecrets(server.config)
+    const credential = await resolveCredential(server, {
+      credentialContext: dependencies.credentialContext,
+    })
+    const config = await resolveSecrets(credential.server.config)
     const result = (await requestResult(
       {
         operation: "mcp-discover",
@@ -103,45 +144,60 @@ export async function discoverMcpServerViaSidecar(
       },
       abortSignal
     )) as McpDiscoveryResult
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "capabilities/list",
-        scope: "n/a",
-        allowed: true,
-        latencyMs: result.durationMs,
-        direction: "outbound",
-        phase: "discover",
-        serverId: server.id,
-        executionSurface: "settings",
-        decision: "allow",
-        durationMs: result.durationMs,
-        ...(result?.ok === false ? { errorCode: "discovery-failed" } : {}),
-      },
-      appendAudit
-    )
+    audit(result, "allow", result?.ok === false ? "discovery-failed" : undefined)
     return result
   } catch (error) {
+    if (error instanceof PersonalCredentialRefusedError)
+      return refuse(error.message, "deny", "identity-refused", "identity-refused")
     const result = failedMcpDiscovery(error, startedAt, now())
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "capabilities/list",
-        scope: "n/a",
-        allowed: true,
-        latencyMs: result.durationMs,
-        direction: "outbound",
-        phase: "discover",
-        serverId: server.id,
-        executionSurface: "settings",
-        decision: "allow",
-        durationMs: result.durationMs,
-        errorCode: abortSignal?.aborted ? "aborted" : "discovery-failed",
-      },
-      appendAudit
-    )
+    audit(result, "allow", abortSignal?.aborted ? "aborted" : "discovery-failed")
     return result
   }
+}
+
+/**
+ * Test a server and keep what it answered. Every Test and Refresh in settings
+ * runs this, so the tool list, the rules that expand over it, the chat entry
+ * points and the paired-client mirror all show the same discovery.
+ *
+ * A failed test of a managed server takes its capabilities out of the service
+ * catalog, where chats would still offer them. The saved tool list stays: it
+ * says what was found last, and rules written against it must keep matching.
+ */
+export async function testMcpServer(
+  server: McpServer,
+  options: { credentialContext: PersonalCredentialContext; signal?: AbortSignal }
+): Promise<McpDiscoveryResult> {
+  const connection = await getActiveManagedMcpConnection(server)
+  const result = await discoverMcpServerViaSidecar(server, options.signal, {
+    credentialContext: options.credentialContext,
+  })
+  if (options.signal?.aborted) return result
+  const { clearManagedMcpCapabilities, recordMcpCapabilities } =
+    await import("@/lib/mcp/runtime-gateway")
+  if (!result.ok) {
+    if (connection) await clearManagedMcpCapabilities(server, connection.updatedAt)
+    return result
+  }
+  const { getMcpServer } = await import("@/lib/db/mcp-servers")
+  // The answer belongs to the definition that was tested. Kept for an edited
+  // or deleted server, it would stand as that server's newest tool list.
+  const current = await getMcpServer(server.id)
+  const kept =
+    current !== undefined &&
+    mcpServerConfigFingerprint(current) === mcpServerConfigFingerprint(server) &&
+    (await recordMcpCapabilities(server, result, connection?.updatedAt))
+  return kept
+    ? result
+    : {
+        ...failedMcpDiscovery(
+          new Error(`MCP server ${server.name} changed while it was being tested`),
+          0,
+          0
+        ),
+        durationMs: result.durationMs,
+        refusal: "changed",
+      }
 }
 
 export interface McpSidecarResourceResult {

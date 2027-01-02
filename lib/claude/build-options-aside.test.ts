@@ -59,7 +59,9 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   buildMcpServerMap: jest.fn(() => ({})),
   buildMcpServerMapResolved: jest.fn(async () => ({})),
   listEnabledMcpServers: jest.fn(async () => []),
-  resolveMcpDisallowedToolNames: jest.fn(async () => []),
+  loadMcpToolCacheSnapshot: jest.fn(async () => new Map()),
+  mcpCachedToolsForServers: jest.fn(() => ({})),
+  resolveMcpDisallowedToolNames: jest.fn(() => []),
 }))
 jest.mock("@/lib/db/teams", () => ({ getTeam: jest.fn(async () => null) }))
 

@@ -352,6 +352,12 @@ describe("McpPanel", () => {
     expect(screen.getByText('body:{"name":"alpha"}')).toBeInTheDocument()
   })
 
+  it("says what deleting a managed server means before it happens", async () => {
+    useMcpPanelStore.setState({ deleteTarget: { serverId: "a", name: "alpha", managed: true } })
+    await renderReadyPanel()
+    expect(screen.getByText('managedBody:{"name":"alpha"}')).toBeInTheDocument()
+  })
+
   it("creates a server from a real preset and returns to My Servers", async () => {
     useMcpPanelStore.setState({ activeTab: "presets" })
     render(<McpPanel />)

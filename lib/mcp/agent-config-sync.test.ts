@@ -12,6 +12,12 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   updateMcpServer: jest.fn(),
 }))
 
+const mockOff = new Set<string>()
+jest.mock("@/lib/db/external-services", () => ({
+  filterActiveMcpConnections: async (servers: Array<{ name: string }>) =>
+    servers.filter(({ name }) => !mockOff.has(name)),
+}))
+
 jest.mock("@/lib/native/agent-config", () => ({
   readAgentConfig: jest.fn(),
   writeAgentConfig: jest.fn(),
@@ -30,7 +36,6 @@ import { getBuiltinMcpRuntimeContext } from "./builtin/runtime-context"
 import {
   importFromAgent,
   importFromProjectMcp,
-  isProjectedToAgent,
   previewAgentImport,
   previewProjectMcpImport,
   scheduleSync,
@@ -106,24 +111,6 @@ beforeEach(() => {
 
 afterEach(() => {
   __resetScheduledSyncsForTesting()
-})
-
-describe("isProjectedToAgent", () => {
-  it("projects only rows switched on for the agent and admitted by trust", () => {
-    const on = { appsEnabled: { "claude-code": true } }
-    expect(isProjectedToAgent(on, "claude-code")).toBe(true)
-    expect(
-      isProjectedToAgent({ ...on, trust: { state: "legacy" } } as McpServer, "claude-code")
-    ).toBe(true)
-    expect(
-      isProjectedToAgent({ ...on, trust: { state: "pending" } } as McpServer, "claude-code")
-    ).toBe(false)
-    expect(
-      isProjectedToAgent({ ...on, trust: { state: "blocked" } } as McpServer, "claude-code")
-    ).toBe(false)
-    expect(isProjectedToAgent(on, "cursor")).toBe(false)
-    expect(isProjectedToAgent({ appsEnabled: { "claude-code": false } }, "claude-code")).toBe(false)
-  })
 })
 
 describe("syncToAgent — gating", () => {
@@ -368,6 +355,48 @@ describe("syncToAgent — happy paths", () => {
       error: expect.stringContaining("stdio"),
     })
     expect(mWrite).not.toHaveBeenCalled()
+  })
+
+  it("takes a paused service's entry out, writes it back, and keeps the user's own (M05)", async () => {
+    const own = { type: "stdio", command: "mine" }
+    const design = makeServer({ name: "design", appsEnabled: { "claude-code": true } })
+    mList.mockResolvedValue([design])
+    const file = (mcpServers: Record<string, unknown>) =>
+      mRead.mockResolvedValueOnce({
+        path: "/x.json",
+        exists: true,
+        writable: true,
+        format: "json",
+        raw: "{}",
+        parsed: { mcpServers },
+      })
+    const written = () =>
+      Object.keys((mWrite.mock.calls.at(-1)![1] as { mcpServers: object }).mcpServers).sort()
+
+    mockOff.add("design")
+    try {
+      file({ design: { type: "stdio", command: "x" }, own })
+      mockVerifiedWrite({ path: "/x.json" })
+      await syncToAgent("claude-code", ["design"])
+      expect(written()).toEqual(["own"])
+
+      mockOff.clear()
+      file({ own })
+      mockVerifiedWrite({ path: "/x.json" })
+      await syncToAgent("claude-code")
+      expect(written()).toEqual(["design", "own"])
+
+      // Without a tombstone the entry is not Cognia's, whatever it is called.
+      mockOff.add("design")
+      file({ design: own })
+      mockVerifiedWrite({ path: "/x.json" })
+      await syncToAgent("claude-code")
+      expect((mWrite.mock.calls.at(-1)![1] as { mcpServers: object }).mcpServers).toEqual({
+        design: own,
+      })
+    } finally {
+      mockOff.clear()
+    }
   })
 
   it("forwards tombstones into managedNames so deleted entries get pruned", async () => {

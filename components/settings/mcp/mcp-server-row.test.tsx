@@ -67,6 +67,27 @@ describe("McpServerRow", () => {
     expect(screen.getByTestId("mcp-server-row")).toHaveAttribute("data-server-id", "mcp_1")
   })
 
+  it("says that a service is off rather than calling its server ready", () => {
+    const { rerender } = renderRow({ hold: "paused" })
+    expect(screen.getByText("badge.paused")).toBeInTheDocument()
+    expect(screen.queryByText("statusReady")).not.toBeInTheDocument()
+    expect(screen.getByRole("switch")).toBeEnabled()
+
+    rerender(
+      <McpServerRow
+        server={{ ...server, enabled: false }}
+        hold="vendor-pending"
+        active={false}
+        selected={false}
+        favorite={false}
+        density="comfortable"
+        tabIndex={0}
+        {...handlers}
+      />
+    )
+    expect(screen.getByRole("switch")).toBeDisabled()
+  })
+
   it("opens the detail pane when the row is clicked", () => {
     renderRow()
     fireEvent.click(screen.getByTestId("mcp-server-row"))

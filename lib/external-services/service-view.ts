@@ -35,6 +35,7 @@ import type {
   ServiceProviderKind,
 } from "@cognia/plugin-contract/types/plugin/plugin-service"
 import type { McpServer } from "@cognia/agent-config-types"
+import type { McpDiscoveryRefusal } from "@/lib/mcp/discovery"
 import { fingerprintMcpDefinition } from "@/lib/mcp/server-definition"
 import type { RegisteredExternalService } from "./catalog"
 
@@ -52,6 +53,11 @@ export type ServiceProviderAction =
    * every bundled MCP service starts in.
    */
   | { kind: "review"; serverId: string }
+  /**
+   * The package offers this provider but its server is gone, for example
+   * because the user deleted it. Setting it up again starts a new review.
+   */
+  | { kind: "provision" }
   /** Reviewed and in use. The row leads to its server for tools and logs. */
   | { kind: "manage"; serverId: string }
   /** The user paused it here. */
@@ -65,7 +71,9 @@ export type ServiceProviderAction =
   | { kind: "none" }
 
 export type McpServiceCheck =
-  { state: "checking" | "failed" | "empty" } | { state: "verified"; count: number }
+  | { state: "checking" | "empty" }
+  | { state: "failed"; refusal?: McpDiscoveryRefusal }
+  | { state: "verified"; count: number }
 
 interface McpServiceRuntime {
   gateway: "local" | "paired" | "missing"
@@ -76,9 +84,11 @@ interface McpServiceRuntime {
 
 interface McpReadiness {
   gateway: McpServiceRuntime["gateway"]
-  state: McpServiceCheck["state"] | "untested" | "desktop" | "blocked" | "review"
+  state: McpServiceCheck["state"] | "untested" | "desktop" | "blocked" | "review" | "missing"
   testKey?: string
   count?: number
+  /** Why a failed check never reached the server. */
+  refusal?: McpDiscoveryRefusal
 }
 
 function mcpReadiness(
@@ -94,12 +104,14 @@ function mcpReadiness(
   )
     return { gateway, state: "blocked" }
   if (gateway !== "local") return { gateway, state: "desktop" }
-  if (connection?.providerRef.kind !== "mcp") return { gateway, state: "review" }
-
-  const server = runtime.servers.get(connection.providerRef.serverId)
-  const owner = server?.managedBy
+  const server =
+    connection?.providerRef.kind === "mcp"
+      ? runtime.servers.get(connection.providerRef.serverId)
+      : undefined
+  if (!connection || !server) return { gateway, state: "missing" }
+  const owner = server.managedBy
   if (
-    !server?.enabled ||
+    !server.enabled ||
     server.trust?.state !== "trusted" ||
     !owner ||
     owner.pluginId !== connection.pluginId ||
@@ -161,12 +173,25 @@ function connectionKey(pluginId: string, serviceId: string, providerId: string):
   return `${pluginId} ${serviceId} ${providerId}`
 }
 
+function serviceKey(pluginId: string, serviceId: string): string {
+  return `${pluginId} ${serviceId}`
+}
+
+function knownProviders(services: readonly RegisteredExternalService[]): Set<string> {
+  const known = new Set<string>()
+  for (const { pluginId, definition } of services)
+    for (const provider of definition.providers)
+      known.add(connectionKey(pluginId, definition.id, provider.id))
+  return known
+}
+
 function resolveAction(
   availability: ServiceProviderAvailability,
   connection: ServiceConnection | null,
   mcp?: McpReadiness
 ): ServiceProviderAction {
   if (availability === "vendor-pending") return { kind: "blocked-upstream" }
+  if (mcp?.state === "missing") return { kind: "provision" }
   if (!connection) return { kind: "none" }
   if (connection.status === "suspended") return { kind: "resume" }
   if (connection.providerRef.kind === "mcp") {
@@ -182,6 +207,39 @@ function resolveAction(
   return { kind: "none" }
 }
 
+/** The account a row belongs to. MCP and browser rows belong to the service itself. */
+function instanceOf({ providerRef: ref }: ServiceConnection): string | undefined {
+  if (ref.kind === "integration")
+    return ref.authConnectionRef
+      ? `connection:${encodeURIComponent(ref.authConnectionRef)}`
+      : `account:${encodeURIComponent(ref.accountId)}`
+  if (ref.kind === "openapi") return `account:${encodeURIComponent(ref.accountId)}`
+  return undefined
+}
+
+/** Rows by account, then by provider; the first row of a provider stands for it. */
+type InstanceRows = Map<string | undefined, Map<string, ServiceConnection>>
+
+function indexConnections(
+  services: readonly RegisteredExternalService[],
+  connections: readonly ServiceConnection[]
+): Map<string, InstanceRows> {
+  const known = knownProviders(services)
+  const index = new Map<string, InstanceRows>()
+  for (const row of connections) {
+    if (!row.pluginId || !known.has(connectionKey(row.pluginId, row.serviceId, row.providerId)))
+      continue
+    const key = serviceKey(row.pluginId, row.serviceId)
+    const instances: InstanceRows = index.get(key) ?? new Map()
+    index.set(key, instances)
+    const id = instanceOf(row)
+    const providers = instances.get(id) ?? new Map<string, ServiceConnection>()
+    instances.set(id, providers)
+    if (!providers.has(row.providerId)) providers.set(row.providerId, row)
+  }
+  return index
+}
+
 /**
  * Merge the catalog with the connection rows.
  *
@@ -194,23 +252,11 @@ export function buildServiceViews(
   connections: readonly ServiceConnection[],
   runtime?: McpServiceRuntime
 ): ServiceView[] {
+  const index = indexConnections(services, connections)
   return services.flatMap(({ pluginId, definition }) => {
-    const rows = connections.filter(
-      (row) =>
-        row.pluginId === pluginId &&
-        row.serviceId === definition.id &&
-        definition.providers.some((provider) => provider.id === row.providerId)
-    )
-    const instance = (row: ServiceConnection): string | undefined => {
-      const ref = row.providerRef
-      if (ref.kind === "integration")
-        return ref.authConnectionRef
-          ? `connection:${encodeURIComponent(ref.authConnectionRef)}`
-          : `account:${encodeURIComponent(ref.accountId)}`
-      if (ref.kind === "openapi") return `account:${encodeURIComponent(ref.accountId)}`
-      return undefined
-    }
-    const instances = [...new Set(rows.map(instance).filter((id) => id !== undefined))].sort()
+    const rows = index.get(serviceKey(pluginId, definition.id))
+    const ordered = [...definition.providers].sort((a, b) => b.priority - a.priority)
+    const instances = [...(rows?.keys() ?? [])].filter((id) => id !== undefined).sort()
     const groups: Array<string | undefined> = instances.length ? instances : [undefined]
     if (
       instances.length &&
@@ -221,18 +267,17 @@ export function buildServiceViews(
       groups.unshift(undefined)
 
     return groups.map((id) => {
-      const groupRows = rows.filter((row) => instance(row) === id)
-      const providers = [...definition.providers]
+      const groupRows = rows?.get(id)
+      const providers = ordered
         .filter(
           (provider) =>
             !instances.length ||
             (id === undefined
               ? provider.kind !== "integration" && provider.kind !== "openapi"
-              : groupRows.some((row) => row.providerId === provider.id))
+              : groupRows?.has(provider.id))
         )
-        .sort((a, b) => b.priority - a.priority)
         .map<ServiceProviderView>((provider) => {
-          const connection = groupRows.find((row) => row.providerId === provider.id) ?? null
+          const connection = groupRows?.get(provider.id) ?? null
           const availability = provider.availability ?? "supported"
           const mcp =
             provider.kind === "mcp" && runtime
@@ -283,12 +328,7 @@ export function orphanServiceConnections(
   services: readonly RegisteredExternalService[],
   connections: readonly ServiceConnection[]
 ): ServiceConnection[] {
-  const known = new Set<string>()
-  for (const { pluginId, definition } of services) {
-    for (const provider of definition.providers) {
-      known.add(connectionKey(pluginId, definition.id, provider.id))
-    }
-  }
+  const known = knownProviders(services)
   return connections.filter(
     (connection) =>
       !connection.pluginId ||

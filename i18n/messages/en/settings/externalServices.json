@@ -85,7 +85,8 @@
       "manage": "Manage server",
       "none": "Nothing to do here",
       "resume": "Resume",
-      "review": "Review and enable"
+      "review": "Review and enable",
+      "provision": "Set up"
     },
     "check": {
       "untested": "Not tested",
@@ -114,7 +115,9 @@
     "state": {
       "not-connected": "Not set up"
     },
-    "title": "Services"
+    "title": "Services",
+    "provisionHint": "Its MCP server was removed. Set it up again to get a new one, off until you review it.",
+    "pausedHint": "Paused everywhere: chats and workflows skip it, and the entries Cognia wrote to other apps’ configs are removed. Resuming writes them back."
   },
   "status": {
     "blocked": "Blocked",

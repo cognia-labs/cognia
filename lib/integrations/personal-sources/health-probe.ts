@@ -401,6 +401,7 @@ async function probePersonalDataSourceRaw(
   let discovery: McpDiscoveryResult
   try {
     discovery = await discover(server, options.signal, {
+      credentialContext: options.credentialContext,
       resolveSecrets: (config) => resolveMcpSecrets(config, credentialStore),
     })
   } catch (err) {

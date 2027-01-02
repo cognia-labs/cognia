@@ -29,10 +29,15 @@ jest.mock("@/lib/mcp/agent-config-sync", () => ({
   previewProjectMcpImport: (...a: unknown[]) => mockPreviewProjectMcp(...a),
 }))
 
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { searchRegistry } from "@/lib/mcp/registry/client"
 import type { McpPreset } from "@/lib/mcp/presets"
 import { McpPresetGrid } from "./mcp-preset-grid"
+import {
+  __resetExternalServiceCatalogForTesting,
+  registerExternalServices,
+  unregisterExternalServicesByPlugin,
+} from "@/lib/external-services/catalog"
 import {
   __resetMcpServerPresetsForTesting,
   registerMcpServerPreset,
@@ -297,6 +302,84 @@ describe("McpPresetGrid — official registry search", () => {
     const card = screen.getByTestId("mcp-preset-added-github")
     fireEvent.click(card.querySelector("button")!)
     expect(onManageExisting).toHaveBeenCalledWith("github")
+  })
+
+  describe("a preset a plugin already runs as a service (M06)", () => {
+    beforeEach(() => {
+      const presets = ["design", "design-remote"]
+      for (const id of presets)
+        registerMcpServerPreset(
+          id,
+          { id, name: id, transport: "http", config: { url: "https://design.example.test/mcp" } },
+          { pluginId: "design-plugin" }
+        )
+      registerExternalServices("design-plugin", [
+        {
+          id: "design",
+          label: "Design",
+          fallbackPolicy: "never",
+          providers: presets.map((id) => ({
+            id,
+            kind: "mcp" as const,
+            contributionId: id,
+            priority: 1,
+            surfaces: ["chat" as const],
+            availability: id === "design" ? "supported" : "vendor-pending",
+          })),
+        },
+      ])
+    })
+    afterEach(() => {
+      __resetMcpServerPresetsForTesting()
+      __resetExternalServiceCatalogForTesting()
+    })
+
+    it("follows the plugin while the gallery is open", () => {
+      render(<McpPresetGrid existingNames={[]} onPresetSelected={jest.fn()} />)
+      expect(screen.getByTestId("mcp-preset-managed-design")).toBeInTheDocument()
+      act(() => {
+        unregisterExternalServicesByPlugin("design-plugin")
+      })
+      expect(screen.queryByTestId("mcp-preset-managed-design")).not.toBeInTheDocument()
+    })
+
+    it("leads to the service and adds a copy only as an explicit choice", () => {
+      const onPresetSelected = jest.fn()
+      render(<McpPresetGrid existingNames={[]} onPresetSelected={onPresetSelected} />)
+      const card = within(screen.getByTestId("mcp-preset-managed-design"))
+      expect(card.getByRole("link", { name: "openService" })).toHaveAttribute(
+        "href",
+        "/settings?section=services"
+      )
+
+      fireEvent.click(card.getByRole("button", { name: "addCopy" }))
+      // Even without fields to fill, the copy explains itself first.
+      expect(onPresetSelected).not.toHaveBeenCalled()
+      expect(screen.getByTestId("mcp-preset-copy-note")).toHaveTextContent('"name":"design"')
+      fireEvent.click(screen.getByRole("button", { name: "addCopy" }))
+      expect(onPresetSelected).toHaveBeenCalledWith(expect.objectContaining({ id: "design" }), {})
+    })
+
+    it("offers no copy of a service its vendor has not opened", () => {
+      render(<McpPresetGrid existingNames={[]} onPresetSelected={jest.fn()} />)
+      const card = within(screen.getByTestId("mcp-preset-managed-design-remote"))
+      expect(card.queryByRole("button")).not.toBeInTheDocument()
+      expect(card.getByRole("link", { name: "openService" })).toBeInTheDocument()
+    })
+
+    it("still leads to a copy that exists", () => {
+      const onManageExisting = jest.fn()
+      render(
+        <McpPresetGrid
+          existingNames={["design"]}
+          onPresetSelected={jest.fn()}
+          onManageExisting={onManageExisting}
+        />
+      )
+      const card = within(screen.getByTestId("mcp-preset-managed-design"))
+      fireEvent.click(card.getByRole("button", { name: "manageCopy" }))
+      expect(onManageExisting).toHaveBeenCalledWith("design")
+    })
   })
 
   it("renders fallback workspace .mcp.json import banner when no .mcp.json is detected", () => {

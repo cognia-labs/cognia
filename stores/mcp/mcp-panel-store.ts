@@ -54,7 +54,7 @@ interface McpPanelStoreState {
   /** When non-null, the editor sheet is open for create/edit. */
   editorTarget: McpEditorTarget
   /** When non-null, show the delete confirmation. */
-  deleteTarget: { serverId: string; name: string } | null
+  deleteTarget: { serverId: string; name: string; managed?: boolean } | null
   /** Right-hand filter sheet toggle. */
   filterSheetOpen: boolean
   /**
@@ -93,7 +93,7 @@ interface McpPanelStoreState {
   openCreate: (seed?: McpEditorSeed) => void
   openEdit: (serverId: string) => void
   closeEditor: () => void
-  setDeleteTarget: (target: { serverId: string; name: string } | null) => void
+  setDeleteTarget: (target: McpPanelStoreState["deleteTarget"]) => void
   setFilterSheetOpen: (open: boolean) => void
   openDetail: (serverId: string) => void
   closeDetail: () => void

@@ -33451,11 +33451,13 @@
       "body": "\"{name}\" will be removed from Cognia and from every external agent it's currently projected to.",
       "cancel": "Cancel",
       "confirm": "Remove",
+      "managedBody": "“{name}” comes from a plugin. Its settings, sign-in and entries in other apps are removed, and the plugin sets it up again, off and unreviewed, the next time it starts. To keep it and only stop using it, pause it in External services.",
       "title": "Remove MCP server?"
     },
     "description": "Model Context Protocol servers exposed to Claude on every turn. Toggle individually; disabled servers stay configured but inactive.",
     "detail": {
       "agentsDetectedHeader": "Detected agent sync ({projected} / {total})",
+      "allowLocal": "Allow {host}",
       "cimdBadge": "OAuth CIMD",
       "connectionSubtitle": "What this server runs, and where its settings came from.",
       "connectionTitle": "Connection & credentials",
@@ -33471,6 +33473,10 @@
       "issueOAuthExpired": "OAuth token expired — re-authenticate before next turn",
       "issueProbeFailed": "Last connectivity check failed: {error}",
       "issueTrustReview": "Revision v{revision} requires trust review before connecting",
+      "localAccessBody": "It is trusted, but {host} is on this computer or your private network, and Cognia refuses such addresses until you allow them for this server. Nothing else gains access.",
+      "localAccessTitle": "This server needs access to {host}",
+      "localReviewBody": "{host} is on this computer or your private network. Trusting this server also lets it, and no other server, use that address. Make sure the app you expect is the one that answers there.",
+      "localReviewTitle": "Review a server that runs at {host}",
       "logsEmpty": "No log lines yet.",
       "logsSubtitle": "The latest lines emitted by this server while connecting or running.",
       "logsTitle": "Recent activity",
@@ -33496,6 +33502,7 @@
         "preset": "Preset",
         "project-import": "Project import"
       },
+      "packageTurnsOff": "Turned off by the package: {tools}. You can change this under Tools & Rules.",
       "privateNetworkAllowed": "Private network allowed",
       "probeErrorTitle": "Last connectivity check failed",
       "retryTest": "Retry test",
@@ -33520,7 +33527,8 @@
       "subTabTools": "Tools & Rules",
       "subTabToolsDeniedCount": "{denied}/{total} off",
       "subTabsAria": "Server detail sections",
-      "test": "Test"
+      "test": "Test",
+      "trustAndAllowLocal": "Trust and allow {host}"
     },
     "drift": {
       "dismiss": "Dismiss until next refresh",
@@ -33616,18 +33624,23 @@
       "trust": "Review state"
     },
     "gallery": {
+      "addCopy": "Add independent copy",
       "addServer": "Add server",
       "addedBadge": "Added",
       "addedToast": "Added \"{name}\".",
       "back": "Back",
       "clearTag": "Clear tag",
       "configureTitle": "Configure {name}",
+      "copyNote": "A plugin already provides {name} as a managed service. This copy is separate: pausing, updating or removing the plugin does not change it, and you review and update it yourself.",
       "docs": "Documentation",
       "duplicateName": "A server named \"{name}\" already exists. Pick another preset or remove the existing one first.",
+      "manageCopy": "Manage copy",
       "manageExisting": "Manage",
+      "managedBadge": "Managed service",
       "noAuthBadge": "No auth",
       "noMatch": "No presets match your search.",
       "oauthBadge": "OAuth",
+      "openService": "Open service",
       "registryBadge": "Registry",
       "registryEmpty": "No registry servers match your search.",
       "registryError": "Couldn't reach the MCP Registry. The presets above still work.",
@@ -33714,6 +33727,26 @@
       },
       "syncTitle": "Agent projection sync",
       "windowNote": "Rolling 1h window."
+    },
+    "hold": {
+      "badge": {
+        "needs-auth": "Sign-in needed",
+        "paused": "Paused",
+        "plugin-off": "Plugin off",
+        "unavailable": "Unavailable",
+        "vendor-pending": "Vendor pending"
+      },
+      "openServices": "Open external services",
+      "reason": {
+        "changed": "The server was edited, removed or paused while it was being tested. Test it again.",
+        "identity-refused": "Cognia could not use your sign-in for this server. Sign in again with the account that owns it.",
+        "needs-auth": "Its service needs you to sign in again.",
+        "paused": "Its service is paused. Chats, tests and other apps’ configs leave this server out until you resume it.",
+        "plugin-off": "The plugin that provides it is off. Turn the plugin on to use this server.",
+        "unavailable": "Its service has changed since this server was set up. Set the service up again to use it.",
+        "vendor-pending": "The vendor has not admitted Cognia yet, so this server cannot be reviewed or connected."
+      },
+      "title": "Cognia is not using this server"
     },
     "import": {
       "back": "Back",
@@ -63105,6 +63138,7 @@
           "blockedUpstream": "Not available",
           "manage": "Manage server",
           "none": "Nothing to do here",
+          "provision": "Set up",
           "resume": "Resume",
           "review": "Review and enable",
           "test": "Test connection"
@@ -63124,6 +63158,7 @@
           "missing": "No MCP gateway available.",
           "paired": "Paired gateway. Server tests require the desktop app."
         },
+        "pausedHint": "Paused everywhere: chats and workflows skip it, and the entries Cognia wrote to other apps’ configs are removed. Resuming writes them back.",
         "providerKind": {
           "browser": "Website",
           "integration": "Integration",
@@ -63131,6 +63166,7 @@
           "openapi": "OpenAPI"
         },
         "providersLabel": "Connection methods",
+        "provisionHint": "Its MCP server was removed. Set it up again to get a new one, off until you review it.",
         "reviewHint": "This provider installed an MCP server that is disabled until you review what it can do.",
         "skills": "{count} bundled skills",
         "state": {

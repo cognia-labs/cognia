@@ -50,11 +50,11 @@ describe("managed MCP capability projection", () => {
       updatedAt: 1,
     } satisfies McpServer
     expect(
-      projectManagedMcpCapabilities(server, {
-        tools: [{ name: "get_context" }],
-        resources: [],
-        prompts: [],
-      })
+      projectManagedMcpCapabilities(
+        server,
+        { tools: [{ name: "get_context" }], resources: [], prompts: [] },
+        ["chat"]
+      )
     ).toBe(false)
     expect(listExternalCapabilities({ pluginId: "figma-plugin", serviceId: "figma" })).toEqual([])
   })
@@ -112,7 +112,8 @@ describe("managed MCP capability projection", () => {
       updatedAt: 1,
     } satisfies McpCapabilityCacheRow
 
-    expect(projectManagedMcpCapabilities(server, discovery)).toBe(true)
+    const everywhere = ["chat", "workflow"] as const
+    expect(projectManagedMcpCapabilities(server, discovery, everywhere)).toBe(true)
     expect(listExternalCapabilities()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ capabilityId: "get_context", risk: "read", policyKnown: true }),
@@ -128,17 +129,24 @@ describe("managed MCP capability projection", () => {
     )
     projectManagedMcpCapabilities(
       { ...server, disallowedTools: ["update_design"], disallowedToolPatterns: ["get_*"] },
-      discovery
+      discovery,
+      everywhere
     )
     expect(listExternalCapabilities().map((c) => c.capabilityId)).toEqual([
       "new_tool",
       "figma://file/1",
       "design_rules",
     ])
-    projectManagedMcpCapabilities(server, { tools: [], prompts: [], resources: [] })
+    projectManagedMcpCapabilities(server, { tools: [], prompts: [], resources: [] }, everywhere)
     expect(listExternalCapabilities()).toEqual([])
-    projectManagedMcpCapabilities(server, discovery)
-    projectManagedMcpCapabilities({ ...server, enabled: false }, discovery)
+    projectManagedMcpCapabilities(server, discovery, everywhere)
+    projectManagedMcpCapabilities({ ...server, enabled: false }, discovery, everywhere)
     expect(listExternalCapabilities()).toEqual([])
+
+    // What the connection allows narrows what the package declares.
+    projectManagedMcpCapabilities(server, discovery, ["chat", "inbox"])
+    expect(new Set(listExternalCapabilities().flatMap((c) => c.surfaces))).toEqual(
+      new Set(["chat"])
+    )
   })
 })

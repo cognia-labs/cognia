@@ -1,0 +1,5 @@
+---
+"cognia-next": minor
+---
+
+Managed MCP services now follow one lifecycle. Reviewing a service that runs on this computer names the local address and asks you to allow it, after which its test and its tools work. Updating a plugin keeps your servers and your own settings, retires only what the plugin no longer declares, and applies newly blocked tools without loosening your stricter choices. A paused or unavailable service is off everywhere: it is skipped by batch tests and refreshes, hidden from server selection, and its entries are taken out of Claude Code, Codex and other connected apps until you resume it. Entries you wrote yourself are left alone. Testing a service from either settings page uses the same sign-in as a real call and updates the same tool list. Adding a preset that a plugin already runs leads to that service, with a separate copy as an explicit choice, and a deleted managed server can be set up again from the services page. Chats with many MCP servers also start faster.

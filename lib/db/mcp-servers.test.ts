@@ -30,6 +30,9 @@ import {
   buildMcpDisallowedToolNames,
   resolveMcpDisallowedToolNames,
   loadMcpServerToolNames,
+  loadMcpToolCacheSnapshot,
+  mcpCachedToolsForServers,
+  McpLocalNetworkApprovalRequired,
   projectMcpSummaryTools,
   bulkImportMcpServers,
   parseClaudeMcpConfig,
@@ -734,7 +737,8 @@ describe("resolveMcpDisallowedToolNames", () => {
       expiresAt: Date.now() + 60_000,
       updatedAt: Date.now(),
     })
-    expect(await resolveMcpDisallowedToolNames([server])).toEqual([
+    const snapshot = await loadMcpToolCacheSnapshot([server.id])
+    expect(resolveMcpDisallowedToolNames([server], snapshot)).toEqual([
       "mcp__globbed__browser_evaluate",
       "mcp__globbed__write_dir",
       "mcp__globbed__write_file",
@@ -749,10 +753,115 @@ describe("resolveMcpDisallowedToolNames", () => {
       disallowedTools: ["pinned"],
       disallowedToolPatterns: ["write_*"],
     })
-    expect(await resolveMcpDisallowedToolNames([server])).toEqual([
-      "mcp__undiscovered-globs__pinned",
-    ])
+    expect(
+      resolveMcpDisallowedToolNames([server], await loadMcpToolCacheSnapshot([server.id]))
+    ).toEqual(["mcp__undiscovered-globs__pinned"])
   })
+})
+
+describe("loadMcpToolCacheSnapshot", () => {
+  const row = (serverId: string, tools: string[], updatedAt: number, expiresAt = 0) => ({
+    id: `${serverId}:${updatedAt}`,
+    serverId,
+    fingerprint: String(updatedAt),
+    tools: tools.map((name) => ({ name, _meta: { private: true } })),
+    resources: [],
+    prompts: [],
+    expiresAt,
+    updatedAt,
+  })
+
+  // P04: the send path used to scan the whole cache once and query it twice
+  // more per server, each time possibly seeing another discovery.
+  it("reads many servers with one query and keeps the freshest row of each", async () => {
+    const db = getDb()
+    await db.mcpCapabilityCache.bulkPut([
+      row("a", ["a_old"], 1, Date.now() + 60_000),
+      row("a", ["a_new"], 2),
+      row("b", ["b_one", ""], 1),
+      row("other", ["unrelated"], 9),
+    ])
+    const query = jest.spyOn(db.mcpCapabilityCache, "where")
+    const scan = jest.spyOn(db.mcpCapabilityCache, "toArray")
+    const snapshot = await loadMcpToolCacheSnapshot(["a", "b", "missing"])
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(scan).not.toHaveBeenCalled()
+    query.mockRestore()
+    scan.mockRestore()
+
+    expect([...snapshot.keys()].sort()).toEqual(["a", "b"])
+    const servers = [
+      { id: "a", name: "A " },
+      { id: "b", name: "B" },
+      { id: "missing", name: "C" },
+    ]
+    expect(mcpCachedToolsForServers(servers, snapshot)).toEqual({
+      A: [{ name: "a_new" }],
+      B: [{ name: "b_one" }],
+    })
+  })
+
+  it("does not open the database for a turn without servers", async () => {
+    const query = jest.spyOn(getDb().mcpCapabilityCache, "where")
+    expect((await loadMcpToolCacheSnapshot([])).size).toBe(0)
+    expect(query).not.toHaveBeenCalled()
+    query.mockRestore()
+  })
+})
+
+describe("reviewMcpServer on a local address", () => {
+  it.each(["http://127.0.0.1:3845/mcp", "http://192.168.1.20/mcp", "https://localhost/mcp"])(
+    "does not trust %s without leave to reach it",
+    async (url) => {
+      const server = await createMcpServer({ name: "local", transport: "http", config: { url } })
+      await expect(reviewMcpServer(server.id, true)).rejects.toBeInstanceOf(
+        McpLocalNetworkApprovalRequired
+      )
+      expect(await getMcpServer(server.id)).toMatchObject({
+        trust: { state: "pending" },
+        config: { url },
+      })
+      // Blocking it needs no such leave.
+      await reviewMcpServer(server.id, false)
+      expect((await getMcpServer(server.id))?.trust).toEqual({ state: "blocked" })
+    }
+  )
+
+  it("grants nothing to a server that does not need it", async () => {
+    const server = await createMcpServer({
+      name: "remote",
+      transport: "http",
+      config: { url: "https://mcp.example.test/mcp" },
+    })
+    await reviewMcpServer(server.id, true, { allowLocalNetwork: true })
+    expect((await getMcpServer(server.id))?.config).toEqual({ url: "https://mcp.example.test/mcp" })
+  })
+
+  it("keeps the trust it gave when the server is switched on", async () => {
+    const server = await createMcpServer({
+      name: "local",
+      transport: "http",
+      config: { url: "http://127.0.0.1:3845/mcp" },
+    })
+    await reviewMcpServer(server.id, true, { allowLocalNetwork: true })
+    await updateMcpServer(server.id, { enabled: true })
+    expect((await listEnabledMcpServers()).map(({ name }) => name)).toEqual(["local"])
+  })
+})
+
+it("reopens a review and switches the server off when asked to (M10)", async () => {
+  const server = await createReviewed({
+    name: "reopened",
+    transport: "stdio",
+    config: { command: "x" },
+    enabled: true,
+  })
+  await updateMcpServer(server.id, { trust: { state: "pending" } })
+  expect(await getMcpServer(server.id)).toMatchObject({
+    enabled: false,
+    trust: { state: "pending" },
+  })
+  expect(await listEnabledMcpServers()).toEqual([])
 })
 
 describe("buildMcpDisallowedToolNames", () => {

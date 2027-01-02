@@ -82,29 +82,6 @@ describe("batch-discovery", () => {
     expect(states.has("s2")).toBe(false)
   })
 
-  it("isolates onSuccess persistence errors so a reachable server is never double-counted as failed", async () => {
-    const states = new Map<string, McpProbeState | undefined>()
-    const summary = await runBatchMcpDiscovery(
-      [makeServer("s1")],
-      async () => ({
-        ok: true,
-        toolCount: 2,
-        tools: [],
-        resources: [],
-        prompts: [],
-        durationMs: 12,
-      }),
-      {
-        onUpdate: (id, state) => states.set(id, state),
-        onSuccess: async () => {
-          throw new Error("dexie write failed")
-        },
-      }
-    )
-    expect(summary).toEqual({ total: 1, passed: 1, failed: 0, cancelled: 0 })
-    expect(states.get("s1")?.status).toBe("ok")
-  })
-
   it("suppresses stale probe writes when isStillValid returns false after an in-flight edit or disable", async () => {
     const states = new Map<string, McpProbeState | undefined>()
     let valid = true

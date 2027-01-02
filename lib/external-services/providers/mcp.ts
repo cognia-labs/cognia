@@ -7,6 +7,7 @@ import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-type
 
 import type {
   ExternalCapability,
+  ExternalServiceSurface,
   ServiceConnection,
 } from "@cognia/plugin-contract/types/external-service"
 
@@ -16,8 +17,15 @@ import { matchesToolPattern, resolveDeniedToolNames } from "@/lib/mcp/tool-rules
 import { getExternalService, registerExternalCapabilities } from "../catalog"
 import { syncManagedMcpChatSurfaces } from "./mcp-chat"
 
-export async function withdrawManagedMcpCapabilities(connection: ServiceConnection): Promise<void> {
-  const { pluginId, serviceId, providerId, providerRef } = connection
+export async function withdrawManagedMcpCapabilities({
+  pluginId,
+  serviceId,
+  providerId,
+  providerRef,
+}: Pick<
+  ServiceConnection,
+  "pluginId" | "serviceId" | "providerId" | "providerRef"
+>): Promise<void> {
   if (providerRef.kind !== "mcp") return
   const service = pluginId && getExternalService(pluginId, serviceId)
   if (
@@ -32,10 +40,14 @@ export async function withdrawManagedMcpCapabilities(connection: ServiceConnecti
   await defaultMcpRuntimeGateway.closeServer(providerRef.serverId)
 }
 
-/** Project discovered capabilities of a plugin-managed MCP server into the catalog and chat surfaces. */
+/**
+ * Project discovered capabilities of a plugin-managed MCP server into the catalog and chat surfaces.
+ * `enabledSurfaces` is where its connection may be used, which can be less than the package declares.
+ */
 export function projectManagedMcpCapabilities(
   server: McpServer,
-  discovery: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">
+  discovery: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">,
+  enabledSurfaces: readonly ExternalServiceSurface[]
 ): boolean {
   const managed = server.managedBy
   if (!managed) return false
@@ -45,6 +57,7 @@ export function projectManagedMcpCapabilities(
   )
   if (!provider || provider.availability === "vendor-pending") return false
 
+  const surfaces = provider.surfaces.filter((surface) => enabledSurfaces.includes(surface))
   const visible = canRunMcpServer(server) ? discovery : { tools: [], resources: [], prompts: [] }
   const denied = new Set(
     resolveDeniedToolNames(
@@ -76,7 +89,7 @@ export function projectManagedMcpCapabilities(
             ? (tool.outputSchema as Record<string, unknown>)
             : undefined,
         scopeSelectors: rule?.selectors,
-        surfaces: provider.surfaces,
+        surfaces,
       },
     ]
     const ui = tool._meta?.ui
@@ -97,7 +110,7 @@ export function projectManagedMcpCapabilities(
         outputSchema: undefined,
         scopeSelectors: undefined,
         operationId: undefined,
-        surfaces: provider.surfaces,
+        surfaces,
       })
     }
     return entries
@@ -115,7 +128,7 @@ export function projectManagedMcpCapabilities(
       outputSchema: undefined,
       scopeSelectors: undefined,
       operationId: undefined,
-      surfaces: provider.surfaces,
+      surfaces,
     })
   }
   for (const prompt of visible.prompts) {
@@ -143,7 +156,7 @@ export function projectManagedMcpCapabilities(
       outputSchema: undefined,
       scopeSelectors: undefined,
       operationId: undefined,
-      surfaces: provider.surfaces,
+      surfaces,
     })
   }
   registerExternalCapabilities(

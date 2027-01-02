@@ -44,14 +44,12 @@ jest.mock("@/hooks/agent/use-agent-status", () => ({
   useAgentStatuses: () => ({ statuses: [], drift: {}, loading: false }),
 }))
 
-const discoverMock = jest.fn()
-const recordCapsMock = jest.fn().mockResolvedValue(undefined)
+const testMock = jest.fn()
 jest.mock("@/lib/mcp/discovery", () => ({
-  discoverMcpServerViaSidecar: (...args: unknown[]) => discoverMock(...args),
+  testMcpServer: (...args: unknown[]) => testMock(...args),
 }))
-jest.mock("@/lib/mcp/runtime-gateway", () => ({
-  recordMcpCapabilities: (...args: unknown[]) => recordCapsMock(...args),
-}))
+let mockHolds: ReadonlyMap<string, string> | undefined = new Map()
+jest.mock("@/lib/db/external-services", () => ({ loadManagedMcpHolds: () => mockHolds }))
 jest.mock("@/hooks/platform/use-surface-reach", () => ({
   useSurfaceReach: () => ({ available: true, reason: null }),
 }))
@@ -113,6 +111,7 @@ import { McpMyServersTab } from "./mcp-my-servers-tab"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { updateMcpServer } from "@/lib/db/mcp-servers"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { McpServer } from "@cognia/agent-config-types"
 
 const server = (id: string, patch: Partial<McpServer> = {}): McpServer =>
@@ -131,6 +130,7 @@ const server = (id: string, patch: Partial<McpServer> = {}): McpServer =>
 beforeEach(() => {
   mockServers = []
   mockCapabilities = []
+  mockHolds = new Map()
   useMcpPanelStore.setState({
     activeTab: "my-servers",
     search: "",
@@ -344,8 +344,8 @@ describe("McpMyServersTab", () => {
     expect(JSON.parse(screen.getByTestId("server-list").dataset.denied ?? "[]")).toEqual([["a", 2]])
   })
 
-  it("runs batch connectivity checks on enabled visible servers and records capabilities", async () => {
-    discoverMock.mockReset().mockResolvedValue({
+  it("runs batch connectivity checks on enabled visible servers", async () => {
+    testMock.mockReset().mockResolvedValue({
       ok: true,
       toolCount: 2,
       tools: [{ name: "ping" }, { name: "pong" }],
@@ -353,27 +353,28 @@ describe("McpMyServersTab", () => {
       prompts: [],
       durationMs: 20,
     })
-    recordCapsMock.mockClear()
     mockServers = [server("a", { enabled: true }), server("b", { enabled: false })]
     render(<McpMyServersTab />)
 
     fireEvent.click(screen.getByTestId("mcp-batch-test-btn"))
-    await waitFor(() => expect(discoverMock).toHaveBeenCalledTimes(1))
-    expect(discoverMock).toHaveBeenCalledWith(
+    await waitFor(() => expect(testMock).toHaveBeenCalledTimes(1))
+    expect(testMock).toHaveBeenCalledWith(
       expect.objectContaining({ id: "a" }),
-      expect.anything()
+      expect.objectContaining({
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+        signal: expect.any(AbortSignal),
+      })
     )
     await waitFor(() =>
       expect(JSON.parse(screen.getByTestId("server-list").dataset.probes ?? "[]")).toEqual([
         ["a", "ok"],
       ])
     )
-    expect(recordCapsMock).toHaveBeenCalledTimes(1)
   })
 
   it("ignores synchronous rapid double-clicks on batch connectivity check while a probe is starting", async () => {
     let resolveProbe!: (v: unknown) => void
-    discoverMock.mockReset().mockImplementation(
+    testMock.mockReset().mockImplementation(
       () =>
         new Promise((resolve) => {
           resolveProbe = resolve
@@ -387,7 +388,7 @@ describe("McpMyServersTab", () => {
       btn.click()
       btn.click()
     })
-    await waitFor(() => expect(discoverMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(testMock).toHaveBeenCalledTimes(1))
     resolveProbe({
       ok: true,
       toolCount: 1,
@@ -401,6 +402,65 @@ describe("McpMyServersTab", () => {
         ["a", "ok"],
       ])
     )
-    expect(discoverMock).toHaveBeenCalledTimes(1)
+    expect(testMock).toHaveBeenCalledTimes(1)
+  })
+
+  // M04: a paused service's server is still enabled and trusted in its own row.
+  describe("servers whose service is off", () => {
+    beforeEach(() => {
+      testMock.mockReset().mockResolvedValue({ ok: true, toolCount: 1, durationMs: 1 })
+    })
+
+    it("leaves them out of the batch test", async () => {
+      mockServers = [server("free"), server("paused")]
+      mockHolds = new Map([["paused", "paused"]])
+      render(<McpMyServersTab />)
+      fireEvent.click(screen.getByTestId("mcp-batch-test-btn"))
+      await waitFor(() => expect(testMock).toHaveBeenCalledTimes(1))
+      expect(testMock.mock.calls[0][0]).toMatchObject({ id: "free" })
+      await waitFor(() =>
+        expect(JSON.parse(screen.getByTestId("server-list").dataset.probes ?? "[]")).toEqual([
+          ["free", "ok"],
+        ])
+      )
+    })
+
+    it("tests nothing when they are all there is, or before they are known", () => {
+      mockServers = [server("paused")]
+      mockHolds = new Map([["paused", "paused"]])
+      const { unmount } = render(<McpMyServersTab />)
+      expect(screen.getByTestId("mcp-batch-test-btn")).toBeDisabled()
+      unmount()
+      mockHolds = undefined
+      render(<McpMyServersTab />)
+      expect(screen.getByTestId("mcp-batch-test-btn")).toBeDisabled()
+    })
+
+    it("drops the result of one that was paused during its test", async () => {
+      const answer = Promise.withResolvers<unknown>()
+      testMock.mockReset().mockReturnValue(answer.promise)
+      mockServers = [server("a")]
+      const view = render(<McpMyServersTab />)
+      fireEvent.click(screen.getByTestId("mcp-batch-test-btn"))
+      await waitFor(() => expect(testMock).toHaveBeenCalledTimes(1))
+      mockHolds = new Map([["a", "paused"]])
+      view.rerender(<McpMyServersTab />)
+      await act(async () => answer.resolve({ ok: true, toolCount: 1, durationMs: 1 }))
+      mockHolds = new Map()
+      view.rerender(<McpMyServersTab />)
+      expect(screen.getByTestId("server-list").dataset.probes).toBe("[]")
+    })
+
+    it("does not ask for a review the vendor makes pointless", () => {
+      mockServers = [
+        server("mine", { trust: { state: "pending" } }),
+        server("remote", { trust: { state: "pending" } }),
+      ]
+      mockHolds = new Map([["remote", "vendor-pending"]])
+      useMcpPanelStore.setState({ trustFilter: "needs-review" })
+      render(<McpMyServersTab />)
+      expect(screen.getByTestId("server-list")).toHaveTextContent("1")
+      expect(screen.getByTestId("mcp-chip-review")).toHaveTextContent('"count":1')
+    })
   })
 })

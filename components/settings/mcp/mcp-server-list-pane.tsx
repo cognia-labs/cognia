@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { isMcpPanelGroupBy, isMcpPanelView, type McpPanelGroupBy } from "@/hooks/mcp"
 import type { McpServer } from "@cognia/agent-config-types"
+import type { ManagedMcpHold } from "@/lib/external-services/suspension"
 import type { McpProbeState } from "@/lib/mcp/batch-discovery"
 import { McpServerList } from "./mcp-server-list"
 import type { McpRowDensity } from "./mcp-server-row"
@@ -54,6 +55,8 @@ interface Props {
   deniedToolCounts: ReadonlyMap<string, number>
   agentCounts?: ReadonlyMap<string, number>
   probeStates?: ReadonlyMap<string, McpProbeState>
+  /** serverId → why a managed server is not being used. */
+  holds?: ReadonlyMap<string, ManagedMcpHold>
   testingBatch?: boolean
   canBatchTest?: boolean
   onTestEnabled?: () => void
@@ -94,6 +97,7 @@ export function McpServerListPane({
   deniedToolCounts,
   agentCounts,
   probeStates,
+  holds,
   testingBatch = false,
   canBatchTest = false,
   onTestEnabled,
@@ -447,6 +451,7 @@ export function McpServerListPane({
             deniedToolCounts={deniedToolCounts}
             agentCounts={agentCounts}
             probeStates={probeStates}
+            holds={holds}
             onOpen={onOpen}
             onToggleSelect={onToggleSelect}
             onToggleFavorite={onToggleFavorite}

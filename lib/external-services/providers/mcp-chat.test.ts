@@ -18,18 +18,20 @@ const mockDb = {
   cache: [] as McpCapabilityCacheRow[],
   onRead: undefined as (() => void) | undefined,
 }
+const mockConnection = () => ({
+  status: mockDb.paused ? "suspended" : "connected",
+  providerRef: { kind: "mcp", serverId: "ok" },
+  pluginId: "figma-plugin",
+  serviceId: "figma",
+  providerId: "desktop",
+  providerFingerprint: "fp",
+  enabledSurfaces: ["chat"],
+})
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     serviceConnections: {
-      bulkGet: async (ids: string[]) =>
-        ids.map(() => ({
-          status: mockDb.paused ? "suspended" : "connected",
-          providerRef: { kind: "mcp", serverId: "ok" },
-          pluginId: "figma-plugin",
-          serviceId: "figma",
-          providerId: "desktop",
-          providerFingerprint: "fp",
-        })),
+      get: async () => mockConnection(),
+      bulkGet: async (ids: string[]) => ids.map(mockConnection),
     },
     mcpServers: {
       toArray: async () => {
@@ -265,6 +267,21 @@ describe("managed MCP chat surfaces", () => {
     expect(resolveCredential).toHaveBeenCalledWith(expect.objectContaining({ id: "server-1" }), {
       credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
     })
+  })
+
+  it("decides the sign-in on the saved row, whose secrets are still references", async () => {
+    // A static credential behind a secret reference stays in the service lane.
+    // Resolved first, it read as a header like any other.
+    const headers = { Authorization: { secretRef: "mcp/server-1/headers/Authorization" } }
+    const saved = { ...server, config: { ...server.config, headers } } as unknown as McpServer
+    mockRegistryRow.mockResolvedValueOnce(saved)
+    readResource.mockResolvedValue({ contents: [{ uri: "figma://file/abc", text: "x" }] })
+    syncMcpChatSurfaces(server, discovery)
+    await getDocsProvider("mcp:server-1")?.fetch(
+      { providerId: "mcp:server-1", kind: "resource", id: "figma://file/abc", title: "x" },
+      { accountId: "server-1", credentialContext: { localAuthorization: LOCAL_PERSON_RUN } }
+    )
+    expect(resolveCredential).toHaveBeenLastCalledWith(saved, expect.anything())
   })
 
   it("surfaces a refused credential instead of sending the read unauthenticated", async () => {

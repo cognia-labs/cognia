@@ -8,14 +8,16 @@
 import type { McpServerWireConfig } from "@cognia/agent-config-types/claude-agent-sdk-options"
 import type {
   AgentId,
+  McpCachedToolEntry,
+  McpCapabilityCacheRow,
   McpServer,
   McpServerConfig,
   McpServerOrigin,
   McpServerTrust,
   McpTransport,
 } from "@cognia/agent-config-types"
+import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
 import { CLAUDE_CODE_AGENT } from "@/lib/mcp/config-adapters/claude-code"
-import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
 import {
   activeMcpCredentialAccount,
   adoptForeignMcpSecretRefs,
@@ -35,7 +37,7 @@ import {
   toMcpServerSummary,
   validateMcpDefinition,
 } from "@/lib/mcp/server-definition"
-import { validateMcpRemoteEgress } from "@/lib/mcp/policy"
+import { unapprovedLocalNetworkHost, validateMcpRemoteEgress } from "@/lib/mcp/policy"
 import { loggers } from "@cognia/logging"
 import {
   isToolRuleTightening,
@@ -45,7 +47,8 @@ import {
 } from "@/lib/mcp/tool-rules"
 import { applyCapabilityOverlay } from "@/lib/workspace/capability-overlay"
 import { captureDatabaseScope, getDb } from "./schema"
-import { filterActiveMcpConnections } from "./external-services"
+import { filterActiveMcpConnections, managedMcpConnectionId } from "./external-services"
+import { enqueueSyncJobsForTransition, wakeSyncCoordinator } from "./mcp-sync-jobs"
 import { recordTombstones } from "./tombstones"
 import {
   loadWorkspaceCapabilityOverlay,
@@ -57,6 +60,16 @@ function newId() {
 }
 
 const mcpLog = loggers.mcp.child("server-map")
+
+/** The connection a plugin manages this server through. Runs in a transaction over `serviceConnections`. */
+function managedConnectionOf(server: McpServer, db: ReturnType<typeof getDb>) {
+  const owner = server.managedBy
+  return owner
+    ? db.serviceConnections.get(
+        managedMcpConnectionId(owner.pluginId, owner.serviceId, owner.providerId)
+      )
+    : undefined
+}
 
 /**
  * Move plaintext credentials into the keyring and give the row its own copy of
@@ -168,7 +181,7 @@ export async function createMcpServer(
     await db.mcpServerSummaries.put(toMcpServerSummary(server))
     // M01/M02: Use transition enqueue so re-creating a same-name projected
     // server clears any stale delete tombstone for that name.
-    await enqueueSyncJobsForTransition(server.appsEnabled, server.revision ?? 1, null, server)
+    await enqueueSyncJobsForTransition(server.appsEnabled, server.revision ?? 1, null, { server })
   })
   wakeSyncCoordinator()
   return server
@@ -228,11 +241,12 @@ export async function updateMcpServer(
       | "managedBy"
       | "toolRiskRules"
       | "toolPermissionRules"
-      | "trust"
-      | "origin"
       | "credentialVersion"
     >
-  >
+  > & {
+    /** Reopen the review and switch the server off. Only {@link reviewMcpServer} grants trust. */
+    trust?: { state: "pending" }
+  }
 ): Promise<void> {
   const scope = captureDatabaseScope()
   const db = getDb()
@@ -250,9 +264,10 @@ export async function updateMcpServer(
     revision: prev.revision ?? 1,
     credentialVersion: Math.max(prev.credentialVersion ?? 0, patch.credentialVersion ?? 0),
     origin: prev.origin ?? "manual",
-    trust: prev.trust ?? { state: "legacy" },
+    trust: patch.trust ?? prev.trust ?? { state: "legacy" },
     updatedAt: now,
   }
+  if (patch.trust) next.enabled = false
   if (patch.disallowedTools !== undefined) {
     next.disallowedTools = normalizeDisallowedTools(patch.disallowedTools)
   }
@@ -300,13 +315,17 @@ export async function updateMcpServer(
   const affectedApps = mergeAffectedApps(prev.appsEnabled, next.appsEnabled)
   await db.transaction(
     "rw",
-    db.mcpServers,
-    db.mcpServerSummaries,
-    db.mcpSyncJobs,
-    db.mcpCapabilityCache,
+    [
+      db.mcpServers,
+      db.mcpServerSummaries,
+      db.mcpSyncJobs,
+      db.mcpCapabilityCache,
+      db.serviceConnections,
+    ],
     async () => {
       scope.assertActive()
       assertUniqueMcpNamespace(next.name, await db.mcpServers.toArray(), id)
+      const connection = await managedConnectionOf(next, db)
       await db.mcpServers.put(next)
       await db.mcpServerSummaries.put(toMcpServerSummary(next, knownTools))
       // Compare NORMALIZED credential versions. A pre-governance row carries
@@ -317,7 +336,12 @@ export async function updateMcpServer(
       if (shapeChanged || (next.credentialVersion ?? 0) !== (prev.credentialVersion ?? 0)) {
         await db.mcpCapabilityCache.where("serverId").equals(id).delete()
       }
-      await enqueueSyncJobsForTransition(affectedApps, next.revision ?? 1, prev, next)
+      await enqueueSyncJobsForTransition(
+        affectedApps,
+        next.revision ?? 1,
+        { server: prev, connection },
+        { server: next, connection }
+      )
     }
   )
   const credentialRotated = (next.credentialVersion ?? 0) !== (prev.credentialVersion ?? 0)
@@ -328,29 +352,73 @@ export async function updateMcpServer(
   wakeSyncCoordinator()
 }
 
-export async function reviewMcpServer(id: string, trusted: boolean): Promise<void> {
+/** Trusting this server also needs leave to reach `host` on this computer or a private network. */
+export class McpLocalNetworkApprovalRequired extends Error {
+  constructor(readonly host: string) {
+    super(`MCP server points at the local address ${host}, which has not been allowed`)
+    this.name = "McpLocalNetworkApprovalRequired"
+  }
+}
+
+/**
+ * Record the user's verdict on a server definition. `allowLocalNetwork` is the
+ * separate choice to let this one server reach the local address the review
+ * named; without it such a server is not trusted, because every later check
+ * would refuse the address anyway.
+ */
+export async function reviewMcpServer(
+  id: string,
+  trusted: boolean,
+  options: { allowLocalNetwork?: boolean } = {}
+): Promise<void> {
   const db = getDb()
   const server = await db.mcpServers.get(id)
   if (!server) return
+  const localHost = trusted ? unapprovedLocalNetworkHost(server) : null
+  if (localHost && !options.allowLocalNetwork) throw new McpLocalNetworkApprovalRequired(localHost)
+  const reviewed: McpServer = localHost
+    ? {
+        ...server,
+        config: { ...server.config, allowPrivateNetwork: true },
+        revision: (server.revision ?? 1) + 1,
+      }
+    : server
   const knownTools = await loadMcpServerToolNames(id)
   const now = Date.now()
   const next: McpServer = {
-    ...server,
+    ...reviewed,
     trust: trusted
       ? {
           state: "trusted",
-          reviewedFingerprint: fingerprintMcpDefinition(server),
+          reviewedFingerprint: fingerprintMcpDefinition(reviewed),
           reviewedAt: now,
         }
       : { state: "blocked" },
     enabled: trusted ? server.enabled : false,
     updatedAt: now,
   }
-  await db.transaction("rw", db.mcpServers, db.mcpServerSummaries, db.mcpSyncJobs, async () => {
-    await db.mcpServers.put(next)
-    await db.mcpServerSummaries.put(toMcpServerSummary(next, knownTools))
-    await enqueueSyncJobsForTransition(next.appsEnabled, next.revision ?? 1, server, next)
-  })
+  await db.transaction(
+    "rw",
+    [
+      db.mcpServers,
+      db.mcpServerSummaries,
+      db.mcpSyncJobs,
+      db.mcpCapabilityCache,
+      db.serviceConnections,
+    ],
+    async () => {
+      const connection = await managedConnectionOf(server, db)
+      await db.mcpServers.put(next)
+      await db.mcpServerSummaries.put(toMcpServerSummary(next, knownTools))
+      if (localHost) await db.mcpCapabilityCache.where("serverId").equals(id).delete()
+      await enqueueSyncJobsForTransition(
+        next.appsEnabled,
+        next.revision ?? 1,
+        { server, connection },
+        { server: next, connection }
+      )
+    }
+  )
   if (!trusted) await releaseMcpServerLeases(id)
   else if (canRunMcpServer(next)) await refreshMcpServerChatSurfaces(id)
   wakeSyncCoordinator()
@@ -382,6 +450,8 @@ export function mcpServerDeletionTables(db: ReturnType<typeof getDb>) {
     db.mcpSyncJobs,
     db.mcpCapabilityCache,
     db.syncTombstones,
+    db.serviceConnections,
+    db.capabilityGrants,
   ]
 }
 
@@ -402,6 +472,12 @@ export async function deleteMcpServersInTransaction(
   const deletion: McpServerDeletion = { accountId: activeMcpCredentialAccount() }
   if (servers.length === 0) return deletion
   const ids = servers.map((server) => server.id)
+  const connections = new Map<string, ServiceConnection>()
+  for (const server of servers) {
+    const connection = await managedConnectionOf(server, db)
+    if (connection?.providerRef.kind === "mcp" && connection.providerRef.serverId === server.id)
+      connections.set(server.id, connection)
+  }
   // The summary is what paired clients mirror as `mcpServers`.
   await recordTombstones("mcpServers", ids)
   await db.mcpServers.bulkDelete(ids)
@@ -411,8 +487,19 @@ export async function deleteMcpServersInTransaction(
   // knows it. Only agents Cognia actually projected it to get one: a server the
   // user configured there by hand under the same name is not ours to remove.
   for (const server of servers) {
-    await enqueueSyncJobsForTransition(server.appsEnabled, server.revision ?? 1, server, null, db)
+    await enqueueSyncJobsForTransition(
+      server.appsEnabled,
+      server.revision ?? 1,
+      { server, connection: connections.get(server.id) },
+      null,
+      db
+    )
   }
+  // A connection without its server is a review link to nothing. The service
+  // page offers to set the server up again instead.
+  const connectionIds = [...connections.values()].map((connection) => connection.id)
+  await db.capabilityGrants.where("connectionId").anyOf(connectionIds).delete()
+  await db.serviceConnections.bulkDelete(connectionIds)
   return deletion
 }
 
@@ -443,6 +530,10 @@ export async function finishMcpServerDeletion(
   } = await import("@/lib/mcp/stored-credentials")
   for (const server of servers) {
     await releaseMcpServerLeases(server.id)
+    if (server.managedBy) {
+      const { withdrawDeletedMcpCapabilities } = await import("@/lib/mcp/runtime-gateway")
+      await withdrawDeletedMcpCapabilities(server)
+    }
     const remaining = await eraseMcpStoredCredentials(
       await listMcpStoredCredentials([server]),
       accountId
@@ -465,18 +556,6 @@ export async function deleteMcpServer(id: string): Promise<void> {
   if (deleted) await finishMcpServerDeletion([deleted.server], deleted.deletion)
 }
 
-const WRITABLE_AGENT_IDS = new Set(
-  MCP_AGENT_ADAPTERS.filter((adapter) => adapter.writable).map((adapter) => adapter.id)
-)
-
-function isProjectedTrust(server: McpServer): boolean {
-  return server.trust?.state === "trusted" || server.trust?.state === "legacy" || !server.trust
-}
-
-function isProjectedForAgent(server: McpServer | null, agentId: AgentId): boolean {
-  return Boolean(server && server.appsEnabled?.[agentId] === true && isProjectedTrust(server))
-}
-
 function mergeAffectedApps(
   before: McpServer["appsEnabled"],
   after: McpServer["appsEnabled"]
@@ -489,71 +568,6 @@ function mergeAffectedApps(
     if (selected) affected[agentId as AgentId] = true
   }
   return affected
-}
-
-async function enqueueOneSyncJob(
-  agentId: AgentId,
-  desiredRevision: number,
-  tombstones: ReadonlyArray<string>,
-  clearTombstones: ReadonlyArray<string> = [],
-  db: ReturnType<typeof getDb> = getDb()
-): Promise<void> {
-  const now = Date.now()
-  const prior = (await db.mcpSyncJobs.get(agentId)) as
-    | (import("@cognia/agent-config-types").McpSyncJob & {
-        generation?: number
-        leaseToken?: string
-        leaseExpiresAt?: number
-      })
-    | undefined
-  const clearSet = new Set(clearTombstones)
-  const priorTombstones = (prior?.tombstones ?? []).filter((name) => !clearSet.has(name))
-  const coalescing =
-    prior?.status === "pending" || prior?.status === "running" || prior?.status === "retrying"
-  await db.mcpSyncJobs.put({
-    id: agentId,
-    desiredRevision: Math.max(desiredRevision, prior?.desiredRevision ?? 0),
-    generation: (prior?.generation ?? 0) + 1,
-    tombstones: [...new Set([...priorTombstones, ...tombstones])],
-    status: "pending",
-    attempts: 0,
-    nextAttemptAt: now,
-    leaseToken: undefined,
-    leaseExpiresAt: undefined,
-    createdAt: coalescing ? prior!.createdAt : now,
-    updatedAt: now,
-  } as never)
-}
-
-async function enqueueSyncJobsForTransition(
-  apps: McpServer["appsEnabled"],
-  desiredRevision: number,
-  prev: McpServer | null,
-  next: McpServer | null,
-  db?: ReturnType<typeof getDb>
-): Promise<void> {
-  if (!apps) return
-  // Use exact trimmed key equality (not case-insensitive) because JSON/TOML
-  // config maps are case-sensitive: renaming "Alpha" -> "alpha" must tombstone
-  // "Alpha" so the old key is not orphaned on disk (M01).
-  const renamed = prev !== null && next !== null && prev.name.trim() !== next.name.trim()
-  for (const [rawAgentId, selected] of Object.entries(apps)) {
-    if (!selected || !WRITABLE_AGENT_IDS.has(rawAgentId as AgentId)) continue
-    const agentId = rawAgentId as AgentId
-    const wasProjected = isProjectedForAgent(prev, agentId)
-    const willBeProjected = isProjectedForAgent(next, agentId)
-    const tombstones = prev && wasProjected && (renamed || !willBeProjected) ? [prev.name] : []
-    const clearTombstones = next && willBeProjected ? [next.name] : []
-    await enqueueOneSyncJob(agentId, desiredRevision, tombstones, clearTombstones, db)
-  }
-}
-
-function wakeSyncCoordinator(): void {
-  void import("@/lib/mcp/sync-coordinator")
-    .then(({ scheduleMcpSyncDrain }) => scheduleMcpSyncDrain())
-    .catch(() => {
-      // The durable row is the source of truth; startup will retry the drain.
-    })
 }
 
 /**
@@ -618,44 +632,58 @@ function normalizeDisallowedTools(tools: readonly string[]): string[] {
   return [...new Set(tools.map((tool) => tool.trim()).filter(Boolean))].sort()
 }
 
+/** The freshest discovery of each server, keyed by server id. */
+export type McpToolCacheSnapshot = ReadonlyMap<string, McpCapabilityCacheRow>
+
 /**
- * Tool names from this server's freshest capability-cache row, or `[]` when
- * nothing has been discovered yet. Expired rows still count here: an expiry
- * means "re-discover before connecting", not "forget which tools exist", and
+ * Read the freshest capability-cache row of every given server in one query.
+ * A turn takes one snapshot, so the tools it denies and the tools it offers
+ * come from the same discovery. Expired rows still count: an expiry means
+ * "re-discover before connecting", not "forget which tools exist", and
  * dropping the names would silently un-expand every glob deny rule.
  */
-export async function loadMcpServerToolNames(serverId: string): Promise<string[]> {
+export async function loadMcpToolCacheSnapshot(
+  serverIds: readonly string[]
+): Promise<McpToolCacheSnapshot> {
+  const freshest = new Map<string, McpCapabilityCacheRow>()
+  if (serverIds.length === 0) return freshest
   try {
-    const rows = await getDb().mcpCapabilityCache.where("serverId").equals(serverId).toArray()
-    if (rows.length === 0) return []
-    const freshest = rows.reduce((best, row) => (row.updatedAt > best.updatedAt ? row : best))
-    return freshest.tools.map((tool) => tool.name).filter(Boolean)
+    const rows = await getDb().mcpCapabilityCache.where("serverId").anyOf(serverIds).toArray()
+    for (const row of rows) {
+      const best = freshest.get(row.serverId)
+      if (!best || row.updatedAt > best.updatedAt) freshest.set(row.serverId, row)
+    }
   } catch {
-    // No Dexie (CLI / tests): patterns simply do not expand.
-    return []
+    // No Dexie (CLI / tests): patterns simply do not expand, and the sidecar
+    // falls back to connecting eagerly.
   }
+  return freshest
+}
+
+/** Tool names a snapshot knows for one server, or `[]` when nothing has been discovered yet. */
+export function cachedMcpToolNames(snapshot: McpToolCacheSnapshot, serverId: string): string[] {
+  return (snapshot.get(serverId)?.tools ?? []).map((tool) => tool.name).filter(Boolean)
+}
+
+/** {@link cachedMcpToolNames} for a caller that asks about a single server. */
+export async function loadMcpServerToolNames(serverId: string): Promise<string[]> {
+  return cachedMcpToolNames(await loadMcpToolCacheSnapshot([serverId]), serverId)
 }
 
 /**
  * Send-path resolver: the SDK-namespaced deny list for the servers attached to
- * this turn, with every glob rule expanded against that server's discovered
- * tools. Async because the expansion needs the capability cache; callers that
- * already hold the tool names use {@link buildMcpDisallowedToolNames}.
+ * this turn, with every glob rule expanded against the tools in `snapshot`.
  */
-export async function resolveMcpDisallowedToolNames(
+export function resolveMcpDisallowedToolNames(
   servers: ReadonlyArray<
     Pick<McpServer, "id" | "name" | "disallowedTools" | "disallowedToolPatterns">
-  >
-): Promise<string[]> {
-  const knownTools = new Map<string, string[]>()
-  await Promise.all(
-    servers
-      .filter((server) => (server.disallowedToolPatterns?.length ?? 0) > 0)
-      .map(async (server) => {
-        knownTools.set(server.name, await loadMcpServerToolNames(server.id))
-      })
+  >,
+  snapshot: McpToolCacheSnapshot
+): string[] {
+  return buildMcpDisallowedToolNames(
+    servers,
+    new Map(servers.map((server) => [server.name, cachedMcpToolNames(snapshot, server.id)]))
   )
-  return buildMcpDisallowedToolNames(servers, knownTools)
 }
 
 /** Build per-server glob deny pattern map for live sidecar enforcement. */
@@ -673,37 +701,26 @@ export function buildMcpDisallowedToolPatterns(
 }
 
 /**
- * Load cached tool metadata from `mcpCapabilityCache` keyed by runtime server
- * name so the AI SDK sidecar can lazily connect deferred MCP servers at 0ms
- * Turn-1 latency.
+ * The snapshot's tool metadata keyed by runtime server name, so the AI SDK
+ * sidecar can lazily connect deferred MCP servers at 0ms Turn-1 latency.
  */
-export async function loadMcpCachedToolsForServers(
-  servers: ReadonlyArray<Pick<McpServer, "id" | "name">>
-): Promise<Record<string, import("@cognia/agent-config-types").McpCachedToolEntry[]>> {
-  const result: Record<string, import("@cognia/agent-config-types").McpCachedToolEntry[]> = {}
-  await Promise.all(
-    servers.map(async (server) => {
-      try {
-        const rows = await getDb().mcpCapabilityCache.where("serverId").equals(server.id).toArray()
-        if (rows.length === 0) return
-        const freshest = rows.reduce((best, row) => (row.updatedAt > best.updatedAt ? row : best))
-        const tools = freshest.tools
-          .filter((tool) => typeof tool.name === "string" && tool.name.length > 0)
-          .map((tool) => ({
-            name: tool.name,
-            ...(typeof tool.description === "string" ? { description: tool.description } : {}),
-            ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
-            ...(tool.outputSchema !== undefined ? { outputSchema: tool.outputSchema } : {}),
-            ...(tool.annotations ? { annotations: tool.annotations } : {}),
-          }))
-        if (tools.length > 0) {
-          result[server.name.trim()] = tools
-        }
-      } catch {
-        // No Dexie (CLI / tests): skip lazy cache metadata; sidecar falls back to eager connect.
-      }
-    })
-  )
+export function mcpCachedToolsForServers(
+  servers: ReadonlyArray<Pick<McpServer, "id" | "name">>,
+  snapshot: McpToolCacheSnapshot
+): Record<string, McpCachedToolEntry[]> {
+  const result: Record<string, McpCachedToolEntry[]> = {}
+  for (const server of servers) {
+    const tools = (snapshot.get(server.id)?.tools ?? [])
+      .filter((tool) => typeof tool.name === "string" && tool.name.length > 0)
+      .map((tool) => ({
+        name: tool.name,
+        ...(typeof tool.description === "string" ? { description: tool.description } : {}),
+        ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
+        ...(tool.outputSchema !== undefined ? { outputSchema: tool.outputSchema } : {}),
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
+      }))
+    if (tools.length > 0) result[server.name.trim()] = tools
+  }
   return result
 }
 
@@ -944,6 +961,7 @@ export async function bulkImportMcpServers(
       db.mcpServerSummaries,
       db.mcpSyncJobs,
       db.mcpCapabilityCache,
+      db.serviceConnections,
       async () => {
         const current = await db.mcpServers.toArray()
         for (const server of creates) {
@@ -962,8 +980,8 @@ export async function bulkImportMcpServers(
           await enqueueSyncJobsForTransition(
             mergeAffectedApps(prev.appsEnabled, next.appsEnabled),
             next.revision ?? 1,
-            prev,
-            next
+            { server: prev, connection: await managedConnectionOf(prev, db) },
+            { server: next, connection: await managedConnectionOf(next, db) }
           )
         }
       }

@@ -1125,6 +1125,7 @@ function SlashCommandInspector({ command }: { command: SlashCommandDefinition })
 
 function McpPresetInspector({ preset }: { preset: McpPreset }) {
   const t = useTranslations("discover")
+  const tGallery = useTranslations("mcp.gallery")
   return (
     <>
       <p className="text-sm text-muted-foreground">{preset.description}</p>
@@ -1148,9 +1149,11 @@ function McpPresetInspector({ preset }: { preset: McpPreset }) {
           className="self-start"
           data-testid="discover-inspector-add-mcp-preset"
         >
-          <Link href={mcpHref({ preset: preset.id })}>
+          <Link
+            href={preset.managedService ? settingsHref("services") : mcpHref({ preset: preset.id })}
+          >
             <ExternalLinkIcon className="size-4" />
-            {t("inspector.addMcpServer")}
+            {preset.managedService ? tGallery("openService") : t("inspector.addMcpServer")}
           </Link>
         </Button>
         {preset.docsUrl ? (

@@ -103,6 +103,30 @@ describe("buildServiceViews", () => {
     }
   )
 
+  // M09: a deleted server left a review link to nothing.
+  it.each([
+    ["its connection is left", [connection("desktop", "pending")]],
+    ["nothing is left", []],
+  ])("offers to set a missing managed server up again when %s", (_name, rows) => {
+    const show = (context: Parameters<typeof buildServiceViews>[2]) =>
+      buildServiceViews([figma], rows, context)[0]
+    const gone = { ...runtime, servers: new Map() }
+    expect(show(gone).providers[1].action).toEqual({ kind: "provision" })
+    expect(show(gone).awaitingReview).toBe(false)
+    // Only the desktop can create the server, and only for an admitted vendor.
+    expect(show({ ...gone, gateway: "paired" }).providers[1].action).toEqual({ kind: "none" })
+    expect(show(gone).providers[0].action).toEqual({ kind: "blocked-upstream" })
+  })
+
+  it("passes on why a check never reached the server", () => {
+    const rows = [connection("desktop", "pending")]
+    const key = buildServiceViews([figma], rows, runtime)[0].providers[1].mcp!.testKey!
+    const checks = new Map([[key, { state: "failed" as const, refusal: "changed" as const }]])
+    expect(
+      buildServiceViews([figma], rows, { ...runtime, checks })[0].providers[1].mcp
+    ).toMatchObject({ state: "failed", refusal: "changed" })
+  })
+
   it("requires a current desktop, server review, and a successful nonempty test", () => {
     const saved = [connection("desktop", "connected")]
     const show = (context: Parameters<typeof buildServiceViews>[2]) =>
@@ -273,6 +297,50 @@ describe("buildServiceViews", () => {
     const [view] = buildServiceViews([figma], [foreign])
     expect(view.connected).toBe(false)
     expect(view.providers.every((p) => p.connection === null)).toBe(true)
+  })
+})
+
+describe("buildServiceViews at scale", () => {
+  it("reads each connection a fixed number of times, however many accounts a service has", () => {
+    const service: RegisteredExternalService = {
+      pluginId: "crm",
+      definition: {
+        id: "crm",
+        label: "CRM",
+        fallbackPolicy: "never",
+        providers: [
+          {
+            id: "api",
+            kind: "integration",
+            contributionId: "crm",
+            priority: 1,
+            surfaces: ["chat"],
+          },
+        ],
+      },
+    }
+    const readsFor = (accounts: number) => {
+      let reads = 0
+      const rows = Array.from({ length: accounts }, (_, i) => {
+        const row = {
+          ...connection("api", "connected"),
+          id: `row-${i}`,
+          pluginId: "crm",
+          serviceId: "crm",
+        }
+        return Object.defineProperty(row, "providerRef", {
+          get: () => {
+            reads += 1
+            return { kind: "integration", accountId: `account-${i}` }
+          },
+        }) as ServiceConnection
+      })
+      const views = buildServiceViews([service], rows)
+      expect(views).toHaveLength(accounts)
+      expect(new Set(views.map((view) => view.providers[0]?.connection?.id)).size).toBe(accounts)
+      return reads / accounts
+    }
+    expect(readsFor(200)).toBe(readsFor(20))
   })
 })
 

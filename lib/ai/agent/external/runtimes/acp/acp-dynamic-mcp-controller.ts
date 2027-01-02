@@ -45,6 +45,14 @@ interface DynamicMcpControllerDeps {
   createConnectionId?: () => string
 }
 
+/** The saved server, or nothing when it belongs to a service that is paused or unavailable. */
+async function getUsableServer(serverId: string): Promise<McpServer | undefined> {
+  const server = await (await import("@/lib/db/mcp-servers")).getMcpServer(serverId)
+  if (!server) return undefined
+  const { filterActiveMcpConnections } = await import("@/lib/db/external-services")
+  return (await filterActiveMcpConnections([server]))[0]
+}
+
 function defaultConnectionId(): string {
   return `acp_mcp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
 }
@@ -67,10 +75,7 @@ export class CogniaAcpDynamicMcpController implements AcpDynamicMcpHostControlle
       notify: (notification: AcpMessageMcpNotification) => void
     }
   ): Promise<AcpConnectMcpResponse> {
-    const getServer =
-      this.deps.getServer ??
-      (async (serverId: string) => (await import("@/lib/db/mcp-servers")).getMcpServer(serverId))
-    const server = await getServer(request.serverId)
+    const server = await (this.deps.getServer ?? getUsableServer)(request.serverId)
     if (!server || !server.enabled) {
       throw new Error(`Enabled MCP server ${request.serverId} was not found`)
     }
@@ -143,15 +148,12 @@ export class CogniaAcpDynamicMcpController implements AcpDynamicMcpHostControlle
     request: AcpMessageMcpRequest | AcpMessageMcpNotification,
     connection: DynamicMcpConnection
   ): Promise<void> {
-    const getServer =
-      this.deps.getServer ??
-      (async (serverId: string) => (await import("@/lib/db/mcp-servers")).getMcpServer(serverId))
-    const server = await getServer(connection.serverId)
+    const server = await (this.deps.getServer ?? getUsableServer)(connection.serverId)
     const params = (request.params ?? {}) as { name?: unknown }
     const toolCall = request.method === "tools/call" && typeof params.name === "string"
     const denial = !server
       ? ({
-          message: `MCP server ${connection.serverId} is no longer configured`,
+          message: `MCP server ${connection.serverId} is no longer available`,
           revoke: "server",
         } as const)
       : definitionKey(server) !== connection.definition
@@ -198,10 +200,7 @@ export class CogniaAcpDynamicMcpController implements AcpDynamicMcpHostControlle
         "MCP-over-ACP payload was blocked by the PII egress gate"
       )
     }
-    const getServer =
-      this.deps.getServer ??
-      (async (serverId: string) => (await import("@/lib/db/mcp-servers")).getMcpServer(serverId))
-    const server = await getServer(request.serverId)
+    const server = await (this.deps.getServer ?? getUsableServer)(request.serverId)
     if (!server || !server.enabled) {
       throw new JsonRpcMethodError(-32002, `Enabled MCP server ${request.serverId} was not found`)
     }

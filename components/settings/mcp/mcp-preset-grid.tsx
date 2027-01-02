@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import Link from "next/link"
 import { useTranslations } from "next-intl"
 import {
   ExternalLinkIcon,
@@ -20,8 +21,14 @@ import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/tauri"
 import type { McpPreset } from "@/lib/mcp/presets"
+import {
+  getExternalServiceCatalogRevision,
+  listExternalServices,
+  subscribeExternalServiceCatalog,
+} from "@/lib/external-services/catalog"
 import { listMcpPresetCatalog } from "@/lib/mcp/preset-catalog"
 import { searchRegistry } from "@/lib/mcp/registry/client"
+import { settingsHref } from "@/lib/settings/deep-link"
 import { useChatStore } from "@/stores/chat"
 import type { McpTransport } from "@cognia/agent-config-types"
 
@@ -183,18 +190,26 @@ export function McpPresetGrid({
 }: Props) {
   const t = useTranslations("mcp.gallery")
   const tList = useTranslations("mcp.list")
-  const catalog = useMemo(
-    () =>
-      listMcpPresetCatalog().map((preset) =>
-        preset.id === "treg" ? { ...preset, description: t("tregDescription") } : preset
-      ),
-    [t]
+  // A plugin's services register after its presets, and both change under an
+  // open gallery when a plugin is switched on or off.
+  const serviceCatalogRevision = useSyncExternalStore(
+    subscribeExternalServiceCatalog,
+    getExternalServiceCatalogRevision,
+    getExternalServiceCatalogRevision
   )
+  const catalog = useMemo(() => {
+    void serviceCatalogRevision
+    return listMcpPresetCatalog(listExternalServices()).map((preset) =>
+      preset.id === "treg" ? { ...preset, description: t("tregDescription") } : preset
+    )
+  }, [t, serviceCatalogRevision])
 
   const deepLinked = initialPresetId
     ? (catalog.find((entry) => entry.id === initialPresetId) ?? null)
     : null
-  const configurableDeepLink = deepLinked && deepLinked.fields.length > 0 ? deepLinked : null
+  // A link to a managed preset lands on its card, which leads to the service.
+  const configurableDeepLink =
+    deepLinked && deepLinked.fields.length > 0 && !deepLinked.managedService ? deepLinked : null
 
   const [selected, setSelected] = useState<McpPreset | null>(configurableDeepLink)
   const [values, setValues] = useState<Record<string, string>>(() =>
@@ -228,7 +243,7 @@ export function McpPresetGrid({
   const nameTaken = selected ? existingNames.includes(selected.id.toLowerCase()) : false
 
   const handlePick = (preset: McpPreset) => {
-    if (preset.fields.length === 0) {
+    if (preset.fields.length === 0 && !preset.managedService) {
       onPresetSelected(preset, {})
       return
     }
@@ -250,6 +265,14 @@ export function McpPresetGrid({
           <h3 className="text-sm font-medium">{t("configureTitle", { name: selected.name })}</h3>
           <p className="text-xs text-muted-foreground">{selected.description}</p>
         </div>
+        {selected.managedService && (
+          <p
+            className="rounded-md border bg-muted/60 p-2 text-xs text-muted-foreground"
+            data-testid="mcp-preset-copy-note"
+          >
+            {t("copyNote", { name: selected.name })}
+          </p>
+        )}
         {nameTaken && (
           <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-200">
             {t("duplicateName", { name: selected.id })}
@@ -293,7 +316,7 @@ export function McpPresetGrid({
               selected.fields.some((f) => f.required !== false && !values[f.key]?.trim())
             }
           >
-            {t("addServer")}
+            {t(selected.managedService ? "addCopy" : "addServer")}
           </Button>
         </div>
       </div>
@@ -494,16 +517,18 @@ function PresetCard({
   onPick: (preset: McpPreset) => void
   onManage?: () => void
 }) {
+  const t = useTranslations("mcp.gallery")
+  const managed = preset.managedService
   const isNoAuth =
     preset.id !== "custom" &&
     preset.auth !== "oauth" &&
     preset.fields.every((f) => !f.secret && f.required === false)
 
-  if (taken && onManage) {
+  if (managed || (taken && onManage)) {
     return (
       <div
         className="flex h-full flex-col justify-between gap-2 rounded-lg border bg-card p-3 text-left"
-        data-testid={`mcp-preset-added-${preset.id}`}
+        data-testid={`mcp-preset-${managed ? "managed" : "added"}-${preset.id}`}
       >
         <div className="w-full space-y-1">
           <div className="flex w-full items-center gap-2">
@@ -512,7 +537,7 @@ function PresetCard({
             </span>
             <span className="flex-1 truncate text-xs font-semibold">{preset.name}</span>
             <Badge variant="secondary" className="h-4 px-1.5 text-[9.5px] font-medium">
-              {takenLabel}
+              {managed ? t("managedBadge") : takenLabel}
             </Badge>
           </div>
           <p className="line-clamp-2 text-[11px] text-muted-foreground">{preset.description}</p>
@@ -528,15 +553,34 @@ function PresetCard({
               </span>
             )}
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-6 px-2 text-[11px]"
-            onClick={onManage}
-          >
-            {manageLabel}
-          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            {taken && onManage ? (
+              <Button
+                type="button"
+                variant={managed ? "ghost" : "outline"}
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={onManage}
+              >
+                {managed ? t("manageCopy") : manageLabel}
+              </Button>
+            ) : managed && !managed.vendorPending && !taken ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => onPick(preset)}
+              >
+                {t("addCopy")}
+              </Button>
+            ) : null}
+            {managed && (
+              <Button asChild variant="outline" size="sm" className="h-6 px-2 text-[11px]">
+                <Link href={settingsHref("services")}>{t("openService")}</Link>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     )

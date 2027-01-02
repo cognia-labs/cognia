@@ -133,8 +133,9 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   // assertions below are about the tool names it emits.
   resolveMcpDisallowedToolNames:
     jest.requireActual("@/lib/db/mcp-servers").resolveMcpDisallowedToolNames,
-  loadMcpServerToolNames: jest.fn(async () => []),
-  loadMcpCachedToolsForServers: jest.fn(async () => ({})),
+  cachedMcpToolNames: jest.requireActual("@/lib/db/mcp-servers").cachedMcpToolNames,
+  mcpCachedToolsForServers: jest.requireActual("@/lib/db/mcp-servers").mcpCachedToolsForServers,
+  loadMcpToolCacheSnapshot: jest.fn(async () => new Map()),
 }))
 
 jest.mock("@/lib/db/teams", () => ({
@@ -414,8 +415,7 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import {
   buildMcpServerMapResolved,
   listEnabledMcpServers,
-  loadMcpCachedToolsForServers,
-  loadMcpServerToolNames,
+  loadMcpToolCacheSnapshot,
 } from "@/lib/db/mcp-servers"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createSession, getSession } from "@/lib/db/sessions"
@@ -2780,7 +2780,11 @@ describe("resolveSendOptions — codex vault auto-fallback", () => {
 describe("resolveSendOptions — a custom mode's MCP tool selection", () => {
   // The custom-mode editor saved `mcpTools`, and nothing on the send path read
   // it: two different selections produced identical runs.
-  const mLoadToolNames = loadMcpServerToolNames as jest.Mock
+  const mLoadToolCache = loadMcpToolCacheSnapshot as jest.Mock
+  const cached = (tools: Record<string, string[]>) =>
+    new Map(
+      Object.entries(tools).map(([id, names]) => [id, { tools: names.map((name) => ({ name })) }])
+    )
   const mcpMode = (mcpTools: Array<{ serverId: string; toolName: string }>) =>
     ({
       id: "m-mcp",
@@ -2799,14 +2803,15 @@ describe("resolveSendOptions — a custom mode's MCP tool selection", () => {
     mBuildMap.mockImplementation(async (servers: Array<{ name: string }>) =>
       Object.fromEntries(servers.map((server) => [server.name, { command: server.name }]))
     )
-    mLoadToolNames.mockImplementation(async (serverId: string) =>
-      serverId === "a" ? ["query", "crawl", "delete_index"] : ["read", "write"]
+    mLoadToolCache.mockClear()
+    mLoadToolCache.mockResolvedValue(
+      cached({ a: ["query", "crawl", "delete_index"], b: ["read", "write"] })
     )
   })
   afterEach(() => {
     mBuildMap.mockReset()
-    mLoadToolNames.mockReset()
-    mLoadToolNames.mockResolvedValue([])
+    mLoadToolCache.mockReset()
+    mLoadToolCache.mockResolvedValue(new Map())
   })
 
   it("sends only the selected managed providers' reviewed read hints from a cold cache", async () => {
@@ -2840,10 +2845,7 @@ describe("resolveSendOptions — a custom mode's MCP tool selection", () => {
           toolRiskRules: [{ pattern: index ? "read" : "query", operationId: "find", risk: "read" }],
         }))
       )
-      ;(loadMcpCachedToolsForServers as jest.Mock).mockResolvedValueOnce({
-        search: [{ name: "query" }],
-        files: [{ name: "read" }],
-      })
+      mLoadToolCache.mockResolvedValueOnce(cached({ a: ["query"], b: ["read"] }))
       const opts = await resolveSendOptions({
         agentMode: mcpMode([
           { serverId: "a", toolName: "query" },
@@ -2873,6 +2875,26 @@ describe("resolveSendOptions — a custom mode's MCP tool selection", () => {
     })
     expect(restricted.allowedTools).toEqual(["Read"])
     expect(restricted.mcpServers).toEqual({})
+  })
+
+  // P04: the deny rules, the mode's selection and the offered tools each read
+  // the cache on their own, and could each see another discovery.
+  it("reads the tool cache once for everything a turn derives from it", async () => {
+    const opts = await resolveSendOptions({
+      session: makeSession({ id: "s1" }),
+      character: makeChar(),
+      agentMode: mcpMode([
+        { serverId: "a", toolName: "query" },
+        { serverId: "b", toolName: "read" },
+      ]),
+      engine: "ai-sdk",
+    })
+    expect(mLoadToolCache).toHaveBeenCalledTimes(1)
+    expect(mLoadToolCache).toHaveBeenCalledWith(["a", "b"])
+    expect(opts.disallowedTools).toEqual(
+      expect.arrayContaining(["mcp__search__crawl", "mcp__files__write"])
+    )
+    expect(Object.keys(opts.mcpCachedTools ?? {}).sort()).toEqual(["files", "search"])
   })
 
   it("attaches only the selected servers and denies their unselected tools", async () => {

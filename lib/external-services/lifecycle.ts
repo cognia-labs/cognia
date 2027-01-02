@@ -4,14 +4,17 @@
  */
 
 import type { McpServer } from "@cognia/agent-config-types"
+import { loggers } from "@cognia/logging"
 
 import { deleteBrowserProfile } from "@/lib/db/browser-profiles"
 import {
   getServiceConnection,
   invalidateCapabilityGrants,
+  listServiceConnections,
   managedMcpConnectionId,
   putServiceConnection,
   removePluginExternalServiceState,
+  removeServiceConnection,
   resumePluginServiceConnections,
   suspendPluginServiceConnections,
 } from "@/lib/db/external-services"
@@ -29,32 +32,50 @@ import { queueAccessTeardown, runAccessTeardown } from "./access-teardown"
 import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import { deleteMcpCredentials } from "@/lib/mcp/credentials"
 import { sha256Hex } from "@/lib/share/hash"
-import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
+import type {
+  ExternalServiceSurface,
+  ServiceConnection,
+  ServiceConnectionStatus,
+} from "@cognia/plugin-contract/types/external-service"
 import type {
   PluginManifest,
   PluginMcpServerPresetDef,
 } from "@cognia/plugin-contract/types/plugin/index"
 
+const log = loggers.mcp.child("managed-services")
+
+/** Show again what a server offered before its plugin was off, from the saved discovery. */
+async function restoreManagedCapabilities(serverId: string): Promise<void> {
+  const { hydrateMcpChatSurfacesForServer } = await import("./providers/mcp-chat")
+  await hydrateMcpChatSurfacesForServer(serverId)
+}
+
 interface ExternalServiceLifecycleDeps {
   listMcpServersByPlugin: typeof listMcpServersByPlugin
   createMcpServer: typeof createMcpServer
   updateMcpServer: typeof updateMcpServer
-  getMcpServer: typeof getMcpServer
+  deleteMcpServer: typeof deleteMcpServer
   getServiceConnection: typeof getServiceConnection
+  listServiceConnections: typeof listServiceConnections
   putServiceConnection: typeof putServiceConnection
+  removeServiceConnection: typeof removeServiceConnection
   invalidateCapabilityGrants: typeof invalidateCapabilityGrants
   resumePluginServiceConnections: typeof resumePluginServiceConnections
+  restoreManagedCapabilities: typeof restoreManagedCapabilities
 }
 
 const defaultDeps: ExternalServiceLifecycleDeps = {
   listMcpServersByPlugin,
   createMcpServer,
   updateMcpServer,
-  getMcpServer,
+  deleteMcpServer,
   getServiceConnection,
+  listServiceConnections,
   putServiceConnection,
+  removeServiceConnection,
   invalidateCapabilityGrants,
   resumePluginServiceConnections,
+  restoreManagedCapabilities,
 }
 
 function hasExternalServicePersistence(): boolean {
@@ -103,100 +124,208 @@ function managedServerName(pluginId: string, serviceId: string, providerId: stri
     .slice(0, 80)
 }
 
-/** Install/update managed MCP definitions without connecting to the service. */
+type ManagedDeclaration = NonNullable<NonNullable<McpServer["managedBy"]>["declaration"]>
+
+/** The MCP providers a manifest offers, each with the preset that defines its server. */
+function declaredMcpProviders(manifest: PluginManifest) {
+  return (manifest.services ?? []).flatMap((service) =>
+    service.providers.flatMap((provider) => {
+      const preset =
+        provider.kind === "mcp" &&
+        manifest.mcpServerPresets?.find((entry) => entry.id === provider.contributionId)
+      return preset ? [{ service, provider, preset }] : []
+    })
+  )
+}
+
+function sameDeclaration(left: unknown, right: unknown): boolean {
+  return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right))
+}
+
+/**
+ * Where the service may be used after an upgrade: what the package declares
+ * now, minus what the user had switched off of what it declared before.
+ */
+function reconciledSurfaces(
+  declared: readonly ExternalServiceSurface[],
+  previous: readonly ExternalServiceSurface[] | undefined,
+  enabled: readonly ExternalServiceSurface[] | undefined
+): { surfaces: ExternalServiceSurface[]; widened: boolean } {
+  if (!enabled) return { surfaces: [...declared], widened: false }
+  const switchedOff = (previous ?? enabled).filter((surface) => !enabled.includes(surface))
+  const kept = declared.filter((surface) => !switchedOff.includes(surface))
+  // A package that now offers only surfaces the user had switched off is a
+  // different offer. It starts over, and the review below says so.
+  const surfaces = kept.length > 0 ? kept : [...declared]
+  return { surfaces, widened: surfaces.some((surface) => !enabled.includes(surface)) }
+}
+
+/**
+ * Whether there is anything to bring in line with `manifest`: something it
+ * offers, or something an earlier version offered and this one dropped.
+ */
+export async function hasPluginExternalServices(
+  pluginId: string,
+  manifest: PluginManifest
+): Promise<boolean> {
+  if (manifest.services?.length || manifest.integrations?.length) return true
+  return hasExternalServicePersistence() && (await listServiceConnections({ pluginId })).length > 0
+}
+
+/**
+ * Install, update and retire a plugin's managed MCP servers so that they match
+ * `manifest`, without connecting to any service.
+ *
+ * The rows themselves are the previous declaration: one the manifest no longer
+ * offers is removed with its connection, grants and entries in other apps.
+ * Servers the user created are not managed rows and are never touched.
+ */
 export async function reconcilePluginExternalServiceConnections(
   pluginId: string,
   manifest: PluginManifest,
   deps: ExternalServiceLifecycleDeps = defaultDeps
 ): Promise<number> {
-  const existingServers = manifest.services?.length
-    ? await deps.listMcpServersByPlugin(pluginId)
-    : []
-  let reconciled = 0
-  for (const service of manifest.services ?? []) {
-    for (const provider of service.providers.filter((entry) => entry.kind === "mcp")) {
-      const preset = manifest.mcpServerPresets?.find(
-        (entry) => entry.id === provider.contributionId
-      )
-      if (!preset) continue
-      const specFingerprint = await managedMcpPresetFingerprint({
-        pluginId,
-        pluginVersion: manifest.version,
-        serviceId: service.id,
-        providerId: provider.id,
-        preset,
-      })
-      const managedBy = {
-        pluginId,
-        serviceId: service.id,
-        providerId: provider.id,
-        contributionId: provider.contributionId,
-        sourceVersion: manifest.version,
-        specFingerprint,
-      }
-      let server = existingServers.find(
-        (candidate) =>
-          candidate.managedBy?.serviceId === service.id &&
-          candidate.managedBy.providerId === provider.id
-      )
-      const changed = Boolean(server && server.managedBy?.specFingerprint !== specFingerprint)
-      if (!server) {
-        server = await deps.createMcpServer({
-          name: managedServerName(pluginId, service.id, provider.id),
-          displayName: preset.name,
-          transport: preset.transport,
-          config: preset.config as McpServer["config"],
-          enabled: false,
-          origin: "plugin",
-          pluginId,
-          trust: { state: "pending" },
-          managedBy,
-          toolRiskRules: preset.toolRiskRules,
-          disallowedTools: preset.defaultDisallowedTools,
-        })
-      } else if (changed) {
-        await deps.updateMcpServer(server.id, {
-          displayName: preset.name,
-          transport: preset.transport,
-          config: preset.config as McpServer["config"],
-          enabled: false,
-          trust: { state: "pending" },
-          origin: "plugin",
-          pluginId,
-          managedBy,
-          toolRiskRules: preset.toolRiskRules,
-        })
-        server = (await deps.getMcpServer(server.id)) ?? server
-      }
+  const declared = declaredMcpProviders(manifest)
+  const isDeclared = (row: { serviceId: string; providerId: string }) =>
+    declared.some(
+      ({ service, provider }) => service.id === row.serviceId && provider.id === row.providerId
+    )
+  const managed = (await deps.listMcpServersByPlugin(pluginId)).filter(
+    (server) => server.managedBy?.pluginId === pluginId
+  )
+  for (const server of managed)
+    if (server.managedBy && !isDeclared(server.managedBy)) await deps.deleteMcpServer(server.id)
+  for (const connection of await deps.listServiceConnections({ pluginId }))
+    if (connection.providerRef.kind === "mcp" && !isDeclared(connection))
+      await deps.removeServiceConnection(connection.id)
 
-      const id = managedMcpConnectionId(pluginId, service.id, provider.id)
-      const existing = await deps.getServiceConnection(id)
-      const now = new Date().toISOString()
-      const row: ServiceConnection = {
-        id,
-        pluginId,
-        serviceId: service.id,
-        providerId: provider.id,
-        runtimeTargetId: "local",
-        accountLabel: preset.name,
-        status: changed
-          ? "pending"
-          : existing?.status === "suspended"
-            ? (existing.suspendedFromStatus ?? "pending")
-            : (existing?.status ?? "pending"),
-        providerFingerprint: specFingerprint,
-        providerRef: { kind: "mcp", serverId: server.id },
-        enabledSurfaces: existing?.enabledSurfaces ?? provider.surfaces,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      }
-      await deps.putServiceConnection(row)
-      if (changed) await deps.invalidateCapabilityGrants(id, specFingerprint)
-      reconciled += 1
+  const serverIds: string[] = []
+  for (const { service, provider, preset } of declared) {
+    const specFingerprint = await managedMcpPresetFingerprint({
+      pluginId,
+      pluginVersion: manifest.version,
+      serviceId: service.id,
+      providerId: provider.id,
+      preset,
+    })
+    const declaration: ManagedDeclaration = {
+      transport: preset.transport,
+      config: preset.config,
+      surfaces: [...provider.surfaces],
+      disallowedTools: [...(preset.defaultDisallowedTools ?? [])],
     }
+    const managedBy = {
+      pluginId,
+      serviceId: service.id,
+      providerId: provider.id,
+      contributionId: provider.contributionId,
+      sourceVersion: manifest.version,
+      specFingerprint,
+      declaration,
+    }
+    const id = managedMcpConnectionId(pluginId, service.id, provider.id)
+    const existing = await deps.getServiceConnection(id)
+    const server = managed.find(
+      ({ managedBy: owner }) => owner?.serviceId === service.id && owner.providerId === provider.id
+    )
+    const previous = server?.managedBy?.declaration
+    const { surfaces, widened } = reconciledSurfaces(
+      provider.surfaces,
+      previous?.surfaces,
+      server && existing?.enabledSurfaces
+    )
+    const changed = Boolean(server) && server?.managedBy?.specFingerprint !== specFingerprint
+    const reopen = changed || widened
+    let serverId: string
+    if (!server) {
+      const created = await deps.createMcpServer({
+        name: managedServerName(pluginId, service.id, provider.id),
+        displayName: preset.name,
+        transport: preset.transport,
+        config: preset.config as McpServer["config"],
+        enabled: false,
+        origin: "plugin",
+        pluginId,
+        trust: { state: "pending" },
+        managedBy,
+        toolRiskRules: preset.toolRiskRules,
+        disallowedTools: preset.defaultDisallowedTools,
+      })
+      serverId = created.id
+    } else {
+      serverId = server.id
+      // The user's own edits, such as leave to reach a local address, stay
+      // until the package itself points the server somewhere else.
+      const redefined = previous
+        ? !sameDeclaration(
+            [previous.transport, previous.config],
+            [declaration.transport, declaration.config]
+          )
+        : changed
+      const newlyOff = declaration.disallowedTools.filter(
+        (tool) => !previous?.disallowedTools.includes(tool)
+      )
+      if (reopen || !sameDeclaration(previous, declaration))
+        await deps.updateMcpServer(server.id, {
+          managedBy,
+          // Only ever adds: a tool the user took away stays away, whatever the
+          // package allows now.
+          disallowedTools: [...(server.disallowedTools ?? []), ...newlyOff],
+          ...(changed ? { displayName: preset.name, toolRiskRules: preset.toolRiskRules } : {}),
+          ...(redefined
+            ? { transport: preset.transport, config: preset.config as McpServer["config"] }
+            : {}),
+          ...(reopen ? { trust: { state: "pending" } } : {}),
+        })
+    }
+
+    const now = new Date().toISOString()
+    await deps.putServiceConnection({
+      id,
+      pluginId,
+      serviceId: service.id,
+      providerId: provider.id,
+      runtimeTargetId: "local",
+      accountLabel: preset.name,
+      status: reconciledStatus(
+        provider.availability === "vendor-pending",
+        server && !reopen ? existing : undefined
+      ),
+      providerFingerprint: specFingerprint,
+      providerRef: { kind: "mcp", serverId },
+      enabledSurfaces: surfaces,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    })
+    if (existing && (!server || reopen)) await deps.invalidateCapabilityGrants(id, specFingerprint)
+    serverIds.push(serverId)
   }
   await deps.resumePluginServiceConnections(pluginId)
-  return reconciled
+  for (const serverId of serverIds) {
+    try {
+      await deps.restoreManagedCapabilities(serverId)
+    } catch (error) {
+      // The server works without its last tool list; the next test fills it in.
+      log.warn("could not restore a managed MCP server's saved capabilities", {
+        serverId,
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+  return serverIds.length
+}
+
+/**
+ * The status to store for a managed MCP connection. `blocked` always means the
+ * vendor does not admit Cognia, so it goes as soon as the package lifts that.
+ */
+function reconciledStatus(
+  vendorPending: boolean,
+  reviewed: ServiceConnection | undefined
+): ServiceConnectionStatus {
+  if (vendorPending) return "blocked"
+  const status = reviewed?.status === "suspended" ? reviewed.suspendedFromStatus : reviewed?.status
+  return !status || status === "blocked" ? "pending" : status
 }
 
 /** Suspend all active external service connections owned by `pluginId`. */

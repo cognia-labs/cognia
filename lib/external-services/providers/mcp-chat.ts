@@ -22,11 +22,13 @@ import {
   registerAccountTeardownHook,
 } from "@/lib/accounts/switch-barrier"
 import { getDb } from "@/lib/db/schema"
-import { filterActiveMcpConnections } from "@/lib/db/external-services"
+import {
+  filterActiveMcpConnections,
+  getActiveManagedMcpConnection,
+} from "@/lib/db/external-services"
 import { getMcpServer } from "@/lib/db/mcp-servers"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { resolveMcpRuntimeCredential } from "@/lib/mcp/credential-resolver"
-import { resolveMcpSecrets } from "@/lib/mcp/credentials"
 import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
 import {
   canRunMcpServer,
@@ -50,7 +52,7 @@ interface RegisteredMcpChatSurface {
 const registrations = new Map<string, RegisteredMcpChatSurface>()
 
 /**
- * The server as the Registry holds it NOW, credentials resolved. These entry
+ * The server as the Registry holds it NOW, its sign-in attached. These entry
  * points outlive the discovery that registered them, so the snapshot captured
  * then may since have been disabled, blocked or deleted; the gateway's policy
  * check can only judge the row it is given.
@@ -70,12 +72,7 @@ async function resolvedServer(
 }> {
   const server = await getMcpServer(registered.id)
   if (!server) throw new Error(`MCP server ${registered.name} is no longer configured`)
-  const withSecrets: McpServer = {
-    ...server,
-    config: (await resolveMcpSecrets(server.config)) as McpServer["config"],
-  }
-  const resolved = await resolveMcpRuntimeCredential(withSecrets, { credentialContext })
-  return { server: resolved.server, refreshAuth: resolved.refreshAuth }
+  return resolveMcpRuntimeCredential(server, { credentialContext })
 }
 
 function textFromPromptContent(content: unknown): string {
@@ -291,7 +288,10 @@ export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): numb
   return serverIds.length
 }
 
-/** Rehydrate `@resource` & `/mcp__*` chat surfaces for a single server from cache. */
+/**
+ * Rehydrate `@resource` & `/mcp__*` chat surfaces for a single server from cache,
+ * and the service catalog with them when a plugin manages the server.
+ */
 export async function hydrateMcpChatSurfacesForServer(serverId: string): Promise<boolean> {
   const epoch = getAccountEpoch()
   const db = getDb()
@@ -302,16 +302,18 @@ export async function hydrateMcpChatSurfacesForServer(serverId: string): Promise
     return false
   }
   const rows = await db.mcpCapabilityCache.where("serverId").equals(serverId).toArray()
-  const active = await filterActiveMcpConnections([server])
+  const connection = await getActiveManagedMcpConnection(server)
+  const { projectManagedMcpCapabilities } = await import("./mcp")
   // The profile was locked or switched while this read ran: its rows must not
   // reappear in the next profile's slash menu and `@` providers.
   if (!isCurrentAccountEpoch(epoch)) return false
-  if (active.length === 0) {
+  if (server.managedBy && !connection) {
     unregisterMcpChatSurfaces(serverId)
     return false
   }
   if (rows.length === 0) return false
   const latest = rows.reduce((best, row) => (row.updatedAt >= best.updatedAt ? row : best))
+  if (connection) projectManagedMcpCapabilities(server, latest, connection.enabledSurfaces)
   if (latest.resources.length === 0 && latest.prompts.length === 0) return false
   syncMcpChatSurfaces(server, latest)
   return true

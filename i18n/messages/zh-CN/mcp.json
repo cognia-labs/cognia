@@ -88,11 +88,13 @@
     "body": "“{name}” 将从 Cognia 与所有正在投影的外部 Agent 中移除。",
     "cancel": "取消",
     "confirm": "移除",
+    "managedBody": "“{name}” 由插件提供。它的设置、登录信息以及写入其他应用的条目都会被移除；插件下次启动时会重新创建它，且处于停用、待复核状态。如果只是暂时不用，请在“外部服务”中暂停它。",
     "title": "移除该 MCP 服务器？"
   },
   "description": "管理对话与外部编程 Agent 使用的 MCP 服务器、工具策略与同步状态。",
   "detail": {
     "agentsDetectedHeader": "已检测 Agent 同步（{projected} / {total}）",
+    "allowLocal": "允许访问 {host}",
     "cimdBadge": "OAuth CIMD",
     "connectionSubtitle": "这个服务器运行什么，以及配置从哪里来。",
     "connectionTitle": "连接配置与凭证",
@@ -108,6 +110,10 @@
     "issueOAuthExpired": "OAuth 令牌已过期，需重新认证",
     "issueProbeFailed": "上次连通性探测失败：{error}",
     "issueTrustReview": "修订号 v{revision} 需要信任复核后才能连接",
+    "localAccessBody": "该服务器已受信任，但 {host} 位于本机或你的私有网络。在你为它单独允许之前，Cognia 会拒绝访问此类地址。其他服务器不会因此获得权限。",
+    "localAccessTitle": "该服务器需要访问 {host}",
+    "localReviewBody": "{host} 位于本机或你的私有网络。信任该服务器的同时，也会允许它（且仅限它）访问该地址。请确认在该地址响应的正是你预期的应用。",
+    "localReviewTitle": "复核运行在 {host} 的服务器",
     "logsEmpty": "暂无日志。",
     "logsSubtitle": "该服务器连接与运行过程中最新的日志行。",
     "logsTitle": "最近活动",
@@ -133,6 +139,7 @@
       "preset": "预设",
       "project-import": "项目导入"
     },
+    "packageTurnsOff": "插件默认关闭的工具：{tools}。可在“工具与规则”中调整。",
     "privateNetworkAllowed": "允许私网访问",
     "probeErrorTitle": "上次连通性探测失败",
     "retryTest": "重试探测",
@@ -157,7 +164,8 @@
     "subTabTools": "工具与规则",
     "subTabToolsDeniedCount": "{denied}/{total} 禁用",
     "subTabsAria": "服务器详情分区",
-    "test": "测试"
+    "test": "测试",
+    "trustAndAllowLocal": "信任并允许访问 {host}"
   },
   "drift": {
     "dismiss": "忽略至下次刷新",
@@ -253,18 +261,23 @@
     "trust": "复核状态"
   },
   "gallery": {
+    "addCopy": "添加独立副本",
     "addServer": "添加服务器",
     "addedBadge": "已添加",
     "addedToast": "已添加 “{name}”。",
     "back": "返回",
     "clearTag": "清除标签",
     "configureTitle": "配置 {name}",
+    "copyNote": "插件已将 {name} 作为托管服务提供。此副本与之相互独立：暂停、更新或移除插件都不会影响它，需要你自行复核和更新。",
     "docs": "文档",
     "duplicateName": "已存在名为 “{name}” 的服务器，请换一个预设或先移除已有的。",
+    "manageCopy": "管理副本",
     "manageExisting": "管理",
+    "managedBadge": "托管服务",
     "noAuthBadge": "免鉴权",
     "noMatch": "没有匹配的预设。",
     "oauthBadge": "OAuth",
+    "openService": "打开服务",
     "registryBadge": "Registry",
     "registryEmpty": "Registry 中没有匹配的服务器。",
     "registryError": "无法连接 MCP Registry，上方的预设仍可正常使用。",
@@ -351,6 +364,26 @@
     },
     "syncTitle": "Agent 投影同步任务",
     "windowNote": "近 1 小时滚动统计。"
+  },
+  "hold": {
+    "badge": {
+      "needs-auth": "需要登录",
+      "paused": "已暂停",
+      "plugin-off": "插件已停用",
+      "unavailable": "不可用",
+      "vendor-pending": "等待厂商批准"
+    },
+    "openServices": "打开外部服务",
+    "reason": {
+      "changed": "测试期间该服务器被修改、移除或暂停。请重新测试。",
+      "identity-refused": "Cognia 无法使用你的登录访问该服务器。请用拥有它的账号重新登录。",
+      "needs-auth": "所属服务需要你重新登录。",
+      "paused": "所属服务已暂停。恢复之前，对话、测试和其他应用的配置都不会包含该服务器。",
+      "plugin-off": "提供该服务器的插件已停用。启用插件后才能使用。",
+      "unavailable": "该服务器设置之后，所属服务发生了变化。请重新设置该服务。",
+      "vendor-pending": "厂商尚未批准 Cognia 接入，因此暂时无法复核或连接该服务器。"
+    },
+    "title": "Cognia 当前不会使用该服务器"
   },
   "import": {
     "back": "返回",

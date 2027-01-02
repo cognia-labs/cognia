@@ -66,11 +66,11 @@ export function buildModeMcpToolAllowlist(
  * SDK-namespaced names (`mcp__<server>__<tool>`) of every known tool on the
  * attached servers that the selection did not pick.
  */
-export async function resolveModeMcpDeniedToolNames(
+export function resolveModeMcpDeniedToolNames(
   servers: ReadonlyArray<Pick<McpServer, "id" | "name">>,
   selection: readonly ModeMcpToolReference[],
-  loadToolNames: (serverId: string) => Promise<string[]>
-): Promise<string[]> {
+  knownToolNames: (serverId: string) => readonly string[]
+): string[] {
   const picked = new Map<string, Set<string>>()
   for (const entry of selection) {
     const tools = picked.get(entry.serverId) ?? new Set<string>()
@@ -78,15 +78,13 @@ export async function resolveModeMcpDeniedToolNames(
     picked.set(entry.serverId, tools)
   }
   const denied = new Set<string>()
-  await Promise.all(
-    servers.map(async (server) => {
-      const keep = picked.get(server.id)
-      if (!keep) return
-      const namespace = server.name.trim()
-      for (const tool of await loadToolNames(server.id)) {
-        if (!keep.has(tool)) denied.add(`mcp__${namespace}__${tool}`)
-      }
-    })
-  )
+  for (const server of servers) {
+    const keep = picked.get(server.id)
+    if (!keep) continue
+    const namespace = server.name.trim()
+    for (const tool of knownToolNames(server.id)) {
+      if (!keep.has(tool)) denied.add(`mcp__${namespace}__${tool}`)
+    }
+  }
   return [...denied].sort()
 }

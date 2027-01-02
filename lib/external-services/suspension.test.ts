@@ -1,6 +1,7 @@
 import type { ServiceConnection } from "@cognia/plugin-contract/types/external-service"
 import {
   canToggleServiceConnection,
+  managedMcpHold,
   projectServiceConnection,
   restoredServiceStatus,
   serviceSuspension,
@@ -39,4 +40,52 @@ it("respects the account owner when a manual pause overlaps reactivation", () =>
   expect(canToggleServiceConnection(disabled)).toBe(true)
   expect(restoredServiceStatus(disabled)).toBe("suspended")
   expect(projectServiceConnection({ ...row, suspendedBy: "plugin" }, row)).toEqual(row)
+})
+
+describe("managedMcpHold", () => {
+  const server = {
+    id: "server",
+    managedBy: {
+      pluginId: "items",
+      serviceId: "items",
+      providerId: "integration",
+      contributionId: "preset",
+      sourceVersion: "1",
+      specFingerprint: "fp",
+    },
+  }
+  const mcp: ServiceConnection = {
+    ...row,
+    status: "pending",
+    providerRef: { kind: "mcp", serverId: "server" },
+  }
+
+  it.each([
+    ["an unreviewed service is free", mcp, null],
+    ["a paused one", { ...mcp, status: "suspended", suspendedBy: "user" }, "paused"],
+    [
+      "a pause under a disabled plugin",
+      { ...mcp, status: "suspended", suspendedBy: "both" },
+      "paused",
+    ],
+    ["a disabled plugin", { ...mcp, status: "suspended", suspendedBy: "plugin" }, "plugin-off"],
+    ["a vendor that is not open", { ...mcp, status: "blocked" }, "vendor-pending"],
+    ["an expired sign-in", { ...mcp, status: "needs-auth" }, "needs-auth"],
+    ["no connection", undefined, "unavailable"],
+    [
+      "another server's connection",
+      { ...mcp, providerRef: { kind: "mcp", serverId: "x" } },
+      "unavailable",
+    ],
+    ["a connection of another version", { ...mcp, providerFingerprint: "old" }, "unavailable"],
+  ] as Array<[string, ServiceConnection | undefined, string | null]>)(
+    "%s",
+    (_name, connection, hold) => {
+      expect(managedMcpHold(server, connection)).toBe(hold)
+    }
+  )
+
+  it("never holds a server the user created", () => {
+    expect(managedMcpHold({ id: "mine" }, undefined)).toBeNull()
+  })
 })

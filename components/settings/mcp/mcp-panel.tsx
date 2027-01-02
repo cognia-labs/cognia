@@ -480,7 +480,9 @@ function McpDeleteHost() {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t("title")}</AlertDialogTitle>
-          <AlertDialogDescription>{t("body", { name: target?.name ?? "" })}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {t(target?.managed ? "managedBody" : "body", { name: target?.name ?? "" })}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>

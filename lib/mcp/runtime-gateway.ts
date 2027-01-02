@@ -624,7 +624,15 @@ export class McpRuntimeGateway {
     if (!denial) {
       if (!input.server.managedBy) return
       const connection = await getActiveManagedMcpConnection(input.server)
-      if (connection) return connection.updatedAt
+      if (connection) {
+        const surface = input.surface
+        if (
+          (surface === "chat" || surface === "workflow") &&
+          !connection.enabledSurfaces.includes(surface)
+        )
+          throw new Error(`MCP execution deny: this service is not offered in ${surface}`)
+        return connection.updatedAt
+      }
       await this.closeServer(input.server.id)
       throw new Error("MCP execution deny: managed service connection unavailable")
     }
@@ -872,31 +880,41 @@ export function runtimeFingerprint(server: McpServer): string {
 }
 
 /**
- * Persist capabilities discovered OUTSIDE the gateway — the settings panel's
- * per-server "Test" runs through the sidecar directly (`discoverMcpServerViaSidecar`)
- * because it must work before a server is enabled, and its result would
- * otherwise be thrown away the moment the dialog closed. Writing it through
- * the same cache keeps one source of truth for "which tools does this server
- * have", which is what the per-tool switches and the glob deny rules read.
+ * Persist capabilities discovered OUTSIDE the gateway: settings tests run
+ * through the sidecar directly (`testMcpServer`) because they must work before
+ * a server is enabled. Writing the result through the same cache keeps one
+ * source of truth for "which tools does this server have", which is what the
+ * per-tool switches and the glob deny rules read.
+ *
+ * Returns false when a managed server's service was paused, replaced or
+ * changed since `connectionRevision`, in which case nothing is kept.
  */
 export async function recordMcpCapabilities(
   server: McpServer,
   capabilities: Pick<McpCapabilityCacheRow, "tools" | "resources" | "prompts">,
-  ttlMs: number = DEFAULT_CAPABILITY_TTL_MS
-): Promise<void> {
+  connectionRevision?: string
+): Promise<boolean> {
+  const stillInUse = async () =>
+    !server.managedBy || Boolean(await getActiveManagedMcpConnection(server, connectionRevision))
+  if (!(await stillInUse())) return false
   const now = Date.now()
   const fingerprint = runtimeFingerprint(server)
-  await writeCapabilityCache(server, {
-    id: `${server.id}:${fingerprint}`,
-    serverId: server.id,
-    fingerprint,
-    tools: capabilities.tools,
-    resources: capabilities.resources,
-    prompts: capabilities.prompts,
-    expiresAt: now + ttlMs,
-    updatedAt: now,
-  })
-  await projectManagedCapabilities(server, capabilities)
+  await writeCapabilityCache(
+    server,
+    {
+      id: `${server.id}:${fingerprint}`,
+      serverId: server.id,
+      fingerprint,
+      tools: capabilities.tools,
+      resources: capabilities.resources,
+      prompts: capabilities.prompts,
+      expiresAt: now + DEFAULT_CAPABILITY_TTL_MS,
+      updatedAt: now,
+    },
+    connectionRevision
+  )
+  await projectManagedCapabilities(server, capabilities, connectionRevision)
+  return stillInUse()
 }
 
 async function projectChatCapabilities(
@@ -963,13 +981,28 @@ async function projectManagedCapabilities(
   if (!server.managedBy) return projectChatCapabilities(server, row)
   try {
     const { projectManagedMcpCapabilities } = await import("@/lib/external-services/providers/mcp")
-    if (await getActiveManagedMcpConnection(server, revision))
-      projectManagedMcpCapabilities(server, row)
+    const connection = await getActiveManagedMcpConnection(server, revision)
+    if (connection) projectManagedMcpCapabilities(server, row, connection.enabledSurfaces)
   } catch {
     // The service may be disabled while discovery is completing. Its native
     // MCP cache stays valid, but no catalog route is published without a live
     // service contribution.
   }
+}
+
+/** A managed server stopped answering: its service offers none of its capabilities for now. */
+export function clearManagedMcpCapabilities(server: McpServer, revision?: string): Promise<void> {
+  return projectManagedCapabilities(server, { tools: [], resources: [], prompts: [] }, revision)
+}
+
+/** A managed server was deleted: its service keeps nothing that it offered. */
+export async function withdrawDeletedMcpCapabilities({ id, managedBy }: McpServer): Promise<void> {
+  if (!managedBy) return
+  const { withdrawManagedMcpCapabilities } = await import("@/lib/external-services/providers/mcp")
+  await withdrawManagedMcpCapabilities({
+    ...managedBy,
+    providerRef: { kind: "mcp", serverId: id },
+  })
 }
 
 /**

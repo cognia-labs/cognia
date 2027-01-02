@@ -15,8 +15,9 @@ import {
 } from "@/components/ui/sheet"
 import { getDb } from "@/lib/db/schema"
 import { listMcpServers, updateMcpServer } from "@/lib/db/mcp-servers"
-import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
-import { discoverMcpServerViaSidecar, type McpDiscoveryResult } from "@/lib/mcp/discovery"
+import { loadManagedMcpHolds } from "@/lib/db/external-services"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { testMcpServer, type McpDiscoveryResult } from "@/lib/mcp/discovery"
 import {
   activeProbeStateForServer,
   mcpServerConfigFingerprint,
@@ -130,13 +131,19 @@ function McpMyServersTabBody({
 
   const servers = useMemo(() => liveServers ?? [], [liveServers])
 
+  // Which managed servers Cognia leaves alone, and why. Until this is read, no
+  // managed server is known to be free, so the batch test waits for it.
+  const holds = useLiveQuery(() => loadManagedMcpHolds(servers), [servers])
+
   const [rawProbeStates, setRawProbeStates] = useState<Map<string, McpProbeState>>(() => new Map())
   const [testingBatch, setTestingBatch] = useState(false)
   const probeAbortRef = useRef<AbortController | null>(null)
   const liveServersRef = useRef(servers)
+  const holdsRef = useRef(holds)
   useEffect(() => {
     liveServersRef.current = servers
-  }, [servers])
+    holdsRef.current = holds
+  }, [servers, holds])
   const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
 
   useEffect(() => {
@@ -148,16 +155,19 @@ function McpMyServersTabBody({
   const probeStates = useMemo(() => {
     const active = new Map<string, McpProbeState>()
     for (const server of servers) {
+      if (holds?.has(server.id)) continue
       const valid = activeProbeStateForServer(server, rawProbeStates.get(server.id))
       if (valid) active.set(server.id, valid)
     }
     return active
-  }, [servers, rawProbeStates])
+  }, [servers, rawProbeStates, holds])
 
   const enabledCount = useMemo(() => servers.filter((s) => s.enabled).length, [servers])
   const needsAttentionCount = useMemo(
     () =>
       servers.filter((s) => {
+        // No review can admit a server whose vendor does not admit Cognia.
+        if (holds?.get(s.id) === "vendor-pending") return false
         const st = s.trust?.state ?? "legacy"
         return (
           st === "pending" ||
@@ -166,13 +176,14 @@ function McpMyServersTabBody({
           probeStates.get(s.id)?.status === "error"
         )
       }).length,
-    [servers, probeStates]
+    [servers, probeStates, holds]
   )
 
   const agentCounts = useMemo(() => {
     const detectedIds = new Set(agentStatuses.filter((st) => st.exists).map((st) => st.agent.id))
     const map = new Map<string, number>()
     for (const server of servers) {
+      if (holds?.has(server.id)) continue
       let count = 0
       for (const [id, on] of Object.entries(server.appsEnabled ?? {})) {
         if (on && detectedIds.has(id as never)) count += 1
@@ -180,7 +191,7 @@ function McpMyServersTabBody({
       if (count > 0) map.set(server.id, count)
     }
     return map
-  }, [agentStatuses, servers])
+  }, [agentStatuses, servers, holds])
 
   // One capability query for the whole rail — the alternative (a hook per row)
   // is what made the old grid slow to open with many servers.
@@ -217,6 +228,11 @@ function McpMyServersTabBody({
       if (statusFilter === "enabled" && !s.enabled) return false
       if (statusFilter === "disabled" && s.enabled) return false
       const rowTrust = s.trust?.state ?? "legacy"
+      if (
+        (trustFilter === "attention" || trustFilter === "needs-review") &&
+        holds?.get(s.id) === "vendor-pending"
+      )
+        return false
       if (trustFilter === "attention") {
         const probeFailed = probeStates.get(s.id)?.status === "error"
         if (
@@ -247,7 +263,16 @@ function McpMyServersTabBody({
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [servers, deferredSearch, transportFilter, statusFilter, trustFilter, toolNames, probeStates])
+  }, [
+    servers,
+    deferredSearch,
+    transportFilter,
+    statusFilter,
+    trustFilter,
+    toolNames,
+    probeStates,
+    holds,
+  ])
 
   // Keep the detail pane pointed at a row that is actually visible. A still-
   // visible selection is left alone; otherwise the first visible server takes
@@ -272,9 +297,9 @@ function McpMyServersTabBody({
     else selectAll(visibleServers.map((s) => s.id))
   }
 
-  const enabledVisibleServers = useMemo(
-    () => visibleServers.filter((s) => s.enabled),
-    [visibleServers]
+  const testableServers = useMemo(
+    () => (holds ? visibleServers.filter((s) => s.enabled && !holds.has(s.id)) : []),
+    [visibleServers, holds]
   )
 
   const handleCancelBatchTest = useCallback(() => {
@@ -285,7 +310,7 @@ function McpMyServersTabBody({
     if (
       probeAbortRef.current !== null ||
       testingBatch ||
-      enabledVisibleServers.length === 0 ||
+      testableServers.length === 0 ||
       !testReach.available
     )
       return
@@ -294,13 +319,21 @@ function McpMyServersTabBody({
     setTestingBatch(true)
     try {
       const summary = await runBatchMcpDiscovery(
-        enabledVisibleServers,
-        (server, signal) => discoverMcpServerViaSidecar(server, signal),
+        testableServers,
+        (server, signal) =>
+          testMcpServer(server, {
+            credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+            signal,
+          }),
         {
           signal: controller.signal,
           isStillValid: (server, fp) => {
             const current = liveServersRef.current.find((s) => s.id === server.id)
-            return Boolean(current && current.enabled && mcpServerConfigFingerprint(current) === fp)
+            return Boolean(
+              current?.enabled &&
+              !holdsRef.current?.has(server.id) &&
+              mcpServerConfigFingerprint(current) === fp
+            )
           },
           onUpdate: (serverId, state) => {
             setRawProbeStates((prev) => {
@@ -308,13 +341,6 @@ function McpMyServersTabBody({
               if (state) next.set(serverId, state)
               else next.delete(serverId)
               return next
-            })
-          },
-          onSuccess: async (server, result) => {
-            await recordMcpCapabilities(server, {
-              tools: result.tools,
-              resources: result.resources,
-              prompts: result.prompts,
             })
           },
         }
@@ -333,7 +359,7 @@ function McpMyServersTabBody({
       }
       setTestingBatch(false)
     }
-  }, [testingBatch, enabledVisibleServers, testReach.available, t])
+  }, [testingBatch, testableServers, testReach.available, t])
 
   const handleToggle = useCallback(async (server: McpServer, enabled: boolean) => {
     try {
@@ -366,7 +392,12 @@ function McpMyServersTabBody({
   const handleExport = useCallback((server: McpServer) => openExport([server.id]), [openExport])
 
   const handleDelete = useCallback(
-    (server: McpServer) => setDeleteTarget({ serverId: server.id, name: server.name }),
+    (server: McpServer) =>
+      setDeleteTarget({
+        serverId: server.id,
+        name: server.displayName?.trim() || server.name,
+        managed: Boolean(server.managedBy),
+      }),
     [setDeleteTarget]
   )
 
@@ -418,8 +449,9 @@ function McpMyServersTabBody({
       deniedToolCounts={deniedToolCounts}
       agentCounts={agentCounts}
       probeStates={probeStates}
+      holds={holds}
       testingBatch={testingBatch}
-      canBatchTest={testReach.available && enabledVisibleServers.length > 0}
+      canBatchTest={testReach.available && testableServers.length > 0}
       onTestEnabled={() => void handleBatchTestEnabled()}
       onCancelTest={handleCancelBatchTest}
       onSetDensity={(next) => void setView(next === "compact" ? "list" : "grid")}
@@ -448,6 +480,7 @@ function McpMyServersTabBody({
       agentDrift={agentDrift}
       agentStatusesLoading={agentStatusesLoading}
       probeState={probeStates.get(activeServer.id)}
+      hold={holds?.get(activeServer.id)}
       onProbeResult={handleDetailProbeResult}
       onClearProbeError={handleClearProbeError}
       onManageAgents={() => setActiveTab("agents")}

@@ -535,6 +535,7 @@
     "lib/db/loops.ts -> loop",
     "lib/db/mcp-servers.ts -> mcp",
     "lib/db/mcp-servers.ts -> workspace",
+    "lib/db/mcp-sync-jobs.ts -> mcp",
     "lib/db/media-generation-jobs.ts -> media",
     "lib/db/memories.ts -> memory",
     "lib/db/mention-links.ts -> chat",

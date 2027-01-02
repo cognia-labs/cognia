@@ -6426,12 +6426,12 @@ export class PluginManager {
       advancePluginActivationProgress(pluginId, "contributions")
       await this.registerPluginContributions(pluginId)
       if (this.activationWithdrawn(pluginId)) return
-      if (plugin.manifest.services?.length || plugin.manifest.integrations?.length) {
-        const { reconcilePluginExternalServiceConnections } =
-          await import("@/lib/external-services/lifecycle")
+      const { hasPluginExternalServices, reconcilePluginExternalServiceConnections } =
+        await import("@/lib/external-services/lifecycle")
+      if (await hasPluginExternalServices(pluginId, plugin.manifest)) {
         await reconcilePluginExternalServiceConnections(pluginId, plugin.manifest)
-        if (this.activationWithdrawn(pluginId)) return
       }
+      if (this.activationWithdrawn(pluginId)) return
 
       // Phase 6/7 — hooks.
       advancePluginActivationProgress(pluginId, "hooks")

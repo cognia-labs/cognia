@@ -12,19 +12,20 @@
  * empty the tool list (and un-expand every glob deny rule) ten minutes after a
  * successful test.
  *
- * `discover()` runs the same sidecar path the per-server test uses and writes
- * the result back through `recordMcpCapabilities`, so one refresh feeds the
- * switches, the deny-rule expansion, and the paired-client mirror alike.
+ * `discover()` is the per-server test (`testMcpServer`), so one refresh feeds
+ * the switches, the deny-rule expansion, and the paired-client mirror alike.
  */
 
 import { useCallback, useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
+import { useTranslations } from "next-intl"
 
 import { getDb } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
-import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
-import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { ManagedMcpHold } from "@/lib/external-services/suspension"
+import { testMcpServer } from "@/lib/mcp/discovery"
 import type {
   McpCapabilityCacheRow,
   McpServer,
@@ -57,6 +58,8 @@ export interface UseMcpServerTools {
   discover: () => Promise<void>
   /** Whether `discover` can do anything on this host. */
   canDiscover: boolean
+  /** Why a managed server is not being used; it is not asked either. */
+  hold?: ManagedMcpHold
 }
 
 const NO_TOOLS: McpToolInfo[] = []
@@ -68,7 +71,11 @@ function freshest(rows: McpCapabilityCacheRow[]): McpCapabilityCacheRow | null {
   return rows.reduce((best, row) => (row.updatedAt > best.updatedAt ? row : best))
 }
 
-export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTools {
+export function useMcpServerTools(
+  server: McpServer | undefined,
+  hold?: ManagedMcpHold
+): UseMcpServerTools {
+  const tReason = useTranslations("mcp.hold.reason")
   const serverId = server?.id
   const [discoveringFor, setDiscoveringFor] = useState<string | null>(null)
   const [errorState, setErrorState] = useState<{ serverId: string; message: string } | null>(null)
@@ -116,21 +123,21 @@ export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTo
   )
 
   const discover = useCallback(async () => {
-    if (!server || !isTauri()) return
+    if (!server || hold || !isTauri()) return
     const targetId = server.id
     setDiscoveringFor(targetId)
     try {
-      const result = await discoverMcpServerViaSidecar(server)
+      const result = await testMcpServer(server, {
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+      })
       if (!result.ok) {
-        setErrorState({ serverId: targetId, message: result.error ?? "discovery failed" })
+        setErrorState({
+          serverId: targetId,
+          message: result.refusal ? tReason(result.refusal) : (result.error ?? "discovery failed"),
+        })
         return
       }
       setErrorState((prev) => (prev?.serverId === targetId ? null : prev))
-      await recordMcpCapabilities(server, {
-        tools: result.tools,
-        resources: result.resources,
-        prompts: result.prompts,
-      })
       loggers.mcp.info("settings.toolsDiscovered", {
         id: server.id,
         count: result.tools.length,
@@ -144,7 +151,7 @@ export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTo
     } finally {
       setDiscoveringFor((prev) => (prev === targetId ? null : prev))
     }
-  }, [server])
+  }, [server, hold, tReason])
 
   return {
     tools,
@@ -157,6 +164,7 @@ export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTo
     discovering,
     error,
     discover,
-    canDiscover: Boolean(server) && isTauri(),
+    canDiscover: Boolean(server) && !hold && isTauri(),
+    hold,
   }
 }

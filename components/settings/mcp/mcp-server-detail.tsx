@@ -46,14 +46,17 @@ import { isTauri } from "@/lib/tauri"
 import { useSurfaceReach } from "@/hooks/platform/use-surface-reach"
 import { loggers } from "@cognia/logging"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
-import { discoverMcpServerViaSidecar, type McpDiscoveryResult } from "@/lib/mcp/discovery"
-import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
-import { reviewMcpServer } from "@/lib/db/mcp-servers"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { ManagedMcpHold } from "@/lib/external-services/suspension"
+import { testMcpServer, type McpDiscoveryResult } from "@/lib/mcp/discovery"
+import { unapprovedLocalNetworkHost } from "@/lib/mcp/policy"
+import { McpLocalNetworkApprovalRequired, reviewMcpServer } from "@/lib/db/mcp-servers"
 import { loadMcpServerOperations } from "@/lib/mcp/operations"
 import { mcpOAuthAuthenticate } from "@/lib/mcp/oauth-tauri"
 import { useMcpPanelStore, type McpDetailSubTab } from "@/stores/mcp/mcp-panel-store"
 import { mcpPromptSlashCommand, mcpResourceMention } from "@/lib/mcp/server-definition"
 import { resolveDeniedToolNames } from "@/lib/mcp/tool-rules"
+import { settingsHref } from "@/lib/settings/deep-link"
 import {
   buildMcpInstallCommand,
   buildMcpTransferJson,
@@ -77,6 +80,8 @@ interface Props {
   agentDrift?: Partial<Record<AgentId, DriftInfo>>
   agentStatusesLoading: boolean
   probeState?: McpProbeState
+  /** Why a managed server is not being used. It is not tested or connected while this is set. */
+  hold?: ManagedMcpHold
   /** Sync manual test results back to the rail's probe state map. */
   onProbeResult?: (server: McpServer, result: McpDiscoveryResult) => void
   /** Clear a stale probe error in the rail after OAuth re-authentication succeeds. */
@@ -127,6 +132,7 @@ export function McpServerDetail({
   agentDrift,
   agentStatusesLoading,
   probeState,
+  hold,
   onProbeResult,
   onClearProbeError,
   onManageAgents,
@@ -146,6 +152,7 @@ export function McpServerDetail({
   const tTest = useTranslations("mcp.test")
   const tTools = useTranslations("mcp.tools")
   const tReach = useTranslations("surfaceReach")
+  const tHold = useTranslations("mcp.hold")
 
   const subTab = useMcpPanelStore((s) => s.detailSubTab)
   const setSubTab = useMcpPanelStore((s) => s.setDetailSubTab)
@@ -163,7 +170,7 @@ export function McpServerDetail({
     }
   }, [])
 
-  const toolsState = useMcpServerTools(server)
+  const toolsState = useMcpServerTools(server, hold)
   // Poll live logs only while the Logs & Metrics sub-tab is visible; one initial
   // read still drives the error count badge without spawning 2s polling timers
   // on every server click.
@@ -188,7 +195,15 @@ export function McpServerDetail({
   const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
   const label = server.displayName?.trim() || server.name
   const trustState = server.trust?.state ?? "legacy"
-  const needsTrustReview = trustState === "pending" || trustState === "legacy"
+  const reviewable = hold !== "vendor-pending"
+  const needsTrustReview = reviewable && (trustState === "pending" || trustState === "legacy")
+  // Trusting a server is not leave to reach this computer or the private
+  // network. Every later check refuses the address until the user has seen it
+  // and allowed it for this server.
+  const localHost =
+    reviewable && trustState !== "blocked" ? unapprovedLocalNetworkHost(server) : null
+  const needsReview = needsTrustReview || localHost !== null
+  const packageTurnsOff = server.managedBy?.declaration?.disallowedTools ?? []
   const oauthExpired = server.transport !== "stdio" && oauth.status === "expired"
   const config = server.config as Record<string, unknown>
   const cwdValue =
@@ -211,21 +226,31 @@ export function McpServerDetail({
   const portableOnly = requiresPortableMcpJson(server)
   const summaryLine = summarizeServer(server)
 
+  function describeFailure(result: McpDiscoveryResult): string {
+    return result.refusal
+      ? tHold(`reason.${result.refusal}`)
+      : (result.error ?? tTest("unknownError"))
+  }
+
   // Surface any active failure from either a manual test or a batch connectivity probe.
   const latestFailureError =
     testResult && !testResult.ok
-      ? (testResult.error ?? tTest("unknownError"))
+      ? describeFailure(testResult)
       : probeState?.status === "error"
         ? (probeState.error ?? tRow("probeDiscoveryFailed"))
         : null
 
   const activeIssues = useMemo(() => {
     const list: string[] = []
-    if (needsTrustReview) list.push(t("issueTrustReview", { revision: server.revision ?? 1 }))
+    if (localHost) {
+      list.push(t(needsTrustReview ? "localReviewBody" : "localAccessBody", { host: localHost }))
+    } else if (needsTrustReview) {
+      list.push(t("issueTrustReview", { revision: server.revision ?? 1 }))
+    }
     if (oauthExpired) list.push(t("issueOAuthExpired"))
     if (latestFailureError) list.push(t("issueProbeFailed", { error: latestFailureError }))
     return list
-  }, [needsTrustReview, oauthExpired, latestFailureError, server.revision, t])
+  }, [needsTrustReview, localHost, oauthExpired, latestFailureError, server.revision, t])
 
   const deniedToolCount = useMemo(() => {
     if (toolsState.tools.length === 0) return 0
@@ -271,24 +296,25 @@ export function McpServerDetail({
 
   const runTest = async () => {
     if (testing) return
+    if (hold) {
+      toast.error(tHold(`reason.${hold}`))
+      return
+    }
     if (!testReach.available) {
       toast.error(tReach(`block.${testReach.block}`))
       return
     }
     setTesting(true)
     try {
-      const result = await discoverMcpServerViaSidecar(server)
+      const result = await testMcpServer(server, {
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+      })
       setTestResult(result)
       onProbeResult?.(server, result)
       if (result.ok) {
-        await recordMcpCapabilities(server, {
-          tools: result.tools,
-          resources: result.resources,
-          prompts: result.prompts,
-        })
         toast.success(tTest("success", { name: label, count: result.toolCount }))
       } else {
-        toast.error(tTest("error", { name: label, error: result.error ?? tTest("unknownError") }))
+        toast.error(tTest("error", { name: label, error: describeFailure(result) }))
       }
       loggers.mcp.info("settings.serverTestResult", { id: server.id, ok: result.ok })
     } catch (err) {
@@ -300,14 +326,20 @@ export function McpServerDetail({
     }
   }
 
-  const runReview = async () => {
+  const runReview = async (allowLocalNetwork = false) => {
     if (reviewing) return
     setReviewing(true)
     try {
-      await reviewMcpServer(server.id, true)
+      await reviewMcpServer(server.id, true, { allowLocalNetwork })
       toast.success(tCard("reviewed", { name: label }))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(
+        err instanceof McpLocalNetworkApprovalRequired
+          ? t("localAccessTitle", { host: err.host })
+          : err instanceof Error
+            ? err.message
+            : String(err)
+      )
     } finally {
       setReviewing(false)
     }
@@ -385,6 +417,11 @@ export function McpServerDetail({
               >
                 {tCard(`trust.${trustState}`)}
               </span>
+              {hold && (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {tHold(`badge.${hold}`)}
+                </span>
+              )}
               {oauthExpired && (
                 <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
                   {t("oauthExpiredBadge")}
@@ -392,7 +429,7 @@ export function McpServerDetail({
               )}
               {testResult && (
                 <span
-                  title={testResult.ok ? undefined : (testResult.error ?? tTest("unknownError"))}
+                  title={testResult.ok ? undefined : describeFailure(testResult)}
                   className={cn(
                     "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]",
                     testResult.ok
@@ -427,6 +464,7 @@ export function McpServerDetail({
         <div className="flex shrink-0 items-center gap-1.5">
           <Switch
             checked={server.enabled}
+            disabled={!reviewable && !server.enabled}
             onCheckedChange={(value) => void onToggle(server, value)}
             aria-label={
               server.enabled
@@ -434,12 +472,13 @@ export function McpServerDetail({
                 : tRow("enableSwitch", { name: label })
             }
           />
-          {needsTrustReview ? (
+          {needsReview ? (
             <Button
               size="sm"
               className="h-8 text-xs"
               disabled={reviewing}
-              onClick={() => void runReview()}
+              // The address is named on the overview, next to the choice to allow it.
+              onClick={() => (localHost ? setSubTab("overview") : void runReview())}
             >
               {reviewing ? (
                 <Spinner className="size-3.5 sm:mr-1.5" />
@@ -468,8 +507,14 @@ export function McpServerDetail({
               size="sm"
               className="h-8 text-xs"
               onClick={() => void runTest()}
-              disabled={testing || !testReach.available}
-              title={testReach.available ? tRow("testTooltip") : tReach(`block.${testReach.block}`)}
+              disabled={testing || Boolean(hold) || !testReach.available}
+              title={
+                hold
+                  ? tHold(`reason.${hold}`)
+                  : testReach.available
+                    ? tRow("testTooltip")
+                    : tReach(`block.${testReach.block}`)
+              }
             >
               {testing ? (
                 <Spinner className="size-3.5 sm:mr-1.5" />
@@ -501,15 +546,15 @@ export function McpServerDetail({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
-              {needsTrustReview && oauthExpired && (
+              {needsReview && oauthExpired && (
                 <DropdownMenuItem disabled={authenticating} onSelect={() => void runReauth()}>
                   <KeyRoundIcon className="size-3.5" />
                   {tAuth("reauthenticate")}
                 </DropdownMenuItem>
               )}
-              {(needsTrustReview || oauthExpired) && (
+              {(needsReview || oauthExpired) && (
                 <DropdownMenuItem
-                  disabled={testing || !testReach.available}
+                  disabled={testing || Boolean(hold) || !testReach.available}
                   onSelect={() => void runTest()}
                 >
                   <PlayIcon className="size-3.5" />
@@ -615,6 +660,21 @@ export function McpServerDetail({
           className="mt-0 min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
           data-testid="mcp-detail-overview"
         >
+          {hold && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/60 px-3 py-2.5"
+              data-testid="mcp-detail-hold-banner"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-medium">{tHold("title")}</p>
+                <p className="text-[11px] text-muted-foreground">{tHold(`reason.${hold}`)}</p>
+              </div>
+              <Button asChild size="sm" variant="outline" className="h-7 shrink-0 text-xs">
+                <Link href={settingsHref("services")}>{tHold("openServices")}</Link>
+              </Button>
+            </div>
+          )}
+
           {activeIssues.length > 0 && (
             <div
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5"
@@ -624,18 +684,24 @@ export function McpServerDetail({
                 {activeIssues.length === 1 ? (
                   <>
                     <p className="text-xs font-medium">
-                      {needsTrustReview
-                        ? t("reviewTitle")
-                        : oauthExpired
-                          ? t("oauthExpiredTitle")
-                          : t("probeErrorTitle")}
+                      {localHost
+                        ? t(needsTrustReview ? "localReviewTitle" : "localAccessTitle", {
+                            host: localHost,
+                          })
+                        : needsTrustReview
+                          ? t("reviewTitle")
+                          : oauthExpired
+                            ? t("oauthExpiredTitle")
+                            : t("probeErrorTitle")}
                     </p>
                     <p className="text-[11px] text-muted-foreground">
-                      {needsTrustReview
-                        ? t("reviewBody")
-                        : oauthExpired
-                          ? t("oauthExpiredBody")
-                          : latestFailureError}
+                      {localHost
+                        ? activeIssues[0]
+                        : needsTrustReview
+                          ? t("reviewBody")
+                          : oauthExpired
+                            ? t("oauthExpiredBody")
+                            : latestFailureError}
                     </p>
                   </>
                 ) : (
@@ -650,22 +716,32 @@ export function McpServerDetail({
                     </ul>
                   </>
                 )}
+                {needsTrustReview && packageTurnsOff.length > 0 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("packageTurnsOff", { tools: packageTurnsOff.join(", ") })}
+                  </p>
+                )}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                {needsTrustReview && (
+                {needsReview && (
                   <Button
                     size="sm"
                     variant="outline"
                     className="h-7 text-xs"
                     disabled={reviewing}
-                    onClick={() => void runReview()}
+                    data-testid="mcp-detail-review"
+                    onClick={() => void runReview(localHost !== null)}
                   >
                     {reviewing ? (
                       <Spinner className="mr-1 size-3" />
                     ) : (
                       <ShieldCheckIcon className="mr-1 size-3" />
                     )}
-                    {tCard("reviewTrust")}
+                    {localHost
+                      ? t(needsTrustReview ? "trustAndAllowLocal" : "allowLocal", {
+                          host: localHost,
+                        })
+                      : tCard("reviewTrust")}
                   </Button>
                 )}
                 {oauthExpired && (
@@ -683,7 +759,7 @@ export function McpServerDetail({
                     size="sm"
                     variant="outline"
                     className="h-7 text-xs"
-                    disabled={testing || !testReach.available}
+                    disabled={testing || Boolean(hold) || !testReach.available}
                     onClick={() => void runTest()}
                   >
                     {t("retryTest")}
@@ -868,7 +944,13 @@ export function McpServerDetail({
               size="sm"
               className="h-7 text-xs"
               disabled={!toolsState.canDiscover || toolsState.discovering}
-              title={toolsState.canDiscover ? t("rpRefreshTooltip") : tTools("desktopOnly")}
+              title={
+                toolsState.canDiscover
+                  ? t("rpRefreshTooltip")
+                  : hold
+                    ? tHold(`reason.${hold}`)
+                    : tTools("desktopOnly")
+              }
               onClick={() => void toolsState.discover()}
             >
               {toolsState.discovering ? (
@@ -893,7 +975,9 @@ export function McpServerDetail({
                   ? t("rpLoading")
                   : toolsState.canDiscover
                     ? t("rpEmpty")
-                    : tTools("desktopOnly")}
+                    : hold
+                      ? tHold(`reason.${hold}`)
+                      : tTools("desktopOnly")}
               </p>
             </div>
           ) : (

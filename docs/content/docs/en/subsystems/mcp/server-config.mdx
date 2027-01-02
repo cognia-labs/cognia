@@ -148,12 +148,16 @@ A representative output:
 
 ### → Sidecar discovery (`discoverMcpServerViaSidecar`)
 
-The Test button and workflow tool picker pass the stored server to
-`lib/claude/feature-call.ts`. That wrapper evaluates MCP policy, resolves `SecretRef` values in the
-trusted host, and sends the ephemeral definition through the allowlisted `mcp-discover` feature call.
-`sidecar/dispatch/mcp-runtime-gateway.mjs` uses the official client-managed transports, applies the
-same socket-level DNS/redirect guard as AI SDK and OAuth, lists tools/resources/prompts, and guarantees
-client and dispatcher teardown.
+Settings tests and the workflow tool picker pass the stored server to `lib/mcp/discovery.ts`. It
+evaluates MCP policy, refuses a plugin-managed server whose service is paused or unavailable, and
+resolves the sign-in and the `SecretRef` values in the trusted host through the same
+`resolveMcpRuntimeCredential` as a real call. The ephemeral definition then goes through the
+allowlisted `mcp-discover` feature call. `sidecar/src/mcp/client/discovery.ts` uses the official
+client-managed transports, applies the same socket-level DNS/redirect guard as AI SDK and OAuth, lists
+tools/resources/prompts, and guarantees client and dispatcher teardown.
+
+Every Test and Refresh in settings runs `testMcpServer`, which also keeps the answer. The tool list,
+the rules that expand over it and the chat entry points therefore always show the same discovery.
 
 ## Per-tool deny rules
 
@@ -182,13 +186,17 @@ rules identically.
 
 Patterns expand against the **capability cache**, so discovery is what makes them bite:
 
-```typescript title="lib/db/mcp-servers.ts:383"
-export async function resolveMcpDisallowedToolNames(
+```typescript title="lib/db/mcp-servers.ts:677"
+export function resolveMcpDisallowedToolNames(
   servers: ReadonlyArray<
     Pick<McpServer, "id" | "name" | "disallowedTools" | "disallowedToolPatterns">
-  >
-): Promise<string[]> {
+  >,
+  snapshot: McpToolCacheSnapshot
+): string[] {
 ```
+
+A turn reads the cache once, with `loadMcpToolCacheSnapshot`, and passes that snapshot to everything
+that needs it. The tools it denies and the tools it offers come from the same discovery.
 
 An unexpanded pattern denies nothing — the fail-open direction. The alternative (sending a wildcard the
 SDK treats as a literal tool name) denies nothing *and* hides that fact, so the UI says which tools a

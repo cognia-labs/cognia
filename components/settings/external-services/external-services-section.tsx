@@ -38,10 +38,8 @@ export function ExternalServicesSection() {
   const context = useExternalServiceRuntimeProfile()
   const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
   const gateway = testReach.available ? "local" : context.gateway === "tauri" ? "paired" : "missing"
-  const { serviceViews, orphans, testProvider, toggleConnection, error } = useServiceViews(
-    true,
-    gateway
-  )
+  const { serviceViews, orphans, testProvider, toggleConnection, provisionService, error } =
+    useServiceViews(true, gateway)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [name, setName] = useState("")
   const [domains, setDomains] = useState("")
@@ -85,6 +83,10 @@ export function ExternalServicesSection() {
 
   const toggle = (connection: ServiceConnection) => {
     void toggleConnection(connection).catch(() => toast.error(t("connections.failed")))
+  }
+
+  const provision = (pluginId: string) => {
+    void provisionService(pluginId).catch(() => toast.error(t("connections.failed")))
   }
 
   const toggleProvider = (provider: ServiceProviderView) => {
@@ -196,6 +198,7 @@ export function ExternalServicesSection() {
                 service={service}
                 onToggleProvider={toggleProvider}
                 onTestProvider={(provider) => void testProvider(provider)}
+                onProvision={() => provision(service.pluginId)}
               />
             ))}
           </div>

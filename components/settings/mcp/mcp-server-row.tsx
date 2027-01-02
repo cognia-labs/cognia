@@ -32,6 +32,7 @@ import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { mcpServerLogsHref } from "@/hooks/mcp/use-mcp-server-logs"
 import type { McpServer, McpTransport } from "@cognia/agent-config-types"
+import type { ManagedMcpHold } from "@/lib/external-services/suspension"
 import type { McpProbeState } from "@/lib/mcp/batch-discovery"
 import { summarizeServer } from "./mcp-server-utils"
 
@@ -56,6 +57,8 @@ export interface McpServerRowProps {
   agentCount?: number
   /** Latest on-demand connectivity probe state (invalidated on config change). */
   probeState?: McpProbeState
+  /** Why a managed server is not being used, whatever its own switch says. */
+  hold?: ManagedMcpHold
   /**
    * Roving tabindex slot. Exactly one row in the rail carries `0`; the rest
    * carry `-1`, so Tab enters the list once and the arrow keys move within it.
@@ -94,6 +97,7 @@ export const McpServerRow = memo(function McpServerRow({
   deniedToolCount = 0,
   agentCount,
   probeState,
+  hold,
   tabIndex,
   onOpen,
   onToggleSelect,
@@ -106,30 +110,34 @@ export const McpServerRow = memo(function McpServerRow({
 }: McpServerRowProps) {
   const tRow = useTranslations("mcp.row")
   const tCard = useTranslations("mcp.card")
+  const tHold = useTranslations("mcp.hold")
   const trustState = server.trust?.state ?? "legacy"
   const label = server.displayName?.trim() || server.name
 
-  const statusDotClass = !server.enabled
-    ? "bg-muted-foreground/45"
-    : probeState?.status === "error" || trustState === "blocked"
-      ? "bg-destructive"
-      : trustState === "pending" || trustState === "legacy"
-        ? "bg-amber-500"
-        : "bg-emerald-500"
+  const statusDotClass =
+    hold || !server.enabled
+      ? "bg-muted-foreground/45"
+      : probeState?.status === "error" || trustState === "blocked"
+        ? "bg-destructive"
+        : trustState === "pending" || trustState === "legacy"
+          ? "bg-amber-500"
+          : "bg-emerald-500"
 
-  const badge = !server.enabled
-    ? { label: tRow("statusDisabled"), cls: "bg-muted text-muted-foreground" }
-    : trustState === "blocked"
-      ? { label: tCard("trust.blocked"), cls: "bg-destructive/10 text-destructive" }
-      : trustState === "pending" || trustState === "legacy"
-        ? {
-            label: tCard(`trust.${trustState}`),
-            cls: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-          }
-        : {
-            label: tRow("statusReady"),
-            cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-          }
+  const badge = hold
+    ? { label: tHold(`badge.${hold}`), cls: "bg-muted text-muted-foreground" }
+    : !server.enabled
+      ? { label: tRow("statusDisabled"), cls: "bg-muted text-muted-foreground" }
+      : trustState === "blocked"
+        ? { label: tCard("trust.blocked"), cls: "bg-destructive/10 text-destructive" }
+        : trustState === "pending" || trustState === "legacy"
+          ? {
+              label: tCard(`trust.${trustState}`),
+              cls: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+            }
+          : {
+              label: tRow("statusReady"),
+              cls: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+            }
 
   return (
     <div
@@ -148,7 +156,7 @@ export const McpServerRow = memo(function McpServerRow({
         "group flex w-full cursor-pointer items-center gap-2 rounded-md border border-transparent px-2 text-left transition-colors",
         density === "compact" ? "py-1" : "py-1.5",
         active ? "border-primary/25 bg-accent" : "hover:bg-accent/60",
-        !server.enabled && "opacity-65"
+        (hold || !server.enabled) && "opacity-65"
       )}
       data-testid="mcp-server-row"
       data-server-id={server.id}
@@ -176,7 +184,9 @@ export const McpServerRow = memo(function McpServerRow({
               ? tRow("probeError", {
                   error: probeState.error ?? tRow("probeDiscoveryFailed"),
                 })
-              : tCard(`trust.${trustState}`)
+              : hold
+                ? tHold(`reason.${hold}`)
+                : tCard(`trust.${trustState}`)
           }
           aria-hidden
         />
@@ -286,6 +296,7 @@ export const McpServerRow = memo(function McpServerRow({
       >
         <Switch
           checked={server.enabled}
+          disabled={hold === "vendor-pending" && !server.enabled}
           onCheckedChange={(value) => void onToggle(server, value)}
           aria-label={
             server.enabled

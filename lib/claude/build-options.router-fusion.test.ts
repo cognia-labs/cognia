@@ -54,6 +54,8 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   // assertions below are about the tool names it emits.
   resolveMcpDisallowedToolNames:
     jest.requireActual("@/lib/db/mcp-servers").resolveMcpDisallowedToolNames,
+  loadMcpToolCacheSnapshot: jest.fn(async () => new Map()),
+  mcpCachedToolsForServers: jest.requireActual("@/lib/db/mcp-servers").mcpCachedToolsForServers,
 }))
 
 jest.mock("@/lib/db/teams", () => ({

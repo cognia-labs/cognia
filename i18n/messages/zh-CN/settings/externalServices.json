@@ -85,7 +85,8 @@
       "manage": "管理服务器",
       "none": "此处无需操作",
       "resume": "恢复",
-      "review": "审阅并启用"
+      "review": "审阅并启用",
+      "provision": "设置"
     },
     "check": {
       "untested": "尚未测试",
@@ -114,7 +115,9 @@
     "state": {
       "not-connected": "尚未配置"
     },
-    "title": "服务"
+    "title": "服务",
+    "provisionHint": "对应的 MCP 服务器已被移除。重新设置会创建一个新的，在你审阅之前保持停用。",
+    "pausedHint": "已全面暂停：对话和工作流不会使用它，Cognia 写入其他应用配置的条目也已移除。恢复后会重新写回。"
   },
   "status": {
     "blocked": "已阻止",

@@ -73,7 +73,9 @@ function McpToolRulesView({
 }) {
   const t = useTranslations("mcp.tools")
   const tList = useTranslations("mcp.list")
+  const tReason = useTranslations("mcp.hold.reason")
   const { tools, discoveredAt, discovering, error, discover, canDiscover, loading } = state
+  const unavailable = state.hold ? tReason(state.hold) : t("desktopOnly")
   const [query, setQuery] = useState("")
   const deferredQuery = useDeferredValue(query)
   const [onlyRestricted, setOnlyRestricted] = useState(false)
@@ -237,7 +239,7 @@ function McpToolRulesView({
       {tools.length === 0 ? (
         <div className="flex flex-col items-center gap-2.5 rounded-lg border border-dashed bg-card p-6 text-center">
           <p className="text-xs text-muted-foreground">
-            {loading ? t("loading") : canDiscover ? t("emptyDesktop") : t("desktopOnly")}
+            {loading ? t("loading") : canDiscover ? t("emptyDesktop") : unavailable}
           </p>
           {canDiscover && (
             <Button
@@ -318,7 +320,7 @@ function McpToolRulesView({
               className="h-8 text-xs"
               onClick={() => void discover()}
               disabled={!canDiscover || busy}
-              title={canDiscover ? t("refreshTooltip") : t("desktopOnly")}
+              title={canDiscover ? t("refreshTooltip") : unavailable}
             >
               {discovering ? (
                 <Spinner className="size-3.5 sm:mr-1.5" />

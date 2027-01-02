@@ -920,6 +920,25 @@ describe("<DiscoverInspector />", () => {
     expect(screen.getByText("stdio")).toBeInTheDocument()
   })
 
+  it("leads to the service when a plugin already runs the preset (M06)", () => {
+    const item: DiscoverItem = {
+      ...mcpPresetItem,
+      data: { ...(mcpPresetItem.data as object), managedService: { vendorPending: false } },
+    } as DiscoverItem
+    render(
+      <DiscoverInspector
+        category="mcpPresets"
+        itemId={item.id}
+        items={[item]}
+        onClose={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("discover-inspector-add-mcp-preset")).toHaveAttribute(
+      "href",
+      "/settings?section=services"
+    )
+  })
+
   it("renders a team template with member count and a link to the squad library", () => {
     render(
       <DiscoverInspector

@@ -76,11 +76,14 @@ function deps(existingServers: McpServer[] = [], existingConnection?: ServiceCon
     listMcpServersByPlugin: jest.fn(async () => existingServers),
     createMcpServer,
     updateMcpServer,
-    getMcpServer: jest.fn(async () => existingServers[0]),
+    deleteMcpServer: jest.fn(async () => undefined),
     getServiceConnection: jest.fn(async () => existingConnection),
+    listServiceConnections: jest.fn(async () => (existingConnection ? [existingConnection] : [])),
     putServiceConnection,
     invalidateCapabilityGrants: jest.fn(async () => 0),
+    removeServiceConnection: jest.fn(async () => undefined),
     resumePluginServiceConnections: jest.fn(async () => 0),
+    restoreManagedCapabilities: jest.fn(async () => undefined),
   }
 }
 
@@ -107,16 +110,34 @@ describe("external service managed lifecycle", () => {
   })
 
   it("reopens review and invalidates grants when the provider fingerprint changes", async () => {
-    const fake = deps([server("old")])
+    const fake = deps([server("old")], {
+      id: "plugin:figma-plugin:figma:desktop:account",
+      pluginId: "figma-plugin",
+      serviceId: "figma",
+      providerId: "desktop",
+      providerRef: { kind: "mcp", serverId: "server-1" },
+      enabledSurfaces: ["chat", "workflow"],
+      status: "pending",
+    } as ServiceConnection)
     await reconcilePluginExternalServiceConnections("figma-plugin", manifest, fake)
     expect(fake.updateMcpServer).toHaveBeenCalledWith(
       "server-1",
-      expect.objectContaining({ enabled: false, trust: { state: "pending" } })
+      // `updateMcpServer` switches a server off with every reopened review.
+      expect.objectContaining({ trust: { state: "pending" } })
     )
     expect(fake.invalidateCapabilityGrants).toHaveBeenCalledWith(
       "plugin:figma-plugin:figma:desktop:account",
       expect.any(String)
     )
+  })
+
+  it("does not fail the plugin when a saved tool list cannot be shown again", async () => {
+    const fake = deps()
+    fake.restoreManagedCapabilities.mockRejectedValue(new Error("database closed"))
+    await expect(
+      reconcilePluginExternalServiceConnections("figma-plugin", manifest, fake)
+    ).resolves.toBe(1)
+    expect(fake.resumePluginServiceConnections).toHaveBeenCalled()
   })
 
   it("fingerprints endpoint and risk policy changes deterministically", async () => {

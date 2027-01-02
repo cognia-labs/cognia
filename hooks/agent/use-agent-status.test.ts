@@ -31,6 +31,11 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   listMcpServers: () => listMcpServersMock(),
 }))
 
+const filterActiveMock = jest.fn((servers: unknown[]) => servers)
+jest.mock("@/lib/db/external-services", () => ({
+  filterActiveMcpConnections: async (servers: unknown[]) => filterActiveMock(servers),
+}))
+
 jest.mock("@/lib/mcp/config-adapters", () => ({
   get MCP_AGENT_ADAPTERS() {
     return adapters
@@ -196,6 +201,26 @@ describe("useAgentStatuses", () => {
     rerender()
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.drift["claude-code"]).toEqual({ missing: [], unmanaged: [] })
+  })
+
+  it("judges a snapshot by the services that are in use, like the sync itself", async () => {
+    adapters.push(makeAdapter("claude-code", true, []))
+    readAgentConfigMock.mockResolvedValue({ path: "/etc/x.json", exists: true, parsed: {} })
+    const on = { "claude-code": true }
+    const snapshot = [
+      { name: "free", appsEnabled: on },
+      { name: "paused", appsEnabled: on },
+    ] as never
+    filterActiveMock.mockImplementationOnce((servers) => servers.slice(0, 1))
+    let query: (() => Promise<unknown>) | undefined
+    liveQueryMock.mockImplementation((fn) => {
+      query = fn
+      return undefined
+    })
+    renderHook(() => useAgentStatuses(snapshot))
+    await expect(query!()).resolves.toEqual([{ name: "free", appsEnabled: on }])
+    expect(listMcpServersMock).not.toHaveBeenCalled()
+    await act(async () => {})
   })
 
   it("counts only what sync projects: pending or blocked rows are never missing", async () => {

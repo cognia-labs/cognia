@@ -13,6 +13,8 @@ import {
   SquadPicker,
   ToolPicker,
 } from "./entity-picker"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
 
 // Resolve each live query once, like Dexie does for a table nobody writes to
 // during the test — the pickers only render what the query yields.
@@ -258,6 +260,19 @@ describe("McpToolPicker", () => {
           config: { url: "https://x/mcp" },
         })
       )
+    )
+  })
+
+  it("signs in as the person who opened the picker (M07)", async () => {
+    const saved = { id: "srv1", name: "S", transport: "http", config: {}, enabled: true }
+    getMcpServerMock.mockResolvedValue(saved)
+    const discover = jest.mocked(discoverMcpServerViaSidecar)
+    discover.mockResolvedValue({ ok: true, tools: [] } as never)
+    wrap(<McpToolPicker id="mt" serverId="srv1" value="" onChange={jest.fn()} />)
+    await waitFor(() =>
+      expect(discover).toHaveBeenCalledWith(saved, undefined, {
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+      })
     )
   })
 

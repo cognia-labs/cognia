@@ -92,6 +92,52 @@ describe("ServiceCard", () => {
     expect(link).toHaveAttribute("href", "/settings?section=mcp&server=srv-1")
   })
 
+  it("sets a deleted managed server up again instead of linking to nothing", async () => {
+    const onProvision = jest.fn()
+    render(
+      <ServiceCard
+        service={service({
+          providers: [
+            provider({
+              state: "pending",
+              action: { kind: "provision" },
+              connection: { enabledSurfaces: ["chat"] } as ServiceProviderView["connection"],
+              mcp: { gateway: "local", state: "missing" },
+            }),
+          ],
+        })}
+        onToggleProvider={jest.fn()}
+        onProvision={onProvision}
+      />
+    )
+    expect(screen.getByText("services.provisionHint")).toBeVisible()
+    expect(screen.queryByRole("link")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "actions.pause" })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "services.action.provision" }))
+    expect(onProvision).toHaveBeenCalledTimes(1)
+  })
+
+  it("says that a pause reaches into other apps", () => {
+    renderCard(
+      service({ providers: [provider({ state: "suspended", action: { kind: "resume" } })] })
+    )
+    expect(screen.getByText("services.pausedHint")).toBeVisible()
+  })
+
+  it("names the reason when a check never reached the server", () => {
+    renderCard(
+      service({
+        providers: [
+          provider({
+            state: "degraded",
+            mcp: { gateway: "local", state: "failed", refusal: "identity-refused", testKey: "k" },
+          }),
+        ],
+      })
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("identity-refused")
+  })
+
   it("explains what pending is waiting for", () => {
     renderCard(
       service({

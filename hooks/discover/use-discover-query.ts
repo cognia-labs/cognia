@@ -52,6 +52,11 @@ import { useLiveRows } from "@/hooks/data/use-live-rows"
 import { usePortState } from "@/hooks/modules/use-port"
 import { listCopilotTemplates } from "@/lib/workflow/copilot-templates"
 import type { McpPreset } from "@/lib/mcp/presets"
+import {
+  getExternalServiceCatalogRevision,
+  listExternalServices,
+  subscribeExternalServiceCatalog,
+} from "@/lib/external-services/catalog"
 import { listMcpPresetCatalog } from "@/lib/mcp/preset-catalog"
 import {
   getMcpServerPresetsRevision,
@@ -326,6 +331,13 @@ export function useDiscoverCategoryRead(
     getMcpServerPresetsRevision,
     getMcpServerPresetsRevision
   )
+  // A plugin's services register after its presets, and they say which presets
+  // Cognia already runs.
+  const serviceCatalogRevision = useSyncExternalStore(
+    subscribeExternalServiceCatalog,
+    getExternalServiceCatalogRevision,
+    getExternalServiceCatalogRevision
+  )
 
   // Every call site is unconditional so React hook order stays the same on
   // every render. An inactive category reads nothing from Dexie, so it installs
@@ -585,10 +597,11 @@ export function useDiscoverCategoryRead(
           return arr.map<DiscoverItem>((data) => ({ kind: "slashCommand", id: data.id, data }))
         }
         case "mcpPresets": {
-          // Not dead code: `listMcpPresetCatalog()` reads a mutable overlay
-          // registry, so the revision counter must participate in the memo.
+          // Not dead code: `listMcpPresetCatalog()` reads mutable
+          // registries, so their revision counters must participate in the memo.
           void mcpPresetRevision
-          const arr = listMcpPresetCatalog().filter(
+          void serviceCatalogRevision
+          const arr = listMcpPresetCatalog(listExternalServices()).filter(
             (p) =>
               matchesQuery(p.name, trimmed) ||
               matchesQuery(p.description, trimmed) ||
@@ -701,7 +714,7 @@ export function useDiscoverCategoryRead(
               id: data.id,
               data,
             })),
-            ...listMcpPresetCatalog().map<DiscoverItem>((data) => ({
+            ...listMcpPresetCatalog(listExternalServices()).map<DiscoverItem>((data) => ({
               kind: "mcpPreset",
               id: data.id,
               data,
@@ -759,6 +772,7 @@ export function useDiscoverCategoryRead(
     docsRevision,
     integrationVersion,
     mcpPresetRevision,
+    serviceCatalogRevision,
     serviceViews,
     trimmed,
     sort,

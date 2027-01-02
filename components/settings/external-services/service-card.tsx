@@ -35,9 +35,16 @@ export interface ServiceCardProps {
   /** Pause or resume the connection behind one provider row. */
   onToggleProvider: (provider: ServiceProviderView) => void
   onTestProvider?: (provider: ServiceProviderView) => void
+  /** Create the missing server behind a provider again. */
+  onProvision?: () => void
 }
 
-export function ServiceCard({ service, onToggleProvider, onTestProvider }: ServiceCardProps) {
+export function ServiceCard({
+  service,
+  onToggleProvider,
+  onTestProvider,
+  onProvision,
+}: ServiceCardProps) {
   const t = useTranslations("settings.externalServices")
   const translate = usePluginTranslations(service.pluginId)
   const key = `service.${service.serviceId}.description`
@@ -94,6 +101,7 @@ export function ServiceCard({ service, onToggleProvider, onTestProvider }: Servi
             provider={provider}
             onToggle={() => onToggleProvider(provider)}
             onTest={onTestProvider}
+            onProvision={onProvision}
           />
         ))}
       </CardContent>
@@ -106,17 +114,20 @@ function ProviderRow({
   provider,
   onToggle,
   onTest,
+  onProvision,
 }: {
   service: ServiceView
   provider: ServiceProviderView
   onToggle: () => void
   onTest: ServiceCardProps["onTestProvider"]
+  onProvision: ServiceCardProps["onProvision"]
 }) {
   const t = useTranslations("settings.externalServices")
+  const tReason = useTranslations("mcp.hold.reason")
   const label = provider.connection?.accountLabel ?? provider.providerId
   const { mcp } = provider
   const stateLabel =
-    provider.state === "pending" && mcp && mcp.state !== "review"
+    provider.state === "pending" && mcp && mcp.state !== "review" && mcp.state !== "missing"
       ? t("services.check.untested")
       : provider.state === "not-connected"
         ? t("services.state.not-connected")
@@ -130,7 +141,11 @@ function ProviderRow({
       ? t("services.reviewHint")
       : provider.action.kind === "blocked-upstream"
         ? t("services.blockedUpstreamHint")
-        : null
+        : provider.action.kind === "provision"
+          ? t("services.provisionHint")
+          : provider.kind === "mcp" && provider.state === "suspended"
+            ? t("services.pausedHint")
+            : null
 
   return (
     <Surface
@@ -160,11 +175,16 @@ function ProviderRow({
         {mcp ? (
           <div className="text-muted-foreground space-y-1 text-xs">
             <p>{t(`services.gateway.${mcp.gateway}`)}</p>
-            {mcp.state !== "blocked" && mcp.state !== "review" && mcp.state !== "untested" ? (
+            {mcp.state !== "blocked" &&
+            mcp.state !== "review" &&
+            mcp.state !== "missing" &&
+            mcp.state !== "untested" ? (
               <p role="status">
                 {mcp.state === "verified"
                   ? t("services.check.verified", { count: mcp.count! })
-                  : t(`services.check.${mcp.state}`)}
+                  : mcp.refusal
+                    ? tReason(mcp.refusal)
+                    : t(`services.check.${mcp.state}`)}
               </p>
             ) : null}
           </div>
@@ -192,8 +212,10 @@ function ProviderRow({
             {t("services.action.test")}
           </Button>
         ) : null}
-        <PrimaryAction provider={provider} testId={`${testId}-primary`} />
-        {provider.connection && provider.action.kind !== "blocked-upstream" ? (
+        <PrimaryAction provider={provider} onProvision={onProvision} testId={`${testId}-primary`} />
+        {provider.connection &&
+        provider.action.kind !== "blocked-upstream" &&
+        provider.action.kind !== "provision" ? (
           <Button
             variant="ghost"
             size="sm"
@@ -223,7 +245,15 @@ function ProviderRow({
  * "Connect" button here would either lie or quietly widen what the plugin can
  * do without the user seeing the tool list.
  */
-function PrimaryAction({ provider, testId }: { provider: ServiceProviderView; testId: string }) {
+function PrimaryAction({
+  provider,
+  onProvision,
+  testId,
+}: {
+  provider: ServiceProviderView
+  onProvision: ServiceCardProps["onProvision"]
+  testId: string
+}) {
   const t = useTranslations("settings.externalServices")
   const { action } = provider
 
@@ -239,6 +269,14 @@ function PrimaryAction({ provider, testId }: { provider: ServiceProviderView; te
           <ExternalLinkIcon className="size-3.5" />
           {t(action.kind === "review" ? "services.action.review" : "services.action.manage")}
         </Link>
+      </Button>
+    )
+  }
+
+  if (action.kind === "provision" && onProvision) {
+    return (
+      <Button size="sm" variant="outline" onClick={onProvision} data-testid={testId}>
+        {t("services.action.provision")}
       </Button>
     )
   }

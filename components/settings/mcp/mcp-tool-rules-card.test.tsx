@@ -28,6 +28,7 @@ const toolsState = {
   canDiscover: true,
   loading: false,
   discover: jest.fn(),
+  hold: undefined as string | undefined,
 }
 jest.mock("@/hooks/mcp/use-mcp-server-tools", () => ({
   useMcpServerTools: () => toolsState,
@@ -62,6 +63,7 @@ beforeEach(() => {
   toolsState.discovering = false
   toolsState.error = null
   toolsState.canDiscover = true
+  toolsState.hold = undefined
   toolsState.loading = false
   toolsState.discover.mockReset()
 })
@@ -286,5 +288,16 @@ describe("McpToolRulesCard", () => {
     expect(screen.getByTestId("mcp-tool-destructive-drop_table")).toHaveTextContent(
       "destructiveHint"
     )
+  })
+
+  it("names the service as the reason when its server is not asked", () => {
+    toolsState.canDiscover = false
+    toolsState.hold = "paused"
+    const { unmount } = render(<McpToolRulesCard server={server()} />)
+    expect(screen.getByText("refresh").closest("button")).toHaveAttribute("title", "paused")
+    unmount()
+    toolsState.tools = []
+    render(<McpToolRulesCard server={server()} />)
+    expect(screen.getByText("paused")).toBeInTheDocument()
   })
 })

@@ -19,18 +19,18 @@ jest.mock("@/hooks/platform/use-surface-reach", () => ({
   useSurfaceReach: () => reachRef.current,
 }))
 
-const discoverMcpServerViaSidecar = jest.fn()
+const testMcpServer = jest.fn()
 jest.mock("@/lib/mcp/discovery", () => ({
-  discoverMcpServerViaSidecar: (...a: unknown[]) => discoverMcpServerViaSidecar(...a),
-}))
-
-const recordMcpCapabilities = jest.fn().mockResolvedValue(undefined)
-jest.mock("@/lib/mcp/runtime-gateway", () => ({
-  recordMcpCapabilities: (...a: unknown[]) => recordMcpCapabilities(...a),
+  testMcpServer: (...a: unknown[]) => testMcpServer(...a),
 }))
 
 const reviewMcpServer = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/db/mcp-servers", () => ({
+  McpLocalNetworkApprovalRequired: class extends Error {
+    constructor(readonly host: string) {
+      super(host)
+    }
+  },
   reviewMcpServer: (...a: unknown[]) => reviewMcpServer(...a),
 }))
 
@@ -112,11 +112,12 @@ jest.mock("./mcp-tool-rules-card", () => ({
   ),
 }))
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { McpServerDetail } from "./mcp-server-detail"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { isTauri } from "@/lib/tauri"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { McpServer } from "@cognia/agent-config-types"
 
 const mockIsTauri = isTauri as jest.Mock
@@ -170,8 +171,7 @@ beforeEach(() => {
   mockOAuthRef.refetch.mockClear()
   useMcpServerLogsMock.mockClear()
   for (const fn of Object.values(handlers)) fn.mockReset()
-  discoverMcpServerViaSidecar.mockReset()
-  recordMcpCapabilities.mockClear()
+  testMcpServer.mockReset()
   reviewMcpServer.mockClear()
   mcpOAuthAuthenticate.mockClear()
   writeClipboardText.mockClear()
@@ -252,8 +252,8 @@ describe("McpServerDetail", () => {
     expect(handlers.onDelete).toHaveBeenCalled()
   })
 
-  it("stores a successful test's tools so the switches populate", async () => {
-    discoverMcpServerViaSidecar.mockResolvedValue({
+  it("runs the shared server test as the person at this computer", async () => {
+    testMcpServer.mockResolvedValue({
       ok: true,
       toolCount: 2,
       tools: [{ name: "a" }, { name: "b" }],
@@ -263,18 +263,18 @@ describe("McpServerDetail", () => {
     })
     renderDetail()
     fireEvent.click(screen.getByText("test"))
-    await waitFor(() => expect(recordMcpCapabilities).toHaveBeenCalled())
+    await waitFor(() => expect(handlers.onProbeResult).toHaveBeenCalled())
+    expect(testMcpServer).toHaveBeenCalledWith(expect.objectContaining({ id: "mcp_1" }), {
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    })
     expect(handlers.onProbeResult).toHaveBeenCalledWith(
       expect.objectContaining({ id: "mcp_1" }),
       expect.objectContaining({ ok: true, toolCount: 2 })
     )
-    expect(recordMcpCapabilities.mock.calls[0][1]).toMatchObject({
-      tools: [{ name: "a" }, { name: "b" }],
-    })
   })
 
-  it("does not cache anything from a failed test", async () => {
-    discoverMcpServerViaSidecar.mockResolvedValue({
+  it("shows a failed test, and a refusal in the user's language", async () => {
+    testMcpServer.mockResolvedValue({
       ok: false,
       toolCount: 0,
       tools: [],
@@ -286,7 +286,11 @@ describe("McpServerDetail", () => {
     renderDetail()
     fireEvent.click(screen.getByText("test"))
     await waitFor(() => expect(screen.getByText("failed")).toBeInTheDocument())
-    expect(recordMcpCapabilities).not.toHaveBeenCalled()
+    expect(screen.getByText("spawn ENOENT")).toBeInTheDocument()
+
+    testMcpServer.mockResolvedValue({ ok: false, error: "internal", refusal: "identity-refused" })
+    fireEvent.click(screen.getByText("test"))
+    expect(await screen.findByText("reason.identity-refused")).toBeInTheDocument()
   })
 
   it("disables the test action, and names the real reason, when the shell cannot reach a sidecar", () => {
@@ -298,12 +302,106 @@ describe("McpServerDetail", () => {
     expect(button).toHaveAttribute("title", "block.needs-desktop-shell")
   })
 
+  describe("a server at a local address (M01)", () => {
+    const local = (patch: Partial<McpServer> = {}) =>
+      server({
+        transport: "http",
+        config: { url: "http://127.0.0.1:3845/mcp" },
+        trust: { state: "pending" },
+        ...patch,
+      })
+    const host = '{"host":"127.0.0.1:3845"}'
+
+    it("names the address and trusts it only through the choice that says so", async () => {
+      renderDetail({ server: local() })
+      expect(screen.getByText(`localReviewTitle:${host}`)).toBeInTheDocument()
+      expect(screen.getByText(`localReviewBody:${host}`)).toBeInTheDocument()
+
+      // The header button has no room for the address, so it only leads there.
+      act(() => useMcpPanelStore.setState({ detailSubTab: "tools" }))
+      fireEvent.click(screen.getByText("reviewTrust"))
+      expect(reviewMcpServer).not.toHaveBeenCalled()
+      expect(useMcpPanelStore.getState().detailSubTab).toBe("overview")
+
+      fireEvent.click(screen.getByText(`trustAndAllowLocal:${host}`))
+      await waitFor(() =>
+        expect(reviewMcpServer).toHaveBeenCalledWith("mcp_1", true, { allowLocalNetwork: true })
+      )
+    })
+
+    it("asks for the address alone when the server was trusted without it", async () => {
+      renderDetail({ server: local({ trust: { state: "trusted" } }) })
+      expect(screen.getByText(`localAccessTitle:${host}`)).toBeInTheDocument()
+      fireEvent.click(screen.getByText(`allowLocal:${host}`))
+      await waitFor(() => expect(reviewMcpServer).toHaveBeenCalled())
+    })
+
+    it("asks for nothing once it is allowed", () => {
+      renderDetail({
+        server: local({
+          trust: { state: "trusted" },
+          config: { url: "http://127.0.0.1:3845/mcp", allowPrivateNetwork: true },
+        }),
+      })
+      expect(screen.queryByTestId("mcp-detail-action-banner")).not.toBeInTheDocument()
+    })
+  })
+
+  it("names the tools a package turned off while it is reviewed (M10)", () => {
+    renderDetail({
+      server: server({
+        trust: { state: "pending" },
+        managedBy: {
+          pluginId: "p",
+          serviceId: "s",
+          providerId: "m",
+          contributionId: "c",
+          sourceVersion: "2",
+          specFingerprint: "fp",
+          declaration: {
+            transport: "stdio",
+            config: {},
+            surfaces: ["chat"],
+            disallowedTools: ["delete_file", "publish"],
+          },
+        },
+      }),
+    })
+    expect(screen.getByText('packageTurnsOff:{"tools":"delete_file, publish"}')).toBeInTheDocument()
+  })
+
+  describe("a server whose service is off", () => {
+    it("says why, leads to the service and is not tested", () => {
+      renderDetail({ hold: "paused" })
+      const banner = screen.getByTestId("mcp-detail-hold-banner")
+      expect(banner).toHaveTextContent("reason.paused")
+      expect(screen.getByRole("link", { name: "openServices" })).toHaveAttribute(
+        "href",
+        "/settings?section=services"
+      )
+      const button = screen.getByText("test").closest("button")
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute("title", "reason.paused")
+    })
+
+    it("offers no review and no switch while the vendor is not open (M03)", () => {
+      renderDetail({
+        hold: "vendor-pending",
+        server: server({ enabled: false, trust: { state: "pending" } }),
+      })
+      expect(screen.queryByText("reviewTrust")).not.toBeInTheDocument()
+      expect(screen.getByRole("switch")).toBeDisabled()
+    })
+  })
+
   it("promotes Review trust as primary CTA and banner while unreviewed", async () => {
     const { rerender } = renderDetail({ server: server({ trust: { state: "pending" } }) })
     expect(screen.getByText("reviewTitle")).toBeInTheDocument()
     const reviewButtons = screen.getAllByText("reviewTrust")
     fireEvent.click(reviewButtons[0])
-    await waitFor(() => expect(reviewMcpServer).toHaveBeenCalledWith("mcp_1", true))
+    await waitFor(() =>
+      expect(reviewMcpServer).toHaveBeenCalledWith("mcp_1", true, { allowLocalNetwork: false })
+    )
 
     rerender(
       <McpServerDetail

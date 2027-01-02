@@ -1,5 +1,6 @@
 import type { McpServer } from "@cognia/agent-config-types"
 
+import { PersonalCredentialRefusedError } from "@/lib/execution/personal-credential"
 import { callMcpToolViaSidecar, discoverMcpServerViaSidecar } from "./discovery"
 import { fingerprintMcpDefinition } from "./server-definition"
 
@@ -78,6 +79,54 @@ describe("sidecar MCP discovery wrapper", () => {
     expect(resolveSecrets).not.toHaveBeenCalled()
     expect(appendAudit).toHaveBeenCalledWith(
       expect.objectContaining({ allowed: false, decision: "deny", errorCode: "policy-denied" })
+    )
+  })
+
+  // M07: a test used to send the saved config alone, so a server that only has
+  // an OAuth sign-in failed its test and then worked in a chat.
+  it("signs in the way a real call does, under the caller's own proof", async () => {
+    const requestResult = jest.fn(async (_request: unknown) => ({ ok: true, toolCount: 0 }))
+    const resolveCredential = jest.fn(async (server: McpServer) => ({
+      server: { ...server, config: { ...server.config, headers: { Authorization: "Bearer o" } } },
+    }))
+    const resolveSecrets = jest.fn(async (config: Record<string, unknown>) => config)
+    const credentialContext = { sessionId: "s", executionRunId: "r" }
+    await discoverMcpServerViaSidecar(trustedServer, undefined, {
+      credentialContext,
+      resolveCredential,
+      resolveSecrets,
+      requestResult,
+      appendAudit: async (draft) => ({ id: "audit", ...draft }),
+    })
+    expect(resolveCredential).toHaveBeenCalledWith(trustedServer, { credentialContext })
+    expect(requestResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mcpServer: expect.objectContaining({
+          config: expect.objectContaining({ headers: { Authorization: "Bearer o" } }),
+        }),
+      }),
+      undefined
+    )
+  })
+
+  it("says so when the sign-in may not be used, and sends nothing", async () => {
+    const requestResult = jest.fn()
+    const appendAudit = jest.fn(async (draft) => ({ id: "audit", ...draft }))
+    const result = await discoverMcpServerViaSidecar(trustedServer, undefined, {
+      resolveCredential: async () => {
+        throw new PersonalCredentialRefusedError({
+          ok: false,
+          source: "mcp-oauth",
+          reason: "missing-identity",
+        })
+      },
+      requestResult,
+      appendAudit,
+    })
+    expect(result).toMatchObject({ ok: false, refusal: "identity-refused" })
+    expect(requestResult).not.toHaveBeenCalled()
+    expect(appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ allowed: false, errorCode: "identity-refused" })
     )
   })
 
