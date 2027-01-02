@@ -1,5 +1,6 @@
 import rehypeRaw from "rehype-raw"
 import { resolveInlineLinkHref } from "@/lib/chat/inline-links"
+import { rehypeKeepFirstBlankLine } from "./long-code"
 import { rehypeInlineLinks } from "./rehype-inline-links"
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize"
 import type { Options as RehypeSanitizeOptions } from "rehype-sanitize"
@@ -161,6 +162,7 @@ export function documentAssetUrlTransform<T extends MarkdownUrlTransform>(
  * references are linked after sanitization, so their marks survive it.
  */
 export const chatStreamdownRehypePlugins: NonNullable<StreamdownProps["rehypePlugins"]> = [
+  rehypeKeepFirstBlankLine,
   rehypeRaw,
   [rehypeSanitize, chatMarkdownSanitizeSchema],
   rehypeInlineLinks,

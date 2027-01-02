@@ -309,20 +309,21 @@ function ReactMarkdown({
   // hands react-markdown.
   ReactMarkdown.lastRehypePlugins = rehypePlugins
   const els = parseMarkdown(children, components)
-  const remarkOrder = remarkPlugins
-    .map((plugin) => {
-      const value = Array.isArray(plugin) ? plugin[0] : plugin
-      return typeof value === "function" ? value.name : "unknown"
-    })
-    .join(",")
+  const order = (plugins) =>
+    plugins
+      .map((plugin) => {
+        const value = Array.isArray(plugin) ? plugin[0] : plugin
+        return typeof value === "function" ? value.name : "unknown"
+      })
+      .join(",")
   return React.createElement(
     React.Fragment,
     null,
     React.createElement("span", {
       hidden: true,
       "data-testid": "react-markdown-config",
-      "data-remark-order": remarkOrder,
-      "data-rehype-count": String(rehypePlugins.length),
+      "data-remark-order": order(remarkPlugins),
+      "data-rehype-order": order(rehypePlugins),
     }),
     ...els
   )

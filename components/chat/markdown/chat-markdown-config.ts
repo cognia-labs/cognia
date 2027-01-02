@@ -22,7 +22,6 @@
 
 import type { Options as ReactMarkdownOptions } from "react-markdown"
 import remarkGfm from "remark-gfm"
-import rehypeRaw from "rehype-raw"
 import rehypeSanitize from "rehype-sanitize"
 import { cjk } from "@streamdown/cjk"
 
@@ -35,6 +34,7 @@ import type {
 } from "@cognia/plugin-contract/types/appearance/index"
 
 import { remarkChatMath } from "./latex-math"
+import { rehypeKeepFirstBlankLine, rehypeRawLongCode, remarkLongCode } from "./long-code"
 import { remarkLimitUntrustedDepth } from "./markdown-plugins"
 import { rehypeInlineLinks } from "./rehype-inline-links"
 import {
@@ -97,18 +97,30 @@ export function mathScaleClass(scale: MessageMathFontScale | number): string | u
 
 // CJK's before/after ordering is load-bearing: emphasis parsing runs before
 // GFM, while autolink punctuation and CJK strikethrough fixes run after it.
-const baseRemarkPlugins: RemarkPlugins = [
+const commonRemarkPlugins: RemarkPlugins = [
   ...cjk.remarkPluginsBefore,
   remarkGfm,
   ...cjk.remarkPluginsAfter,
 ]
-const mathRemarkPlugins: RemarkPlugins = [...baseRemarkPlugins, remarkChatMath]
-const untrustedRemarkPlugins: RemarkPlugins = [...baseRemarkPlugins, remarkLimitUntrustedDepth]
-const untrustedMathRemarkPlugins: RemarkPlugins = [...untrustedRemarkPlugins, remarkChatMath]
+// `remarkLongCode` is last: it shortens the text every other step parses.
+const baseRemarkPlugins: RemarkPlugins = [...commonRemarkPlugins, remarkLongCode]
+const mathRemarkPlugins: RemarkPlugins = [...commonRemarkPlugins, remarkChatMath, remarkLongCode]
+const untrustedRemarkPlugins: RemarkPlugins = [
+  ...commonRemarkPlugins,
+  remarkLimitUntrustedDepth,
+  remarkLongCode,
+]
+const untrustedMathRemarkPlugins: RemarkPlugins = [
+  ...commonRemarkPlugins,
+  remarkLimitUntrustedDepth,
+  remarkChatMath,
+  remarkLongCode,
+]
 
 // In-app references are linked after sanitization, so their marks survive it.
 const finishedRehypePlugins: RehypePlugins = [
-  rehypeRaw,
+  rehypeKeepFirstBlankLine,
+  rehypeRawLongCode,
   [rehypeSanitize, chatMarkdownSanitizeSchema],
   rehypeInlineLinks,
 ]

@@ -5,6 +5,7 @@ import { MESSAGE_MATH_FONT_SCALES } from "@cognia/plugin-contract/types/appearan
 
 import { mathScaleClass, resolveChatMarkdownConfig } from "./chat-markdown-config"
 import { remarkChatMath } from "./latex-math"
+import { remarkLongCode } from "./long-code"
 import { chatMarkdownUrlTransform, untrustedMarkdownUrlTransform } from "./rendering-policy"
 
 describe("resolveChatMarkdownConfig", () => {
@@ -12,11 +13,23 @@ describe("resolveChatMarkdownConfig", () => {
     const config = resolveChatMarkdownConfig()
     expect(config.options.math).toBe(true)
     expect(config.math).toBe(true)
-    expect(config.remarkPlugins.at(-1)).toBe(remarkChatMath)
+    expect(config.remarkPlugins).toContain(remarkChatMath)
     expect(config.urlTransform).toBe(chatMarkdownUrlTransform)
     expect(config.className).toContain("typeset typeset-chat")
     expect(resolveChatMarkdownConfig({})).toBe(config)
     expect(resolveChatMarkdownConfig({ mermaid: false })).not.toBe(config)
+  })
+
+  it("parses long code as one line whatever the knobs, after every other step", () => {
+    for (const config of [
+      resolveChatMarkdownConfig(),
+      resolveChatMarkdownConfig({ math: false }),
+      resolveChatMarkdownConfig(undefined, { untrusted: true }),
+      resolveChatMarkdownConfig(undefined, { untrusted: true, untrustedMath: true }),
+    ]) {
+      expect(config.remarkPlugins.at(-1)).toBe(remarkLongCode)
+      expect(config.remarkPlugins.filter((plugin) => plugin === remarkLongCode)).toHaveLength(1)
+    }
   })
 
   it("turns knobs Streamdown cannot take as props into classes", () => {

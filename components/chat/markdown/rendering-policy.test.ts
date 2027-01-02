@@ -1,4 +1,7 @@
+import rehypeRaw from "rehype-raw"
+
 import { registerInlineLinkKind } from "@/lib/chat/inline-links"
+import { rehypeKeepFirstBlankLine } from "./long-code"
 import { rehypeInlineLinks } from "./rehype-inline-links"
 import {
   documentAssetUrlTransform,
@@ -30,7 +33,9 @@ describe("shared Markdown rendering policy", () => {
     expect(chatMarkdownSanitizeSchema.protocols?.href).toEqual(
       expect.arrayContaining(["tel", "file"])
     )
-    expect(chatStreamdownRehypePlugins).toHaveLength(3)
+    // Streamdown looks for `rehype-raw` itself; without it, HTML is drawn as text.
+    expect(chatStreamdownRehypePlugins.slice(0, 2)).toEqual([rehypeKeepFirstBlankLine, rehypeRaw])
+    expect(chatStreamdownRehypePlugins).toHaveLength(4)
     // In-app references are linked after sanitization, never before it.
     expect(chatStreamdownRehypePlugins.at(-1)).toBe(rehypeInlineLinks)
   })

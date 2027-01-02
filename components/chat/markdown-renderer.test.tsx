@@ -263,23 +263,26 @@ describe("MarkdownRenderer", () => {
   it("orders CJK parsing around GFM and adds math only when enabled", () => {
     const { rerender } = render(<MarkdownRenderer content="中文**强调**。" />)
     const withMath = screen.getByTestId("react-markdown-config").dataset.remarkOrder?.split(",")
-    expect(withMath).toHaveLength(4)
+    expect(withMath).toHaveLength(5)
     expect(withMath?.[0]).toBe("cjkBefore")
     expect(withMath?.[2]).toBe("cjkAfter")
+    expect(withMath?.slice(3)).toEqual(["remarkChatMath", "remarkLongCode"])
 
     rerender(<MarkdownRenderer content="中文**强调**。" enableMath={false} />)
     const withoutMath = screen.getByTestId("react-markdown-config").dataset.remarkOrder?.split(",")
-    expect(withoutMath).toHaveLength(3)
+    expect(withoutMath).toHaveLength(4)
     expect(withoutMath?.[0]).toBe("cjkBefore")
     expect(withoutMath?.[2]).toBe("cjkAfter")
+    expect(withoutMath?.[3]).toBe("remarkLongCode")
   })
 
   it("drops the raw-HTML stage only for untrusted (third-party) Markdown", () => {
     const { rerender } = render(<MarkdownRenderer content="x" />)
-    const count = () => Number(screen.getByTestId("react-markdown-config").dataset.rehypeCount)
-    const withRaw = count()
+    const steps = () => screen.getByTestId("react-markdown-config").dataset.rehypeOrder!.split(",")
+    const trusted = steps()
+    expect(trusted.slice(0, 2)).toEqual(["rehypeKeepFirstBlankLine", "rehypeRawLongCode"])
     rerender(<MarkdownRenderer content="x" untrusted />)
-    expect(count()).toBe(withRaw - 1)
+    expect(steps()).toEqual(trusted.slice(2))
   })
 
   it("parses LaTeX as syntax, leaving the source as written, only when math is enabled", () => {
@@ -490,7 +493,7 @@ describe("MarkdownRenderer", () => {
     const config = () => screen.getByTestId("react-markdown-config").dataset
     const readsMath = () => config().remarkOrder?.split(",").includes("remarkChatMath")
     const { rerender } = render(<MarkdownRenderer content="x" />)
-    const trustedRehype = Number(config().rehypeCount)
+    expect(config().rehypeOrder).toContain("rehypeRawLongCode")
     rerender(<MarkdownRenderer untrusted content={"\\[Approve\\] costs $5 and $10"} />)
     expect(readsMath()).toBe(false)
     expect(screen.getByText("\\[Approve\\] costs $5 and $10")).toBeInTheDocument()
@@ -498,7 +501,7 @@ describe("MarkdownRenderer", () => {
     rerender(<MarkdownRenderer untrusted untrustedMath content={"\\(x^2\\) costs"} />)
     expect(readsMath()).toBe(true)
     // Raw HTML is still dropped.
-    expect(Number(config().rehypeCount)).toBe(trustedRehype - 1)
+    expect(config().rehypeOrder).not.toContain("rehypeRawLongCode")
     // Ignored without `untrusted`.
     rerender(<MarkdownRenderer untrustedMath enableMath={false} content={"\\(x^2\\)"} />)
     expect(readsMath()).toBe(false)
@@ -883,13 +886,13 @@ describe("knobs inherited from the transcript (D10)", () => {
         <MarkdownRenderer content="x" />
       </MessageRenderProvider>
     )
-    expect(order()).toHaveLength(3)
+    expect(order()).not.toContain("remarkChatMath")
     rerender(
       <MessageRenderProvider value={{ messageDisplay }}>
         <MarkdownRenderer content="x" markdown={base.markdown} />
       </MessageRenderProvider>
     )
-    expect(order()).toHaveLength(4)
+    expect(order()).toContain("remarkChatMath")
   })
 })
 

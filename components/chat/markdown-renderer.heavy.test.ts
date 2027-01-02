@@ -70,6 +70,48 @@ describe("MarkdownRenderer integration", () => {
     expect(result.nativeImages).toEqual({ paragraphs: 2, mediaParagraphs: 0 })
   })
 
+  it("parses long code as one line and returns the trees of the full parsers", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "cognia-markdown-long-code-"))
+    const bundle = path.join(tempDir, "fixture.cjs")
+    let output = ""
+    try {
+      execFileSync(
+        require.resolve("esbuild/bin/esbuild"),
+        [
+          "tests/integration/fixtures/markdown-long-code.ts",
+          "--bundle",
+          "--platform=node",
+          "--format=cjs",
+          "--log-level=error",
+          "--loader:.css=empty",
+          "--loader:.module.css=empty",
+          "--outfile=" + bundle,
+        ],
+        { encoding: "utf8" }
+      )
+      output = execFileSync(process.execPath, [bundle], { encoding: "utf8" })
+    } finally {
+      rmSync(tempDir, { force: true, recursive: true })
+    }
+    const result = JSON.parse(output) as {
+      documents: number
+      different: string[]
+      parsed: Record<string, { length: number; read: number }>
+      blankFirstLine: { short: string[]; long: boolean[] }
+    }
+
+    expect(result.documents).toBeGreaterThan(1_500)
+    expect(result.different).toEqual([])
+    // The parser never sees the code, unless the fence is not a plain code block.
+    expect(result.parsed.alone!.read).toBeLessThan(20)
+    expect(result.parsed["in prose"]!.read).toBeLessThan(200)
+    expect(result.parsed["not closed"]!.read).toBe(result.parsed["not closed"]!.length)
+    expect(result.parsed["in an HTML block"]!.read).toBeGreaterThan(
+      result.parsed["in an HTML block"]!.length
+    )
+    expect(result.blankFirstLine).toEqual({ short: ["\na\n", "\na\n"], long: [true, true] })
+  })
+
   it("draws the D7 feature matrix the same on the finished, sectioned and streaming paths", () => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "cognia-markdown-matrix-"))
     const bundle = path.join(tempDir, "fixture.cjs")
