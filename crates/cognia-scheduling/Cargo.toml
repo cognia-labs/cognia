@@ -69,10 +69,10 @@ plist = "1.10"
 tempfile.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-roxmltree = "0.20"
+roxmltree = "0.21"
 
 [dev-dependencies]
-roxmltree = "0.20"
+roxmltree = "0.21"
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tempfile.workspace = true
 cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }
