@@ -7,10 +7,11 @@
  */
 
 import Dexie, { type Table } from "dexie"
-import { argon2idAsync } from "@noble/hashes/argon2.js"
 
 import { assertAccountId } from "./account-database-name"
+import { deriveArgon2id, type Argon2Parameters } from "./argon2id"
 import { AccountContentCipher } from "@/lib/accounts/content-cipher"
+import { publishUnlockStage } from "@/lib/accounts/unlock-progress"
 import type { QuickUnlockMethod } from "@/lib/accounts/quick-unlock/types"
 
 export const BROWSER_VAULT_DB_NAME = "cognia-browser-vault"
@@ -18,12 +19,6 @@ export const BROWSER_VAULT_PBKDF2_ITERATIONS = 600_000
 export const BROWSER_VAULT_ARGON2_MEMORY_KIB = 19_456
 export const BROWSER_VAULT_ARGON2_TIME_COST = 2
 export const BROWSER_VAULT_ARGON2_PARALLELISM = 1
-
-interface Argon2Parameters {
-  memoryKiB: number
-  timeCost: number
-  parallelism: number
-}
 
 let activeArgon2Parameters: Argon2Parameters = {
   memoryKiB: BROWSER_VAULT_ARGON2_MEMORY_KIB,
@@ -506,15 +501,7 @@ async function deriveQuickUnlockKey(
   combined.set(secretBytes, 0)
   combined.set(pepper, secretBytes.length)
   try {
-    const derived = await argon2idAsync(combined, salt, {
-      t: parameters.timeCost,
-      m: parameters.memoryKiB,
-      p: parameters.parallelism,
-      version: 0x13,
-      dkLen: 32,
-      asyncTick: 8,
-      maxmem: parameters.memoryKiB * 1024 + 1024 * 1024,
-    })
+    const derived = await deriveArgon2id(combined, salt, parameters)
     try {
       return await importAesKey(derived, ["encrypt", "decrypt"])
     } finally {
@@ -662,8 +649,10 @@ export async function unlockBrowserVault(localAccountId: string, password: strin
   const generation = vaultActivationGeneration
   const record = await repository().get(localAccountId)
   if (!record) throw new Error("Browser Vault is not provisioned for this account.")
-  const session = await BrowserVaultSession.unlockWithPassword(record, password)
-  activateVaultSession(session, generation)
+  const opening = BrowserVaultSession.unlockWithPassword(record, password)
+  // Told once the check runs: what loads beside it must not hold it up.
+  publishUnlockStage(localAccountId, "verifying")
+  activateVaultSession(await opening, generation)
 }
 
 /** Verify whether the supplied password can unwrap the account vault master key. */
@@ -1036,15 +1025,7 @@ async function deriveArgon2PasswordKey(
 ): Promise<CryptoKey> {
   const passwordBytes = new TextEncoder().encode(password)
   try {
-    const derived = await argon2idAsync(passwordBytes, salt, {
-      t: parameters.timeCost,
-      m: parameters.memoryKiB,
-      p: parameters.parallelism,
-      version: 0x13,
-      dkLen: 32,
-      asyncTick: 8,
-      maxmem: parameters.memoryKiB * 1024 + 1024 * 1024,
-    })
+    const derived = await deriveArgon2id(passwordBytes, salt, parameters)
     try {
       return await importAesKey(derived, ["encrypt", "decrypt"])
     } finally {

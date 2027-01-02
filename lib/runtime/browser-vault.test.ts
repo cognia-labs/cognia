@@ -24,6 +24,10 @@ import {
   verifyBrowserVaultPassword,
 } from "./browser-vault"
 
+import { publishUnlockStage } from "@/lib/accounts/unlock-progress"
+
+jest.mock("@/lib/accounts/unlock-progress", () => ({ publishUnlockStage: jest.fn() }))
+
 const ACCOUNT_ID = "acct_vault"
 
 beforeEach(async () => {
@@ -35,6 +39,18 @@ beforeEach(async () => {
 afterAll(async () => {
   __resetBrowserVaultForTesting()
   await Dexie.delete(BROWSER_VAULT_DB_NAME)
+})
+
+it("says the password is being checked once the check runs", async () => {
+  await provisionBrowserVault(ACCOUNT_ID, "correct horse")
+  lockBrowserVault()
+  const openWhenTold: boolean[] = []
+  jest.mocked(publishUnlockStage).mockImplementation(() => {
+    openWhenTold.push(Boolean(getActiveBrowserVault()))
+  })
+  await unlockBrowserVault(ACCOUNT_ID, "correct horse")
+  expect(jest.mocked(publishUnlockStage).mock.calls).toEqual([[ACCOUNT_ID, "verifying"]])
+  expect(openWhenTold).toEqual([false])
 })
 
 describe("legacy PBKDF2 (v1) vaults", () => {
