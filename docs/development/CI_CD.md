@@ -173,22 +173,47 @@ that is neither registered nor exempted with a written reason.
 
 Six runners, each with one owner:
 
-| Runner                           | Scope                   | Where it runs                                                                     |
-| -------------------------------- | ----------------------- | --------------------------------------------------------------------------------- |
-| Jest (`node` + `jsdom` projects) | co-located suites       | `test.yml`, dynamic affected-test shards on PRs; full coverage shards otherwise   |
-| `node --test` (scripts)          | `scripts/**/*.test.mjs` | `quality.yml`, `gate-tests` group                                                 |
-| `node --test` (sidecar)          | `sidecar/**`            | `test.yml`, `sidecar` job                                                         |
-| Playwright                       | `tests/e2e/**`          | `test.yml` — chromium + mobile-pixel-7, 2 shards each; tauri + iOS nightly        |
-| `cargo test`                     | 23 crates               | `test.yml` — `--workspace --exclude cognia-next` on Linux, `src-tauri` on Windows |
-| pytest                           | `plugin-sdk/python`     | `quality.yml`, `plugin-sdk` group                                                 |
-| Agent conformance                | real sidecars + server  | `test.yml`, dedicated conformance job                                             |
+| Runner                           | Scope                   | Where it runs                                                                        |
+| -------------------------------- | ----------------------- | ------------------------------------------------------------------------------------ |
+| Jest (`node` + `jsdom` projects) | co-located suites       | `test.yml`, dynamic affected-test shards on PRs; full coverage shards otherwise      |
+| `node --test` (scripts)          | `scripts/**/*.test.mjs` | `quality.yml`, `gate-tests` group                                                    |
+| `node --test` (sidecar)          | `sidecar/**`            | `test.yml`, `sidecar` job                                                            |
+| Playwright                       | `tests/e2e/**`          | `test.yml` runs Chromium and Pixel on two shards each. See the platform lanes below. |
+| `cargo test`                     | 23 crates               | `test.yml` — `--workspace --exclude cognia-next` on Linux, `src-tauri` on Windows    |
+| pytest                           | `plugin-sdk/python`     | `quality.yml`, `plugin-sdk` group                                                    |
+| Agent conformance                | real sidecars + server  | `test.yml`, dedicated conformance job                                                |
 
-The `dual-host.yml` lane runs the composer-driven `TodoWrite` behaviour on Web + Headless
+On pull requests the Chromium and Pixel shards select smoke, critical,
+accessibility and visual cases. On schedule or manual dispatch, iPhone WebKit
+runs the mobile folder and desktop Firefox and WebKit run smoke and critical
+cases. The Windows Tauri job uses the change planner’s `desktopE2e` flag.
+The simulator and instrumentation jobs have their own native assertions.
+
+The `dual-host.yml` lane runs the composer-driven `Glob` behaviour on Web + Headless
 for runtime, companion, contract and harness changes. Its always-running `dual-host-required`
 job passes unrelated PRs and requires selected runs to succeed. The Windows `e2e-tauri` job
 runs the same behaviour on desktop against its existing build; both compare the renderer
-execution journal to `tests/dual-host/expected/chat-tool-turn.json`. Whether the brain holds
-that run is recorded as an annotation, an open ADR-0250 phase 1 question.
+execution journal to `tests/dual-host/expected/chat-tool-turn.json`. Web + Headless
+also requires one synced Host summary and reads its matching start and completion
+events from the Host with `execution_run_detail`.
+
+The Compose browser suite requests a fresh invitation from the selected Host
+at each pairing step. The member and owner fixtures use their own isolated
+Linux services. The dual-host job issues its invitation immediately before
+its single browser case. Explicit invitations still work outside CI.
+Both workflows give [Compose readiness](https://docs.docker.com/reference/cli/docker/compose/up/)
+300 seconds and bound startup, smoke checks and cleanup separately. Inspect
+the first failing step and its service diagnostics before rerunning the job.
+
+The multi-user smoke test checks two kinds of chat refusal. A member who has
+spent the monthly allowance cannot obtain a new ticket. With one token left,
+the ticket can be issued and the gateway refuses the longer prompt. Neither
+case may leave a queued turn, a reply or more spend. The five-second limit
+includes submission and polling. The result reports the time to enqueue and
+the time to observe settlement separately. Neither includes the subsequent
+transcript read. The provider tests count requests separately.
+The purge check runs with a read-only parent directory and writable mounted
+generations, then verifies a fresh account and the other member’s saved data.
 
 PRs and validated trunk pushes use **incremental tests without coverage**.
 Before installing dependencies, `scripts/ci/change-plan.mjs` compares the exact
@@ -230,9 +255,25 @@ also runs for native changes, because Windows Rust tests require its artifact,
 and for root build configuration/dependency changes. Full mode runs all lanes.
 Quality executes affected gates with the conservative full-registry fallbacks above.
 
-The iOS
-simulator build runs on manual/nightly executions because it requires a macOS
-runner. Nightly Tauri packaging depends on successful full Quality and testing.
+The Android job runs the navigation and sharing specs against the mobile
+export made by Capacitor sync. Changes to those specs, their bootstrap and
+fixture, the shell, the share route, the Playwright configuration or the
+static test server select this job and the shared web E2E build. A change to
+the desktop import checker selects the shared E2E build. The mobile runner
+scripts and the long conversation benchmark also select the mobile job.
+
+The Windows Tauri job runs on schedule and manual dispatch. In incremental
+mode, its inputs include the Rust workspace, production web assets, Tauri
+tests, dual-host tests and shared Playwright fixtures. Editing a desktop
+test alone can exercise the packaged app without selecting the Rust unit suite.
+
+Manual and scheduled runs also run Android instrumentation on a
+[Gradle-managed Pixel](https://developer.android.com/studio/test/managed-devices).
+The CI step reads the debug device's JUnit reports and requires the first-run
+share and draft recovery case to pass. The iOS job builds for the simulator
+and checks the XCTest result on a fresh iPhone when the runner has a universal
+runtime. A missing runtime produces a build-only warning. Nightly Tauri
+packaging depends on successful full Quality and testing.
 
 `src-tauri` is excluded from the Linux workspace run because its
 `tauri::generate_context!()` needs the Next.js static export at compile time;

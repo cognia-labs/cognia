@@ -221,6 +221,8 @@ Run everything from the repository root, one frontend launch path at a time.
 | Docs (port 3001) | `pnpm docs:dev` · `pnpm docs:build`                                                                      |
 | Gates            | `pnpm audit:colocated-tests` · `pnpm lint:i18n` · `pnpm i18n:build:check` · `pnpm cognia-services:check` |
 
+For a [quick local E2E check](./tests/e2e/README.md#static-export-and-project-selection), run `pnpm test:e2e:build` once and after app changes. Then use `pnpm test:e2e:quick` to check chat persistence and offline workflow delivery with one headless worker on port 3317. The [native desktop smoke](./tests/e2e/README.md#native-desktop-smoke) runs separately.
+
 [`package.json`](./package.json) has the full list.
 
 - **Tests** sit next to their source as `*.test.ts(x)`. Rust tests are in-file `#[cfg(test)]` modules. The sidecar uses Node's built-in test runner. Coverage runs only on request (`pnpm test:coverage`).

@@ -221,6 +221,8 @@ flowchart TB
 | 文档站（端口 3001） | `pnpm docs:dev` · `pnpm docs:build`                                                                      |
 | 门禁检查            | `pnpm audit:colocated-tests` · `pnpm lint:i18n` · `pnpm i18n:build:check` · `pnpm cognia-services:check` |
 
+做[本地快速回归](./tests/e2e/README.md#static-export-and-project-selection)时，首次运行或应用代码变更后先执行 `pnpm test:e2e:build`。随后用 `pnpm test:e2e:quick` 验证聊天记录持久化和离线工作流投递。测试默认使用 3317 端口和一个无头浏览器工作进程。[原生桌面冒烟测试](./tests/e2e/README.md#native-desktop-smoke)单独运行。
+
 完整脚本见 [`package.json`](./package.json)。
 
 - **测试**：`*.test.ts(x)` 与源码放在一起；Rust 测试写在文件内的 `#[cfg(test)]` 模块中；sidecar 使用 Node 内置测试运行器。覆盖率检查只在明确要求时运行（`pnpm test:coverage`）。

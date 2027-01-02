@@ -111,7 +111,8 @@ transport serve all providers. OpenAI, Gemini and xAI use ephemeral browser
 sessions in the `global` region. Qwen, Doubao and Baidu are Tauri-only in the
 `cn` region: Rust reads their key from the existing host keyring, constructs a
 fixed official endpoint and headers, then delegates to the shared proxy-aware
-connector WebSocket. Qwen and Baidu use realtime JSON adapters; Doubao uses its
+connector WebSocket. OpenAI's GPT-Live models take the same way, because their
+endpoint wants the key itself. Qwen and Baidu use realtime JSON adapters; Doubao uses its
 gzip binary framing. The native socket accepts text and binary frames and uses
 a caller-preallocated handle so listeners exist before the handshake.
 
@@ -142,6 +143,19 @@ A call looks things up by itself and hands everything else over
   person picked for the call, a task that works in it, and the model such tasks
   use. `spoken-click.ts` decides which clicks a spoken yes may allow. The limits
   of that window are in [Computer Use](./computer-use#one-window-for-one-conversation).
+
+What a deployment can do depends on its model (`getLiveVoiceCapabilities`).
+GPT-Live hears and speaks at once, takes no tools, and only says that something
+is handed over:
+
+- `openai-live-adapter.ts`: what the call sends, in the words GPT-Live has for
+  it. Instructions and history go in with the start and cannot change later.
+- `continuous-turns.ts`: finds replies and utterances in the pauses and hands
+  them on as the events every other provider sends. The controller sends silence
+  while the microphone is shut, because GPT-Live stands still without audio.
+- `hand-over.ts` and `hand-over-decision.ts`: the model for background work reads
+  the conversation and names the tools of the call to use. The app runs them and
+  gives the answer back to the voice.
 
 A provider's default model is in `adapter-registry.ts`. A Qwen voice belongs to
 one generation of models, so a deployment that names a voice and no model gets

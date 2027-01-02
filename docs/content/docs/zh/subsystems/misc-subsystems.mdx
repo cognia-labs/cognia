@@ -96,7 +96,7 @@ interface TTSProviderInfo {
 
 ## 实时语音
 
-所有 provider 共用同一套 `LiveVoiceDialog`、controller、采集、播放、持久化与 transport。OpenAI、Gemini 和 xAI 在 `global` 地区使用浏览器临时会话；通义千问、豆包和百度仅在 Tauri 的 `cn` 地区可用：Rust 从现有宿主密钥环读取凭据，只构造固定官方 endpoint 与 header，再委托给共享且支持代理的 connector WebSocket。通义千问与百度使用 realtime JSON adapter，豆包使用 gzip 二进制帧。原生 socket 同时支持文本和二进制帧，并由调用方预分配 handle，保证监听器在握手前就已注册。
+所有 provider 共用同一套 `LiveVoiceDialog`、controller、采集、播放、持久化与 transport。OpenAI、Gemini 和 xAI 在 `global` 地区使用浏览器临时会话；通义千问、豆包和百度仅在 Tauri 的 `cn` 地区可用：Rust 从现有宿主密钥环读取凭据，只构造固定官方 endpoint 与 header，再委托给共享且支持代理的 connector WebSocket。OpenAI 的 GPT-Live 模型也走这条路，因为它的 endpoint 需要密钥本身。通义千问与百度使用 realtime JSON adapter，豆包使用 gzip 二进制帧。原生 socket 同时支持文本和二进制帧，并由调用方预分配 handle，保证监听器在握手前就已注册。
 
 输入框里的按钮（`live-voice-button.tsx`）受总开关、配置就绪状态及文本聊天忙碌状态控制。它只在 `lib/voice/live/call-request.ts` 里留下请求，通话由应用外壳持有（`components/shell/pending-dialogs-host.tsx`），所以打开别的会话或页面时通话继续。启动会话会停止普通 TTS；已经带音频模态的助手消息不会再次自动朗读。说过的话保存在消息时间线里，只有用户点击插入时才进入输入框。
 
@@ -107,6 +107,12 @@ interface TTSProviderInfo {
 - `spoken-commands.ts` 和 `spoken-approval.ts`：由程序直接处理的话，包括单独的“停”和对审批的回答，以及哪些审批可以口头通过。
 - `call-desk.ts`：没有人说话时播报结果和审批。窗口里的通话和宠物卡的通话共用这一份。
 - `desktop-choice.ts`、`desktop-task.ts` 和 `desktop-model.ts`：用户为通话选定的窗口、在这个窗口里工作的任务，以及这类任务使用的模型。`spoken-click.ts` 决定哪些点击可以口头通过。窗口的限制见 [Computer Use](./computer-use#一个会话只用一个窗口)。
+
+一个部署能做什么取决于它的模型（`getLiveVoiceCapabilities`）。GPT-Live 可以边听边说，不接受工具，只会告知“有事要交办”：
+
+- `openai-live-adapter.ts`：把通话要发的内容换成 GPT-Live 接受的形式。指令和历史随会话启动一起发送，之后不能再改。
+- `continuous-turns.ts`：根据停顿划分回复和用户的话，转成其他服务商都会发的那些事件。麦克风关闭时由 controller 发送静音，因为没有音频时 GPT-Live 会停住。
+- `hand-over.ts` 和 `hand-over-decision.ts`：后台工作用的模型阅读对话，说出要用通话里的哪些工具。由程序执行，再把结果交还给语音。
 
 各服务商的默认模型在 `adapter-registry.ts`。通义千问的音色只属于某一代模型，所以只填了音色、没填模型时，使用该音色对应的模型。
 
